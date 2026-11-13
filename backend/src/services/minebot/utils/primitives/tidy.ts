@@ -1,11 +1,25 @@
 import { scanLoadedBlocks } from '../loadedBlockScan.js';
 import { feetCell, type Cell } from '../localMap.js';
 import { describeHeaps, planTidy, DEFAULT_ROOM, type TidyArgs, type TidyFacts, type TidyPlan, type TidyStack } from '../tidyPlan.js';
-import { eyeDistance, freeSlots, inventoryCount, stopped, USE_REACH, type StepContext, type StepOutcome } from './common.js';
+import { eyeDistance, freeSlots, inventoryCount, StepStopped, stopped, USE_REACH, type StepContext, type StepOutcome } from './common.js';
 import { drop } from './body.js';
-import { furnace, furnaceBusy } from './furnace.js';
-import { make } from './make.js';
-import { smelt } from './smelt.js';
+import { furnace as furnaceRaw, furnaceBusy } from './furnace.js';
+import { make as makeRaw } from './make.js';
+import { smelt as smeltRaw } from './smelt.js';
+
+/**
+ * A make, smelt or furnace take that THROWS is a step that failed: the hand says so in the line and goes on to the throw (a stop of the step still stops).
+ * Before this, an exception from one of them ended the whole tidy with nothing thrown (11/13 check).
+ */
+async function attempt<T>(run: () => Promise<T>): Promise<T> {
+  try { return await run(); } catch (error) {
+    if (error instanceof StepStopped) throw error;
+    return { ok: false, reason: 'failed', text: String((error as Error)?.message ?? error) } as unknown as T;
+  }
+}
+const furnace: typeof furnaceRaw = (ctx, args) => attempt(() => furnaceRaw(ctx, args));
+const make: typeof makeRaw = (ctx, args) => attempt(() => makeRaw(ctx, args));
+const smelt: typeof smeltRaw = (ctx, args) => attempt(() => smeltRaw(ctx, args));
 
 /**
  * tidy: make room in the pack (design flow-1111 A). One hand where the planner used to send `drop` seven times (run 9, 11/13: a full pack stayed full for 1,294 s, twenty acts to clear it):

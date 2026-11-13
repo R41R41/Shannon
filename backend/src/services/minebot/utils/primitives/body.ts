@@ -188,12 +188,27 @@ function tossWay(bot: any, feet: Cell): { name: string; ja: string; dx: number; 
 const KEEP_LAST = /_pickaxe$/u;
 
 /**
+ * A stack left on the cursor (a toss that failed midway: mineflayer picks a part of a stack up before it throws it) makes every drop click do nothing: the server and
+ * prismarine-windows both refuse a drop click while something is held (11/13 check: the throws after it were all no-ops). It is put into an empty slot first, or
+ * thrown outside the window when no slot is free.
+ */
+async function clearCursor(ctx: StepContext, bot: any): Promise<void> {
+  if (!bot.inventory?.selectedItem) return;
+  const slots: any[] = bot.inventory.slots ?? [];
+  let empty = -999;
+  for (let slot = 9; slot <= 44; slot++) if (!slots[slot]) { empty = slot; break; }
+  await bot.clickWindow(empty, 0, 0);
+  await wait(ctx, 50);
+}
+
+/**
  * Throws `count` of the kind; tools (one to a slot) go the most worn first, so the one kept is the best.
  * The throw is the Q key (window click mode 4, button 1: the whole stack) after the body has looked and one physics tick has passed, so it leaves along the look (run 8, 11/13:
  * the click outside the window threw wherever, and 53-106 of the thrown items lay outside the hole). A part of a stack is thrown with bot.toss, as before. A body with no
  * clickWindow (a stand-in) throws with toss and tossStack.
  */
 async function tossWorstFirst(ctx: StepContext, bot: any, name: string, count: number): Promise<void> {
+  if (typeof bot.clickWindow === 'function') await clearCursor(ctx, bot);
   const entries = (bot.inventory?.items?.() ?? []).filter((item: any) => item.name === name);
   const left = (item: any) => item.maxDurability > 0 ? item.maxDurability - (item.durabilityUsed ?? 0) : Infinity;
   if (typeof bot.clickWindow === 'function' && entries.every((item: any) => typeof item.slot === 'number')) {
