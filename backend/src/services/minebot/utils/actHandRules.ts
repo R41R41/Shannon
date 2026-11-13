@@ -47,14 +47,14 @@ const verticalCheck = (hand: Record<string, any>): string | null => verticalProb
 
 export const HAND_RULES: Readonly<Record<string, HandRule>> = {
   bed_burst: { needs: [['at'], ['target'], ['count'], ['seconds']], may: [], check: bedBurstProblem },
-  mine: { needs: [['block'], ['at']], may: ['count', 'tool', 'collect', 'seconds', 'canDig', 'maxDig'],
+  mine: { needs: [['block'], ['at']], may: ['count', 'tool', 'collect', 'seconds', 'canDig', 'maxDig', 'exposeOk'],
     check: hand => seconds(hand, 5, 120) ?? count(hand, 64) ?? (hand.at.length > 4 ? 'at は鉱脈のマス 4 つまで（つながった同じ種類を体がたどる）' : null)
       ?? (BLOCK_NAME.test(hand.block) ? null : 'block はブロックの id（例 iron_ore）') ?? names(hand) },
   // 2026-11-11: the food animals around the body, until none is left in range or count have fallen (utils/primitives/hunt). target is the kind(s), never an id.
   hunt: { needs: [['target']], may: ['count', 'range', 'seconds'],
     check: hand => (typeof hand.target === 'string' && !/^#?\d+$/u.test(hand.target.trim()) ? null : 'target は食料の動物の種類（cow・pig・sheep・chicken・rabbit。カンマで複数）。id は attack')
       ?? seconds(hand, 5, 120) ?? count(hand, 64) ?? (hand.range !== undefined && (typeof hand.range !== 'number' || hand.range < 4 || hand.range > 48) ? 'range は 4〜48（m）' : null) },
-  vertical: { needs: [['dir'], ['shape'], ['toY'], ['canDig'], ['liquid']], may: ['toward', 'maxDig', 'canPlace', 'maxPlace', 'range', 'seconds'], check: verticalCheck },
+  vertical: { needs: [['dir'], ['shape'], ['toY'], ['canDig'], ['liquid']], may: ['toward', 'maxDig', 'canPlace', 'maxPlace', 'range', 'seconds', 'exposeOk'], check: verticalCheck },
   make: { needs: [['item']], may: ['count', 'canDig', 'maxDig'], check: hand => count(hand, 64) ?? approachProblem(hand) },
   smelt: { needs: [['items']], may: ['fuel', 'fuelCount', 'furnaces', 'at', 'seconds'],
     check: hand => seconds(hand, 5, 60) ?? (hand.items.length < 1 || hand.items.length > 4 ? 'items は 1〜4 種類' : null)

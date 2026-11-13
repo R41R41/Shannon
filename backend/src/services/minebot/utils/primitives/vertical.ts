@@ -408,11 +408,13 @@ export async function vertical(ctx: StepContext, args: VerticalArgs): Promise<St
       work.dug++;
       const dislodgesFalling = FALLING.test(nameOf(blockAt(bot, shift(cell, 0, 1, 0))));
       // exposeOk (round 9): the planner has said who may be let in; the guard is told this one cell is let open when every hostile it would show the body to is among them.
+      // The let-open is for this one dig only (as the dig hand's): taken back after it, so a cell laid again later is guarded again.
+      const guardState = (bot as { exposureDigGuard?: { allowAt?: string } }).exposureDigGuard;
+      const allowKey = `${cell.x},${cell.y},${cell.z}`;
       if (args.exposeOk) {
         let threats: Array<{ name: string }> = [];
         try { threats = threatsExposedBy(bot as never, cell as never); } catch { threats = []; }
-        const guardState = (bot as { exposureDigGuard?: { allowAt?: string } }).exposureDigGuard;
-        if (guardState && threats.every(threat => exposeAllows(args.exposeOk, threat.name))) guardState.allowAt = `${cell.x},${cell.y},${cell.z}`;
+        if (guardState && threats.every(threat => exposeAllows(args.exposeOk, threat.name))) guardState.allowAt = allowKey;
       }
       try {
         if (!(await digCell(bot, cell)) && solid(blockAt(bot, cell)) && !FALLING.test(nameOf(blockAt(bot, cell)))) {
@@ -431,6 +433,8 @@ export async function vertical(ctx: StepContext, args: VerticalArgs): Promise<St
           throw new VStop('lava', `${nameOf(block)}${cellText(cell)} を掘ると隣の溶岩${lava ? cellText(lava) : ''}が流れ込む`, lava ? { x: lava.x, y: lava.y, z: lava.z } : cell);
         }
         throw new VStop('cannot_dig', `${nameOf(block)}${cellText(cell)} を掘れなかった: ${String((error as Error)?.message ?? error).slice(0, 70)}`, cell);
+      } finally {
+        if (guardState && guardState.allowAt === allowKey) guardState.allowAt = undefined;
       }
       // Remember the support before digging: afterwards the gravel may already
       // be an entity. Allow its nearby fall to land, then inspect and dig again.

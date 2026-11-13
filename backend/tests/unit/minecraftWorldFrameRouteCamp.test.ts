@@ -23,6 +23,13 @@ describe('world.routeBack (N1)', () => {
     expect(captureWorldObservation(stopsBody('minecraft:overworld', stops.slice(0, 2)))).not.toHaveProperty('routeBack');
     expect(routeBackLine({ game: { dimension: 'minecraft:the_nether' } })).toBeUndefined();
   });
+  it('twelve far stops fit the 200 characters the head keeps: the gate, …, and the newest stops with the counts', () => {
+    const far = Array.from({ length: 12 }, (_, i) => ({ x: -1000 - i * 37, y: 64 + i, z: -2000 - i * 41, dug: 1 }));
+    const line = routeBackLine(stopsBody('minecraft:the_nether', far))!;
+    expect(line.length).toBeLessThanOrEqual(200);
+    expect(line.startsWith('来た道（ゲートから）: (-1000,64,-2000)→…→')).toBe(true);
+    expect(line).toContain('(-1407,75,-2451)（12 点・往きは掘 12）');
+  });
 });
 
 describe('world.campSites (N2)', () => {

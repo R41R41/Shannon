@@ -77,6 +77,11 @@ describe('act rules for the hands that dig their way', () => {
     expect(handProblem({ do: 'furnace', maxDig: 5 })).toContain('canDig');
     expect(handProblem({ do: 'furnace', at: [1, 2, 3] })).toBeNull();
   });
+  it('mine and vertical take exposeOk (the head sends it on both; the field table refused it)', () => {
+    expect(handProblem({ do: 'mine', block: 'iron_ore', at: [{ x: 1, y: 2, z: 3 }], exposeOk: true })).toBeNull();
+    expect(handProblem({ do: 'mine', block: 'iron_ore', at: [{ x: 1, y: 2, z: 3 }], exposeOk: ['zombie'] })).toBeNull();
+    expect(handProblem({ do: 'vertical', dir: 'down', shape: 'shaft', toY: 12, canDig: ['stone'], liquid: 'seal', exposeOk: true })).toBeNull();
+  });
 });
 
 describe('fight seconds', () => {

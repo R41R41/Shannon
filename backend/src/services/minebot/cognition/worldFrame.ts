@@ -35,8 +35,16 @@ export function routeBackLine(bot: unknown): string | undefined {
   const dimension = String((bot as { game?: { dimension?: unknown } } | undefined)?.game?.dimension ?? 'overworld');
   if (!dimension.includes('the_nether') && stops.length < 3) return undefined;
   const dug = stops.reduce((sum, stop) => sum + stop.dug, 0);
-  return `来た道（ゲートから）: ${stops.map(stop => `(${stop.x},${stop.y},${stop.z})`).join('→')}（${stops.length} 点・往きは掘 ${dug}）`;
+  const cells = stops.map(stop => `(${stop.x},${stop.y},${stop.z})`);
+  const line = (shown: string[]) => `来た道（ゲートから）: ${shown.join('→')}（${stops.length} 点・往きは掘 ${dug}）`;
+  // The head keeps the first ROUTE_BACK_MAX characters (routeField): twelve stops run past it and the cut took the newest stops (the ones by the body) and the counts.
+  // The gate and the newest stops are kept; the oldest after the gate give way, said as …
+  let skip = 0;
+  while (cells.length - skip > 2 && line([cells[0]!, ...(skip ? ['…'] : []), ...cells.slice(1 + skip)]).length > ROUTE_BACK_MAX) skip++;
+  return line([cells[0]!, ...(skip ? ['…'] : []), ...cells.slice(1 + skip)]);
 }
+/** The characters of world.routeBack the head reads (services/api minecraftLlmcLive routeField). */
+const ROUTE_BACK_MAX = 200;
 
 /** 1113 N2: the camp cells at a blaze spawner within this many metres, in sight (the block there is read as a spawner now). */
 const CAMP_SIGHT_M = 24;
