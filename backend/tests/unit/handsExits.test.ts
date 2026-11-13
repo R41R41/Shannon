@@ -62,6 +62,7 @@ describe('furnace with canDig digs its way, without it goes as before', () => {
     const without = await furnace(stepContext(g.bot), { at, take: 'output' });
     expect(without.ok).toBe(false);
     expect(g.dugLog.length).toBe(0);
+    g.bot.entity.position.set(11.5, 64, 8.5); g.bot.entity.velocity?.set?.(0, 0, 0); // the first call may have walked a little; start the second from the same place
     const withDig = await furnace({ ...stepContext(g.bot), deadline: Date.now() + 90_000 }, { at, take: 'output', canDig: ['stone'], maxDig: 12 });
     expect(g.dugLog.length).toBeGreaterThan(0);
     expect(withDig.reason).not.toBe('unreachable');
