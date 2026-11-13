@@ -364,6 +364,33 @@ export async function obsidian(parent: StepContext, args: ObsidianArgs): Promise
     return inventoryCount(bot, 'water_bucket') >= bucketsAtStart;
   };
 
+  /** Whether the drop of the block at `cell` would land where the body cannot take it: a fall of two or more cells, or a landing with lava beside it (water is a landing the drop floats in). */
+  const dropLostBelow = (cell: Cell): boolean => {
+    let y = cell.y - 1;
+    while (y > cell.y - 12 && isOpenCell(read(cell.x, y, cell.z)) && read(cell.x, y, cell.z)?.name !== 'water') y--;
+    if (y === cell.y - 1) return false;
+    if (read(cell.x, y, cell.z)?.name === 'lava') return false;
+    const landing = y + 1;
+    if (cell.y - landing >= 2) return true;
+    return [[1, 0], [-1, 0], [0, 1], [0, -1]].some(([dx, dz]) => read(cell.x + dx!, landing, cell.z + dz!)?.name === 'lava');
+  };
+
+  /**
+   * 1113 (run 9, 2084 s and 2106 s: unreachable twice): a place that reaches the lava but that the walk cannot get to (rock between, no way round) is gone to by digging a way, as a person
+   * does, within the hand's canDig and maxDig (the defaults of the shut-source tunnel). Null when the body is there; else the walk's own stop (the way could not be dug either).
+   */
+  let carvedIn = 0;
+  const approach = async (stand: Cell): Promise<StepOutcome | null> => {
+    const walked = await moveTo(ctx, stand);
+    if (!walked || carvedIn >= 2 || timeIsUp(ctx)) return walked;
+    carvedIn++;
+    const gone = await go(ctx, { goals: [stand], range: 0, canDig: args.canDig?.length ? args.canDig : DEFAULT_CARVE, maxDig: Math.max(1, Math.min(100, Math.floor(args.maxDig ?? DEFAULT_CARVE_DIG))), maxPlace: 0,
+      seconds: Math.max(8, Math.min(30, Math.floor((ctx.deadline - Date.now()) / 1000))) });
+    if (!gone.ok) return walked;
+    counts.notes.push(`${cellText(stand)} へ掘って近づいた`);
+    return moveTo(ctx, stand);
+  };
+
   /**
    * The obsidian at `lava` dug, from a place that reaches it and is clear of lava; null when it is, else why not. `cover`: the hand's own water left over the hole,
    * dug from a stand it does not run onto (wetWall.waterReachesBody, the check the drop's guard makes before it pours: feet level with the water on open ground, over it in a tunnel).
@@ -377,7 +404,11 @@ export async function obsidian(parent: StepContext, args: ObsidianArgs): Promise
       const here = feetCell(bot)!;
       // Run 8: where blocks are to put out the lava round the block (no water over it), a stand that reaches those cells too (the guard lays from where the body stands).
       const guardCells = covered ? [] : guardTargets(lava);
-      const guardOut = (stand: Cell) => guardCells.some(cell => eyeTo(stand, cell) > USE_REACH);
+      // 1113 (M1): where the drop of the block would fall where the hand cannot take it (a hole under it, lava beside where it lands), a block is laid under it first (the guard's own way for lava,
+      // extended to a fall), from a stand that reaches that cell. Not laid when none may be: the drop is then taken where it lands (collect walks or digs to it).
+      const catchCell = { x: lava.x, y: lava.y - 1, z: lava.z };
+      const wantCatch = !covered && !!foot && footingLeft() > 0 && !guardTargets(lava).some(cell => sameCell(cell, catchCell)) && isOpenCell(read(catchCell.x, catchCell.y, catchCell.z)) && dropLostBelow(lava);
+      const guardOut = (stand: Cell) => guardCells.some(cell => eyeTo(stand, cell) > USE_REACH) || (wantCatch && eyeTo(stand, catchCell) > USE_REACH);
       const rank = (stand: Cell) => (sameCell(stand, here) && !guardOut(stand) ? -100 : 0) + (stand.y > lava.y ? 0 : 8) + (isWater(read(stand.x, stand.y, stand.z)) ? 20 : 0)
         + (guardOut(stand) ? 12 : 0) + Math.hypot(stand.x - here.x, stand.z - here.z);
       const reaching = standCells(read, lava, 6, lava.y - 1, lava.y + 4, true).filter(cell => !refused.has(keyOf(cell)) && diggableFrom(read, cell, lava));
@@ -386,8 +417,13 @@ export async function obsidian(parent: StepContext, args: ObsidianArgs): Promise
         return { code: 'lava_danger', text: `${cellText(lava)} を掘れる所は、周りの溶岩を固めるためにかけた水 ${cellText(cover)} が体に流れる所だけ（足が水と同じ高さ・囲まれた所なら水より 1 段上の立ち位置が要る）`, at: lava };
       }
       if (!stand) return last;
-      const moved = await moveTo(ctx, stand);
+      const moved = await approach(stand);
       if (moved) { refused.add(keyOf(stand)); counts.restands++; last = { code: 'unreachable', text: `${cellText(stand)} に着けない: ${moved.text.slice(0, 70)}`, at: stand }; continue; }
+      // 1113 (M1): the block laid under it (see wantCatch above), from the stand that reaches that cell.
+      if (wantCatch && eyeTo(stand, catchCell) <= USE_REACH) {
+        const laid = await place(ctx, { block: foot!, at: [catchCell] });
+        if (laid.ok) { counts.placed++; counts.notes.push(`落とし物が落ちる ${cellText(catchCell)} を ${foot} で受けた`); }
+      }
       // Run 8: the drop kept from lava (dropGuard, within canPlace and maxPlace); under the hand's own water ('covered') that water is the cover and is neither sealed nor plugged.
       const dug = await dig(ctx, { at: [lava], tool: pick, collect: false, keepDrop: covered ? 'try' : 'require', ...(covered ? { keepWater: true } : {}),
         guardBlocks, guardMaxPlace: placesLeft(), onGuardPlaced: count => { counts.placed += count; } });
@@ -717,7 +753,12 @@ export async function obsidian(parent: StepContext, args: ObsidianArgs): Promise
     return { ok: true, text: `obsidian 済 黒曜石 ${counts.obsidian} 個・水の注ぎ ${counts.pours} 回・立ち直し ${counts.restands} 回・水回収済${extras ? `・${extras}` : ''}`, at: order[order.length - 1] };
   }
   if (timeIsUp(ctx) && !failures.length) return stop('limit_time', `${seconds} 秒の上限に達した${extras ? `（${extras}）` : ''}`, order[0]);
-  const why = failures[0] ?? { code: 'no_lava', text: `挙げた溶岩の源 ${order.length} 個を使い切った`, at: order[0] };
+  // 1113 (M1): made and not taken is told before "the sources are used up": the planner read "no lava" as nothing left and went to look for more lava, not for the obsidian lying there.
+  const lyingLeft = lyingObsidian(order[0] ?? sources[0]!, new Set<number>());
+  const base: Why = failures[0] ?? { code: 'no_lava', text: `挙げた溶岩の源 ${order.length} 個を使い切った`, at: order[0] };
+  const why: Why = base.code === 'no_lava' && lyingLeft
+    ? { code: 'no_lava', text: `源は使い切っていない、黒曜石 ${lyingLeft.count} 個が ${cellText(lyingLeft.at)} に未回収（pickup target で拾う）。${base.text}`, at: lyingLeft.at }
+    : base;
   // design-water-refill (run 8): what was set and not dug, and whether the water is in the bucket, so the planner tells "made but not dug" from "no water to make it".
   const setLeft = [...order, ...lavaAtStart].filter(cell => read(cell.x, cell.y, cell.z)?.name === 'obsidian').length;
   const setWords = setLeft ? `。固まって掘れていない黒曜石 ${setLeft} マス・水入りバケツ ${inventoryCount(bot, 'water_bucket') > 0 ? 'あり' : 'なし'}` : '';

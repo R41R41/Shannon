@@ -176,7 +176,7 @@ export function planTidy(items: TidyStack[], args: TidyArgs, facts: TidyFacts): 
       if (COBBLE_POOL.includes(name)) {
         stay = pool() - count(name) >= SCAFFOLD_TIGHT ? 0 : count(name);
         if (name === 'cobblestone') stay = Math.max(stay, Math.min(count(name), STONE_FOR_MAKING));
-      } else if (name === 'gravel') stay = 4;
+      } else if (name === 'gravel') stay = count('flint') === 0 && count('flint_and_steel') === 0 ? 10 : 4;
       else if (name === 'dirt' && pool() === 0 && count('netherrack') === 0) stay = 16;
       push(name, count(name) - stay, false);
     }

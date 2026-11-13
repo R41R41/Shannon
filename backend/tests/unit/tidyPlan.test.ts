@@ -101,11 +101,15 @@ describe('planTidy', () => {
     expect(thrown(nether)).toEqual({});   // in the Nether netherrack is the scaffold, below 64; the cobblestone pool is below 64 too
   });
 
-  it('keeps 4 gravel always, and 16 dirt when there is no scaffold rock', () => {
+  it('keeps 10 gravel while there is no flint and no flint and steel (4 once either is held), and 16 dirt when there is no scaffold rock', () => {
     const items = pack(['gravel', 100], ['dirt', 100]);
     const out = thrown(planTidy(items, { room: 20 }, facts(items, { free: 0 })));
-    expect(out.gravel).toBe(96);
+    expect(out.gravel).toBe(90);
     expect(out.dirt).toBe(84);
+    const withFlint = pack(['gravel', 100], ['flint', 2]);
+    expect(thrown(planTidy(withFlint, { room: 20 }, facts(withFlint, { free: 0 }))).gravel).toBe(96);
+    const withSteel = pack(['gravel', 100], ['flint_and_steel', 1, { maxDurability: 64 }]);
+    expect(thrown(planTidy(withSteel, { room: 20 }, facts(withSteel, { free: 0 }))).gravel).toBe(96);
     const withRock = pack(['cobblestone', 64], ['dirt', 100]);
     expect(thrown(planTidy(withRock, { room: 20 }, facts(withRock, { free: 0 }))).dirt).toBe(100);
   });

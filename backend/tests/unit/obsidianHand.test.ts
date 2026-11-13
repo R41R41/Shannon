@@ -687,3 +687,44 @@ describe('obsidian: the drop kept from lava, and no block on the water for nothi
     expect(sim.count('water_bucket')).toBe(1);
   });
 });
+
+describe('obsidian: 1113 (run 9) a stand behind rock is dug to, and a drop left lying is told before "used up"', () => {
+  it('digs through a wall to the only place that reaches the lava (carve), and mines the obsidian from there', async () => {
+    // A stone wall four high across the whole plateau at x=3..4; the places that see the lava are beyond it (x 5..7), none this side.
+    const wall: Layer = box('stone', 3, 4, 64, 70, -20, 20);
+    const sim = makeHandsSim(over(ground(14), wall, box('obsidian', 8, 8, 63, 63, 0, 0)), { items: stacks(PICK) });
+    const outcome = await drive(sim, run(sim, { at: [at(8, 63, 0)] }));
+    expect(outcome.ok).toBe(true);
+    expect(counts(outcome)!.obsidian).toBe(1);
+    expect(outcome.text).toContain('へ掘って近づいた');
+    expect(sim.bot.entity.position.x).toBeGreaterThan(4);
+  }, 120_000);
+
+  it('does not dig when nothing may be dug (canDig names nothing there): still unreachable', async () => {
+    const wall: Layer = box('stone', 3, 4, 64, 70, -20, 20);
+    const sim = makeHandsSim(over(ground(14), wall, box('obsidian', 8, 8, 63, 63, 0, 0)), { items: stacks(PICK) });
+    const outcome = await drive(sim, run(sim, { at: [at(8, 63, 0)], canDig: ['gravel'] }));
+    expect(outcome.ok).toBe(false);
+    expect(outcome.reason).toBe('unreachable');
+  }, 120_000);
+
+  it('says the source is not used up and where the obsidian lies, before the default no_lava sentence', async () => {
+    const sim = makeHandsSim(over(flat, box('lava', 8, 8, 63, 63, 0, 0)), { items: stacks(WATER, PICK) });
+    sim.bot.entities[900] = { id: 900, name: 'item', displayName: 'Item', type: 'other', position: { x: 20.5, y: 64.4, z: 12.5, distanceTo: () => 99 },
+      getDroppedItem: () => ({ name: 'obsidian', count: 2 }), metadata: [] };
+    const outcome = await drive(sim, run(sim, { at: [at(8, 63, 0)], count: 3 }));
+    expect(outcome.ok).toBe(false);
+    expect(outcome.reason).toBe('no_lava');
+    expect(outcome.text).toContain("源は使い切っていない、黒曜石 2 個が (20,64,12) に未回収（pickup target で拾う）");
+  }, 120_000);
+
+  it('lays a stone under the block when its drop would fall down a hole it cannot be taken from (M1)', async () => {
+    // Obsidian at (8,63,0) over a shaft three deep: the drop would land at y=60.
+    const sim = makeHandsSim(over(flat, box('air', 8, 8, 60, 62, 0, 0), box('obsidian', 8, 8, 63, 63, 0, 0)), { items: stacks(PICK, { name: 'cobblestone', count: 8 }) });
+    const outcome = await drive(sim, run(sim, { at: [at(8, 63, 0)], canPlace: ['cobblestone'], maxPlace: 4 }));
+    expect(outcome.ok).toBe(true);
+    expect(outcome.text, outcome.text).toContain('で受けた');
+    expect(sim.nameAt(8, 62, 0)).toBe('cobblestone');
+    expect(sim.count('obsidian')).toBe(1);
+  }, 120_000);
+});
