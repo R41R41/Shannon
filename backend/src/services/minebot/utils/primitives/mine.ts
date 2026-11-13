@@ -330,7 +330,8 @@ async function mineVein(ctx0: StepContext, args: MineArgs, result: { dug: number
   const got = gainedText(bot, packBefore);
   const road = `${result.road ? `・道を ${result.road} マス掘った` : ''}${pocketDug ? `・落とし物へ岩を ${pocketDug} マス掘って近づいた` : ''}${footNote ? `・${footNote}` : ''}${startNote}`;
   const avoided = skipped.filter(entry => entry.kind === 'liquid' || entry.kind === 'footing' || entry.kind === 'other');
-  const lost = missedNote ? `。${missedNote.length > 140 ? `${missedNote.slice(0, 139)}…` : missedNote}${fallNote ? `・${fallNote}` : ''}` : '';
+  // The place it fell to goes first: after a long pick-up reason the act's cut at 160 took it (in the middle of a number).
+  const lost = missedNote ? `。${fallNote ? `${fallNote}・` : ''}${missedNote.length > 140 ? `${missedNote.slice(0, 139)}…` : missedNote}` : '';
   const aside = avoided.length ? `。掘らなかった: ${avoided.slice(0, 3).map(entry => entry.why).join('／')}${avoided.length > 3 ? ` ほか${avoided.length - 3}` : ''}` : '';
   const last = dugCells[dugCells.length - 1] ?? starts[0];
   if (result.dug >= count) {

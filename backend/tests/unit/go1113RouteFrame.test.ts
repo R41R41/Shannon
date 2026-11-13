@@ -2,7 +2,7 @@ import { EventEmitter } from 'node:events';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Vec3 } from 'vec3';
 import { makeSim, type Ground, type Sim } from '../helpers/physicsBody.js';
-import { frameRoomLines, go } from '../../src/services/minebot/utils/primitives/go.js';
+import { fitFrameLines, frameRoomLines, go } from '../../src/services/minebot/utils/primitives/go.js';
 import { installPlaceMemory } from '../../src/services/minebot/utils/placeMemory.js';
 import type { BlockReader, MapBlock } from '../../src/services/minebot/utils/localMap.js';
 
@@ -53,6 +53,25 @@ describe('N1: placeMemory keeps the stops per dimension, the latest 12, and begi
     expect(bot.placeMemory.map()).not.toContain('route_stop');
     expect(bot.placeMemory.recall().some((place: any) => place.kind === 'route_stop')).toBe(false);
     expect(bot.placeMemory.recall('route_stop', 20)).toHaveLength(12);
+  });
+  it('keeps the gate when the stops pass 12 (the oldest after it give way), and a respawn after a death is not noted as a gate', () => {
+    vi.setSystemTime(1_000_000);
+    const bot = body();
+    bot.emit('spawn');
+    bot.game.dimension = 'minecraft:the_nether'; bot.entity.position = new Vec3(100.5, 70, 100.5);
+    bot.emit('spawn');
+    for (let i = 0; i < 12; i++) bot.emit('physicsTick');
+    for (let n = 1; n <= 15; n++) { vi.setSystemTime(2_000_000 + n * 1000); bot.placeMemory.routeStop({ x: 100 + n * 5, y: 70, z: 100 }, 0); }
+    const stops = bot.placeMemory.routeStops();
+    expect(stops).toHaveLength(12);
+    expect(stops[0]).toMatchObject({ x: 100, note: 'ゲート' });
+    expect(stops[1]).toMatchObject({ x: 125 });
+    expect(stops[11]).toMatchObject({ x: 175 });
+    bot.emit('death');
+    bot.game.dimension = 'minecraft:overworld'; bot.entity.position = new Vec3(12.5, 64, 12.5);
+    bot.emit('spawn');
+    for (let i = 0; i < 12; i++) bot.emit('physicsTick');
+    expect(bot.placeMemory.routeStops().map((s: any) => s.note)).toEqual(['リスポーン']);
   });
   it('a dimension change clears the stops of the dimension it arrives in; the gate it came by is the first stop', () => {
     const bot = body();
@@ -113,6 +132,18 @@ describe('G1: the portal room\'s edge to stand on, and its lava', () => {
     expect(lines).toHaveLength(2);
     for (const [x, z] of cellsOf(lines[0]!)) expect(Math.max(Math.abs(x), Math.abs(z))).toBeGreaterThanOrEqual(3);
     expect(lines[1]).toBe('溶岩: (0,29,0) 付近 9 マス');
+  });
+  it('a go arrival keeps the room lines whole within the act 160 (the frames line said short beside them)', () => {
+    const base = 'go 着いた (-1234,30,5678) 道 85 歩・掘 12・置 0・引き直し 1 回・iron_pickaxe 残り 180';
+    const long = 'エンドポータルの枠が見えている（12 個）: いちばん近い (-1240,28,5690) は 12m 北・高さ -2。要塞はここ';
+    const short = 'エンドポータルの枠 12 個: 近い (-1240,28,5690) 12m 北・高さ -2';
+    const room = ['枠の台の縁（立てる）: (-1238,28,5688)・(-1242,28,5688)・(-1240,28,5686)', '溶岩: (-1240,25,5690) 付近 30 マス / (-1236,25,5690) 付近 8 マス'];
+    expect(fitFrameLines(base, long, short, [])).toBe(`${base}。${long}`);
+    const text = fitFrameLines(base, long, short, room);
+    expect(text.length).toBeLessThanOrEqual(150);
+    expect(text).toContain(`。${short}。枠の台の縁（立てる）: (-1238,28,5688)`);
+    // Every coordinate said is whole.
+    for (const part of text.split('(').slice(1)) if (/^-?\d/u.test(part)) expect(part).toMatch(/^-?\d+,-?\d+,-?\d+\)/u);
   });
   it('lava under the floor is a lump of its own, said by its middle and size, while the floor above it is still an edge', () => {
     const wet: BlockReader = (x, y, z) => (outside(x, y, z) ? null : y === 29 && Math.abs(x) <= 4 && Math.abs(z) <= 4 ? block('stone_bricks') : y === 28 && Math.abs(x) <= 4 && Math.abs(z) <= 4 ? block('lava') : AIR);

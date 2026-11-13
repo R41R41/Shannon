@@ -16,6 +16,8 @@ const log = createLogger('Minebot:PlaceMemory');
 export const ROUTE_STOP = 'route_stop';
 /** The most stops kept per dimension. */
 export const ROUTE_STOPS_KEPT = 12;
+/** The note of the first stop when the body came into the dimension by a gate (a respawn after a death is noted as such: no gate stands there). */
+export const ROUTE_GATE = 'ゲート', ROUTE_RESPAWN = 'リスポーン';
 
 /**
  * The body's side of the map in its head (`modules/minecraftLearning/places.ts`): what it takes note of as
@@ -673,7 +675,10 @@ export function installPlaceMemory(bot: MemoryBot, options: { file?: string } = 
       const where = dimension(), now = Date.now();
       rememberPlace(memory.state, { kind: ROUTE_STOP, dimension: where, position, count: Math.max(0, Math.round(dug)), ...(note ? { note } : {}) }, now, from());
       const mine = memory.state.places.filter(place => place.kind === ROUTE_STOP && place.dimension === where).sort((a, b) => a.firstSeenAt - b.firstSeenAt);
-      if (mine.length > ROUTE_STOPS_KEPT) { const old = new Set(mine.slice(0, mine.length - ROUTE_STOPS_KEPT)); forgetPlaces(memory.state, place => old.has(place)); }
+      // The gate (the first stop, from the arrival) is the end of the way back and is never the one given up: the oldest after it go (the blaze fights' and pickups' gos
+      // at a spawner filled the twelve and pushed the gate and the way out from it away).
+      const gateKept = mine[0]?.note === ROUTE_GATE ? 1 : 0;
+      if (mine.length > ROUTE_STOPS_KEPT) { const old = new Set(mine.slice(gateKept, gateKept + mine.length - ROUTE_STOPS_KEPT)); forgetPlaces(memory.state, place => old.has(place)); }
       dirty = true;
     },
     routeStops() {
@@ -975,12 +980,12 @@ export function installPlaceMemory(bot: MemoryBot, options: { file?: string } = 
   // An unfinished column belongs to the previous world, never the new dimension.
   // The arrival is read a few ticks after the spawn: the spawn comes with the health, which may be ahead of the position.
   let pairInTicks = 0;
-  let routeDimension: string | null = null, routeOriginInTicks = 0;
+  let routeDimension: string | null = null, routeOriginInTicks = 0, routeOriginNote = ROUTE_GATE;
   bot.on('spawn', () => {
     job = null; queue.clear(); caves = newCaveCache(); seedLoadedColumns();
     pairInTicks = 10;
-    // 1113 N1: a new dimension begins a new way back (its origin is where the body stands a few ticks on: the gate it came by).
-    if (routeDimension !== null && routeDimension !== dimension()) routeOriginInTicks = 11;
+    // 1113 N1: a new dimension begins a new way back (its origin is where the body stands a few ticks on: the gate it came by, or the respawn after a death there).
+    if (routeDimension !== null && routeDimension !== dimension()) { routeOriginInTicks = 11; routeOriginNote = deathAwaitingRespawn ? ROUTE_RESPAWN : ROUTE_GATE; }
     routeDimension = dimension();
     if (deathAwaitingRespawn) {
       deathAwaitingRespawn = false;
@@ -1013,7 +1018,7 @@ export function installPlaceMemory(bot: MemoryBot, options: { file?: string } = 
       if (routeOriginInTicks > 0 && --routeOriginInTicks === 0 && bot.entity?.position) {
         const where = dimension();
         forgetPlaces(memory.state, place => place.kind === ROUTE_STOP && place.dimension === where);
-        memory.routeStop(bot.entity.position.floored(), 0, 'ゲート');
+        memory.routeStop(bot.entity.position.floored(), 0, routeOriginNote);
       }
       if (tick % 5 === 0 && bot.entity?.position && bot.blockAt?.(bot.entity.position.floored())?.name === 'nether_portal') {
         lastPortal = { dimension: dimension(), position: bot.entity.position.floored(), at: Date.now() };

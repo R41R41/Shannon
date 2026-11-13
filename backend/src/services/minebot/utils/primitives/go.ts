@@ -51,7 +51,7 @@ const COMPASS = ['北', '北東', '東', '南東', '南', '南西', '西', '北�
  */
 export function framesInSight(bot: any): string { return framesSight(bot)?.text ?? ''; }
 
-function framesSight(bot: any): { text: string; near: { x: number; y: number; z: number } } | null {
+function framesSight(bot: any): { text: string; short: string; near: { x: number; y: number; z: number } } | null {
   if (!/overworld/u.test(String(bot.game?.dimension ?? 'overworld')) || inventoryCount(bot, 'ender_eye') === 0) return null;
   const body = bot.entity?.position;
   if (!body) return null;
@@ -62,7 +62,9 @@ function framesSight(bot: any): { text: string; near: { x: number; y: number; z:
   try { bot.placeMemory?.remember('stronghold', { x: near.x, y: near.y, z: near.z }, { note: 'end_portal_frame' }); } catch { /* memory is optional */ }
   const dx = near.x - body.x, dz = near.z - body.z, dy = near.y - Math.floor(body.y);
   const way = COMPASS[Math.round(((Math.atan2(dx, -dz) * 180 / Math.PI + 360) % 360) / 45) % 8];
-  return { near, text: `エンドポータルの枠が見えている（${scan.frames.length} 個）: いちばん近い (${near.x},${near.y},${near.z}) は ${Math.round(Math.hypot(dx, dz))}m ${way}・高さ ${dy >= 0 ? '+' : ''}${dy}。要塞はここ` };
+  const metres = Math.round(Math.hypot(dx, dz)), rise = `${dy >= 0 ? '+' : ''}${dy}`;
+  return { near, text: `エンドポータルの枠が見えている（${scan.frames.length} 個）: いちばん近い (${near.x},${near.y},${near.z}) は ${metres}m ${way}・高さ ${rise}。要塞はここ`,
+    short: `エンドポータルの枠 ${scan.frames.length} 個: 近い (${near.x},${near.y},${near.z}) ${metres}m ${way}・高さ ${rise}` };
 }
 /** The stone bricks a stronghold's portal room is floored with. */
 const ROOM_FLOOR = /^(?:mossy_|cracked_|chiseled_)?stone_bricks$/u;
@@ -125,13 +127,33 @@ export function frameRoomLines(read: BlockReader, frame: { x: number; y: number;
   return lines;
 }
 
-/** The frames' line and the room's lines after it (what a go that arrives says, at most three lines). */
-export function framesInSightLines(bot: any): string[] {
+/** What a go's arrival line may hold: the act keeps 160 of a done hand's line, its seconds (「（12.3秒）」) after it. */
+const ARRIVED_LINE_MAX = 150;
+/**
+ * A go's arrival line with the frames: alone, the frames' line as it was; with the room's lines (the head's stronghold rule reads 「枠の台の縁（立てる）」 there) the frames' line is said
+ * short and each room line is added whole, its cells from the back giving way until it fits (the act's cut at 160 took the edge's cells in the middle of a number, and the lava always).
+ */
+export function arrivedWithFrames(base: string, bot: any): string {
   const sight = framesSight(bot);
-  if (!sight) return [];
+  if (!sight) return base;
   let room: string[] = [];
   try { room = frameRoomLines(bodyReader(bot), sight.near); } catch { room = []; }
-  return [sight.text, ...room];
+  return fitFrameLines(base, sight.text, sight.short, room);
+}
+export function fitFrameLines(base: string, long: string, short: string, room: readonly string[]): string {
+  if (!room.length) return `${base}。${long}`;
+  let text = `${base}。${short}`;
+  for (const whole of room) {
+    const colon = whole.indexOf(': ');
+    const head = colon >= 0 ? whole.slice(0, colon + 2) : '';
+    const sep = whole.includes(' / ') ? ' / ' : '・';
+    const parts = colon >= 0 ? whole.slice(colon + 2).split(sep) : [whole];
+    for (let n = parts.length; n > 0; n--) {
+      const line = `${head}${parts.slice(0, n).join(sep)}`;
+      if (text.length + 1 + line.length <= ARRIVED_LINE_MAX) { text = `${text}。${line}`; break; }
+    }
+  }
+  return text;
 }
 
 
@@ -1621,7 +1643,7 @@ export async function goWalk(ctx: StepContext, args: GoArgs): Promise<StepOutcom
   const noBlocksHint = (fallback = '置ける物を集めるか、canPlace を足す'): string => { const held = bridgeBlocksHeld(bot, args.canPlace); return held ? `荷の ${held} を canPlace に足すか、集める` : fallback; };
   /** Run 5: the stream stopped by a block upstream (how many tries, and the last words: what was laid, or why nothing could be). */
   let streamDams = 0, streamWords = '', streamWhy = '';
-  const arrived = (): StepOutcome => ({ ok: true, text: `go 着いた ${tail()}${doused ? `。火を ${doused} 個消した` : ''}${streamWords.startsWith('流れを止めた') ? `。${streamWords}` : ''}${(() => { const full = packNote(); return full ? `。${full}` : ''; })()}${(() => { const frames = framesInSightLines(bot); return frames.length ? `。${frames.join('。')}` : ''; })()}`, at: feetCell(bot) ?? start, progress: progressNow(true),
+  const arrived = (): StepOutcome => ({ ok: true, text: arrivedWithFrames(`go 着いた ${tail()}${doused ? `。火を ${doused} 個消した` : ''}${streamWords.startsWith('流れを止めた') ? `。${streamWords}` : ''}${(() => { const full = packNote(); return full ? `。${full}` : ''; })()}`, bot), at: feetCell(bot) ?? start, progress: progressNow(true),
     data: { work: { dug: state.dug, placed: state.placed, steps: state.steps, redraws: state.redraws } } });
 
   /** The stop at the time limit: when the body is held in flowing water, that is in the line (whatever the length of `seconds`). */

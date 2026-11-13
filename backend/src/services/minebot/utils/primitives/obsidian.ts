@@ -757,7 +757,7 @@ export async function obsidian(parent: StepContext, args: ObsidianArgs): Promise
   const lyingLeft = lyingObsidian(order[0] ?? sources[0]!, new Set<number>());
   const base: Why = failures[0] ?? { code: 'no_lava', text: `挙げた溶岩の源 ${order.length} 個を使い切った`, at: order[0] };
   const why: Why = base.code === 'no_lava' && lyingLeft
-    ? { code: 'no_lava', text: `源は使い切っていない、黒曜石 ${lyingLeft.count} 個が ${cellText(lyingLeft.at)} に未回収（pickup target で拾う）。${base.text}`, at: lyingLeft.at }
+    ? { code: 'no_lava', text: `黒曜石 ${lyingLeft.count} 個が ${cellText(lyingLeft.at)} に未回収（pickup target で拾う）。${base.text}`, at: lyingLeft.at }
     : base;
   // design-water-refill (run 8): what was set and not dug, and whether the water is in the bucket, so the planner tells "made but not dug" from "no water to make it".
   const setLeft = [...order, ...lavaAtStart].filter(cell => read(cell.x, cell.y, cell.z)?.name === 'obsidian').length;

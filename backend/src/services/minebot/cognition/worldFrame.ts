@@ -20,6 +20,7 @@ import { toolKitNotice } from '../utils/toolWear.js';
 import { nearbyNeeds } from '../utils/nearbyNeeds.js';
 import { bodyReader, feetCell, localMapFor, recentStopLines, relativeWords } from '../utils/localMap.js';
 import { campFrameLines, campSite } from '../utils/huntCamp.js';
+import { ROUTE_GATE, ROUTE_RESPAWN } from '../utils/placeMemory.js';
 import { insideStructure, mapMarkLines, watchedEntityFacts } from '../utils/mapMarks.js';
 import { deepWaterWords } from '../utils/primitives/waterExit.js';
 import { feetWaterWords } from '../utils/primitives/footing.js';
@@ -29,14 +30,17 @@ import { biomeFitsDimension } from '../utils/biomeNames.js';
 
 /** 1113 N1: the stops of the way back as one line (the Nether always; elsewhere from three stops), from the gate on; undefined with none. */
 export function routeBackLine(bot: unknown): string | undefined {
-  const memory = (bot as { placeMemory?: { routeStops?(): Array<{ x: number; y: number; z: number; dug: number }> } } | undefined)?.placeMemory;
+  const memory = (bot as { placeMemory?: { routeStops?(): Array<{ x: number; y: number; z: number; dug: number; note?: string }> } } | undefined)?.placeMemory;
   const stops = memory?.routeStops?.() ?? [];
   if (!stops.length) return undefined;
   const dimension = String((bot as { game?: { dimension?: unknown } } | undefined)?.game?.dimension ?? 'overworld');
   if (!dimension.includes('the_nether') && stops.length < 3) return undefined;
   const dug = stops.reduce((sum, stop) => sum + stop.dug, 0);
   const cells = stops.map(stop => `(${stop.x},${stop.y},${stop.z})`);
-  const line = (shown: string[]) => `来た道（ゲートから）: ${shown.join('→')}（${stops.length} 点・往きは掘 ${dug}）`;
+  // The first stop is a gate only when the body came in by one (placeMemory notes it): the overworld's first stops before any gate, or a respawn, are not said as a gate.
+  const first = stops[0]!.note;
+  const origin = first === ROUTE_RESPAWN ? '（リスポーンから）' : first === ROUTE_GATE || (!first && dimension.includes('the_nether')) ? '（ゲートから）' : '';
+  const line = (shown: string[]) => `来た道${origin}: ${shown.join('→')}（${stops.length} 点・往きは掘 ${dug}）`;
   // The head keeps the first ROUTE_BACK_MAX characters (routeField): twelve stops run past it and the cut took the newest stops (the ones by the body) and the counts.
   // The gate and the newest stops are kept; the oldest after the gate give way, said as …
   let skip = 0;

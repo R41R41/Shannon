@@ -23,6 +23,11 @@ describe('world.routeBack (N1)', () => {
     expect(captureWorldObservation(stopsBody('minecraft:overworld', stops.slice(0, 2)))).not.toHaveProperty('routeBack');
     expect(routeBackLine({ game: { dimension: 'minecraft:the_nether' } })).toBeUndefined();
   });
+  it('says the gate only for a first stop that is one (the overworld before any gate, or a respawn, is not)', () => {
+    expect(routeBackLine(stopsBody('minecraft:overworld', stops))).toMatch(/^来た道: /u);
+    expect(routeBackLine(stopsBody('minecraft:overworld', [{ ...stops[0]!, note: 'ゲート' } as any, ...stops.slice(1)]))).toMatch(/^来た道（ゲートから）: /u);
+    expect(routeBackLine(stopsBody('minecraft:overworld', [{ ...stops[0]!, note: 'リスポーン' } as any, ...stops.slice(1)]))).toMatch(/^来た道（リスポーンから）: /u);
+  });
   it('twelve far stops fit the 200 characters the head keeps: the gate, …, and the newest stops with the counts', () => {
     const far = Array.from({ length: 12 }, (_, i) => ({ x: -1000 - i * 37, y: 64 + i, z: -2000 - i * 41, dug: 1 }));
     const line = routeBackLine(stopsBody('minecraft:the_nether', far))!;

@@ -708,14 +708,17 @@ describe('obsidian: 1113 (run 9) a stand behind rock is dug to, and a drop left 
     expect(outcome.reason).toBe('unreachable');
   }, 120_000);
 
-  it('says the source is not used up and where the obsidian lies, before the default no_lava sentence', async () => {
+  it('says where the obsidian lies, before the default no_lava sentence', async () => {
     const sim = makeHandsSim(over(flat, box('lava', 8, 8, 63, 63, 0, 0)), { items: stacks(WATER, PICK) });
     sim.bot.entities[900] = { id: 900, name: 'item', displayName: 'Item', type: 'other', position: { x: 20.5, y: 64.4, z: 12.5, distanceTo: () => 99 },
       getDroppedItem: () => ({ name: 'obsidian', count: 2 }), metadata: [] };
     const outcome = await drive(sim, run(sim, { at: [at(8, 63, 0)], count: 3 }));
     expect(outcome.ok).toBe(false);
     expect(outcome.reason).toBe('no_lava');
-    expect(outcome.text).toContain("源は使い切っていない、黒曜石 2 個が (20,64,12) に未回収（pickup target で拾う）");
+    expect(outcome.text).toContain("黒曜石 2 個が (20,64,12) に未回収（pickup target で拾う）");
+    expect(outcome.text).toContain('挙げた溶岩の源 1 個を使い切った');
+    // The sources were used: the line does not say otherwise (the planner sent the same sources again on "not used up").
+    expect(outcome.text).not.toContain('使い切っていない');
   }, 120_000);
 
   it('lays a stone under the block when its drop would fall down a hole it cannot be taken from (M1)', async () => {
