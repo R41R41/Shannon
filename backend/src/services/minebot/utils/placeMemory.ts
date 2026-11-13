@@ -12,6 +12,11 @@ import { biomeFitsDimension } from './biomeNames.js';
 
 const log = createLogger('Minebot:PlaceMemory');
 
+/** 1113 N1: the stops of the way a body has gone in this dimension (a go that was done), newest last; they are the way back, not places to look up (see PlaceMemory.routeStops). */
+export const ROUTE_STOP = 'route_stop';
+/** The most stops kept per dimension. */
+export const ROUTE_STOPS_KEPT = 12;
+
 /**
  * The body's side of the map in its head (`modules/minecraftLearning/places.ts`): what it takes note of as
  * the world comes into view, without being asked.
@@ -113,6 +118,13 @@ export interface PlaceMemory {
   state: PlaceMemoryState;
   remember(kind: string, position: { x: number; y: number; z: number }, extra?: { count?: number; note?: string; keep?: PlaceKeep }): void;
   recall(kind?: string, limit?: number): RecalledPlace[];
+  /**
+   * 1113 N1: a stop of the way (a go's landing, or where it began), with the cells it dug and laid on the way to it. Kept per dimension, the latest ROUTE_STOPS_KEPT; the
+   * dimension's are dropped when the body arrives in it (the gate it came by is the first). They are left out of recall (without a kind), the digest and the map.
+   */
+  routeStop(position: { x: number; y: number; z: number }, dug?: number, note?: string): void;
+  /** The stops of the way in this dimension, from the gate on (oldest first); `dug` is the cells dug and laid on the way to the stop. */
+  routeStops(): Array<{ x: number; y: number; z: number; dug: number; note?: string }>;
   /** The nearest of each kind, one short line each, within what a decision's summary keeps (see placesDigest). */
   digest(limit?: number): Record<string, string>;
   /** The task's need: `dragon` puts the base, the portals, the stronghold, the fortress and the village first in the digest. */
@@ -646,11 +658,30 @@ export function installPlaceMemory(bot: MemoryBot, options: { file?: string } = 
     } catch (error) { log.warn(`場所の記憶を保存できなかった: ${String(error)}`); }
   };
   const from = () => ({ dimension: dimension(), position: here() });
+  /** The memory as the digest, the map and the recall read it: without the way's stops. */
+  const withoutRoute = (): PlaceMemoryState => memory.state.places.some(place => place.kind === ROUTE_STOP)
+    ? { ...memory.state, places: memory.state.places.filter(place => place.kind !== ROUTE_STOP) } : memory.state;
   const memory: PlaceMemory = bot.placeMemory = {
     state,
     remember(kind, position, extra = {}) { rememberPlace(memory.state, { kind, dimension: dimension(), position, ...extra }, Date.now(), from()); dirty = true; },
-    recall(kind, limit = 10) { return recallPlaces(memory.state, { from: here(), dimension: dimension(), kind, limit }); },
-    digest(limit = 10) { return placesDigest(memory.state, here(), dimension(), limit, memory.focus === 'dragon' ? { ensure: DRAGON_PLACES } : {}); },
+    recall(kind, limit = 10) {
+      // The way back is not a place to look up: it is asked for by its own kind only.
+      if (kind || !memory.state.places.some(place => place.kind === ROUTE_STOP)) return recallPlaces(memory.state, { from: here(), dimension: dimension(), kind, limit });
+      return recallPlaces(withoutRoute(), { from: here(), dimension: dimension(), kind, limit });
+    },
+    routeStop(position, dug = 0, note) {
+      const where = dimension(), now = Date.now();
+      rememberPlace(memory.state, { kind: ROUTE_STOP, dimension: where, position, count: Math.max(0, Math.round(dug)), ...(note ? { note } : {}) }, now, from());
+      const mine = memory.state.places.filter(place => place.kind === ROUTE_STOP && place.dimension === where).sort((a, b) => a.firstSeenAt - b.firstSeenAt);
+      if (mine.length > ROUTE_STOPS_KEPT) { const old = new Set(mine.slice(0, mine.length - ROUTE_STOPS_KEPT)); forgetPlaces(memory.state, place => old.has(place)); }
+      dirty = true;
+    },
+    routeStops() {
+      const where = dimension();
+      return memory.state.places.filter(place => place.kind === ROUTE_STOP && place.dimension === where).sort((a, b) => a.firstSeenAt - b.firstSeenAt)
+        .map(place => ({ ...place.position, dug: place.count ?? 0, ...(place.note ? { note: place.note } : {}) }));
+    },
+    digest(limit = 10) { return placesDigest(withoutRoute(), here(), dimension(), limit, memory.focus === 'dragon' ? { ensure: DRAGON_PLACES } : {}); },
     focus: null,
     lastDeath() { return describeLastDeath(memory.state, Date.now(), from()); },
     deaths() { return observedDeaths(memory.state, Date.now()); },
@@ -667,7 +698,7 @@ export function installPlaceMemory(bot: MemoryBot, options: { file?: string } = 
       // Read again as the biome line is: the observation is taken far more often than the map changes.
       const at = here(), now = Date.now();
       if (mapLine && now - mapLine.at < BIOME_LINE_MS && mapLine.from.distanceTo(at) < BIOME_LINE_MOVE && mapLine.dimension === dimension()) return mapLine.text;
-      const text = mapSummary(memory.state, at, dimension());
+      const text = mapSummary(withoutRoute(), at, dimension());
       mapLine = { at: now, from: at.clone(), text, dimension: dimension() };
       return text;
     },
@@ -944,9 +975,13 @@ export function installPlaceMemory(bot: MemoryBot, options: { file?: string } = 
   // An unfinished column belongs to the previous world, never the new dimension.
   // The arrival is read a few ticks after the spawn: the spawn comes with the health, which may be ahead of the position.
   let pairInTicks = 0;
+  let routeDimension: string | null = null, routeOriginInTicks = 0;
   bot.on('spawn', () => {
     job = null; queue.clear(); caves = newCaveCache(); seedLoadedColumns();
     pairInTicks = 10;
+    // 1113 N1: a new dimension begins a new way back (its origin is where the body stands a few ticks on: the gate it came by).
+    if (routeDimension !== null && routeDimension !== dimension()) routeOriginInTicks = 11;
+    routeDimension = dimension();
     if (deathAwaitingRespawn) {
       deathAwaitingRespawn = false;
       // keepInventory: the pack comes back with the body, so nothing lies at the place of death.
@@ -975,6 +1010,11 @@ export function installPlaceMemory(bot: MemoryBot, options: { file?: string } = 
       const hand = bot.heldItem?.name;
       if (hand) held = { name: hand, at: Date.now() };
       if (pairInTicks > 0 && --pairInTicks === 0) pairPortal();
+      if (routeOriginInTicks > 0 && --routeOriginInTicks === 0 && bot.entity?.position) {
+        const where = dimension();
+        forgetPlaces(memory.state, place => place.kind === ROUTE_STOP && place.dimension === where);
+        memory.routeStop(bot.entity.position.floored(), 0, 'ゲート');
+      }
       if (tick % 5 === 0 && bot.entity?.position && bot.blockAt?.(bot.entity.position.floored())?.name === 'nether_portal') {
         lastPortal = { dimension: dimension(), position: bot.entity.position.floored(), at: Date.now() };
       }

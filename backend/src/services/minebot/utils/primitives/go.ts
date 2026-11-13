@@ -6,7 +6,7 @@ import { nativeActionHost } from '../../execution/ActionExecution.js';
 import { buildMovements } from '../setMovements.js';
 import { installGroundSprint } from '../groundSprint.js';
 import { airborneGround, buriedSurface, BURIED_FAR_M, FAR_LEG_M, nextLeg } from '../farLegs.js';
-import { feetCell, type BlockReader, type Cell } from '../localMap.js';
+import { bodyReader, feetCell, type BlockReader, type Cell } from '../localMap.js';
 import { chooseTool, canHarvest, nearlyBroken, handDigForWay } from '../toolChoice.js';
 import { installDoorRules, isDoorlike, isPortal, mapBlockOf, nodeCell, NO_ENTER, standable, standableBeside } from '../walkRules.js';
 import { clip } from '../actReport.js';
@@ -49,19 +49,91 @@ const COMPASS = ['北', '北東', '東', '南東', '南', '南西', '西', '北�
  * arrives says the frames in the loaded chunks within 128 m (what `probe kind=frames` would say first): the nearest, its way and its height.
  * Only an observation, nothing is done for the head.
  */
-export function framesInSight(bot: any): string {
-  if (!/overworld/u.test(String(bot.game?.dimension ?? 'overworld')) || inventoryCount(bot, 'ender_eye') === 0) return '';
+export function framesInSight(bot: any): string { return framesSight(bot)?.text ?? ''; }
+
+function framesSight(bot: any): { text: string; near: { x: number; y: number; z: number } } | null {
+  if (!/overworld/u.test(String(bot.game?.dimension ?? 'overworld')) || inventoryCount(bot, 'ender_eye') === 0) return null;
   const body = bot.entity?.position;
-  if (!body) return '';
+  if (!body) return null;
   let scan;
-  try { scan = framesAround(bot, { x: Math.floor(body.x), z: Math.floor(body.z) }, FRAME_SEARCH_MAX); } catch { return ''; }
+  try { scan = framesAround(bot, { x: Math.floor(body.x), z: Math.floor(body.z) }, FRAME_SEARCH_MAX); } catch { return null; }
   const near = scan.frames[0];
-  if (!near) return '';
+  if (!near) return null;
   try { bot.placeMemory?.remember('stronghold', { x: near.x, y: near.y, z: near.z }, { note: 'end_portal_frame' }); } catch { /* memory is optional */ }
   const dx = near.x - body.x, dz = near.z - body.z, dy = near.y - Math.floor(body.y);
   const way = COMPASS[Math.round(((Math.atan2(dx, -dz) * 180 / Math.PI + 360) % 360) / 45) % 8];
-  return `エンドポータルの枠が見えている（${scan.frames.length} 個）: いちばん近い (${near.x},${near.y},${near.z}) は ${Math.round(Math.hypot(dx, dz))}m ${way}・高さ ${dy >= 0 ? '+' : ''}${dy}。要塞はここ`;
+  return { near, text: `エンドポータルの枠が見えている（${scan.frames.length} 個）: いちばん近い (${near.x},${near.y},${near.z}) は ${Math.round(Math.hypot(dx, dz))}m ${way}・高さ ${dy >= 0 ? '+' : ''}${dy}。要塞はここ` };
 }
+/** The stone bricks a stronghold's portal room is floored with. */
+const ROOM_FLOOR = /^(?:mossy_|cracked_|chiseled_)?stone_bricks$/u;
+/** 1113 G1: the frame's room, scanned only round the nearest frame (the place the frame's line already names). */
+const ROOM_SCAN = 8, ROOM_LAVA_DOWN = 6, ROOM_LAVA_UP = 3, ROOM_EDGES = 3, ROOM_LAVAS = 2, ROOM_LAVA_CELLS = 400;
+/**
+ * 1113 G1 (the portal room's lava): up to two lines after the frames' line. 'the platform's edge (to stand on)': cells at the frame's height ±1 with a stone-brick floor, two open cells
+ * and no lava beside (the four sides and the diagonals, at the feet and the floor), the nearest to the frame first and at least two apart, three at most. 'Lava': the lumps of lava cells
+ * within 8 m of the frame (six-connected), the nearest two, each by its middle and its size.
+ */
+export function frameRoomLines(read: BlockReader, frame: { x: number; y: number; z: number }): string[] {
+  const name = (x: number, y: number, z: number) => read(x, y, z)?.name ?? null;
+  const lavaAt = (x: number, y: number, z: number) => name(x, y, z) === 'lava';
+  const open = (x: number, y: number, z: number) => { const block = read(x, y, z); return !!block && !block.solid && block.name !== 'lava' && block.name !== 'water'; };
+  const edges: Array<Cell & { d: number }> = [];
+  const lava = new Map<string, Cell>();
+  for (let dx = -ROOM_SCAN; dx <= ROOM_SCAN; dx++) for (let dz = -ROOM_SCAN; dz <= ROOM_SCAN; dz++) {
+    const horizontal = Math.hypot(dx, dz);
+    if (horizontal > ROOM_SCAN) continue;
+    const x = frame.x + dx, z = frame.z + dz;
+    for (let y = frame.y - ROOM_LAVA_DOWN; y <= frame.y + ROOM_LAVA_UP; y++) {
+      if (lavaAt(x, y, z)) lava.set(`${x},${y},${z}`, { x, y, z });
+    }
+    for (let y = frame.y - 1; y <= frame.y + 1; y++) {
+      if (!ROOM_FLOOR.test(name(x, y - 1, z) ?? '') || !open(x, y, z) || !open(x, y + 1, z)) continue;
+      let beside = false;
+      for (let ux = -1; ux <= 1 && !beside; ux++) for (let uz = -1; uz <= 1 && !beside; uz++) if (lavaAt(x + ux, y, z + uz) || lavaAt(x + ux, y - 1, z + uz)) beside = true;
+      if (!beside) edges.push({ x, y, z, d: Math.hypot(dx, dz, y - frame.y) });
+    }
+  }
+  const lines: string[] = [];
+  edges.sort((a, b) => a.d - b.d);
+  const picked: Cell[] = [];
+  for (const edge of edges) {
+    if (picked.length >= ROOM_EDGES) break;
+    if (picked.every(other => Math.hypot(other.x - edge.x, other.z - edge.z) >= 2)) picked.push(edge);
+  }
+  if (picked.length) lines.push(`枠の台の縁（立てる）: ${picked.map(cellText).join('・')}`);
+  // Lumps: a flood over the lava cells found (capped), each lump by its middle; the nearest to the frame first.
+  const lumps: Array<{ x: number; y: number; z: number; size: number; d: number }> = [];
+  const left = new Map(lava);
+  for (const [key, first] of lava) {
+    if (!left.has(key)) continue;
+    left.delete(key);
+    const queue = [first]; let sx = 0, sy = 0, sz = 0, size = 0;
+    for (let head = 0; head < queue.length && size < ROOM_LAVA_CELLS; head++) {
+      const cell = queue[head]!;
+      sx += cell.x; sy += cell.y; sz += cell.z; size++;
+      for (const [ux, uy, uz] of [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]] as const) {
+        const next = `${cell.x + ux},${cell.y + uy},${cell.z + uz}`;
+        const found = left.get(next);
+        if (found) { left.delete(next); queue.push(found); }
+      }
+    }
+    const mid = { x: Math.round(sx / size), y: Math.round(sy / size), z: Math.round(sz / size) };
+    lumps.push({ ...mid, size, d: Math.hypot(mid.x - frame.x, mid.y - frame.y, mid.z - frame.z) });
+  }
+  lumps.sort((a, b) => a.d - b.d);
+  if (lumps.length) lines.push(`溶岩: ${lumps.slice(0, ROOM_LAVAS).map(lump => `${cellText(lump)} 付近 ${lump.size} マス`).join(' / ')}`);
+  return lines;
+}
+
+/** The frames' line and the room's lines after it (what a go that arrives says, at most three lines). */
+export function framesInSightLines(bot: any): string[] {
+  const sight = framesSight(bot);
+  if (!sight) return [];
+  let room: string[] = [];
+  try { room = frameRoomLines(bodyReader(bot), sight.near); } catch { room = []; }
+  return [sight.text, ...room];
+}
+
 
 /**
  * go: to a place (or to the nearest of a few), by a way the body finds itself (the contract of the hand `go`, 2026-10-26, run 39: ninety stops of
@@ -317,6 +389,26 @@ const nameAt = (bot: any, x: number, y: number, z: number): string | null => {
   try { return bot.blockAt?.(new Vec3(x, y, z), false)?.name ?? null; } catch { return null; }
 };
 const isWaterName = (name: string | null) => name === 'water' || name === 'bubble_column' || name === 'kelp' || name === 'seagrass' || name === 'tall_seagrass' || name === 'kelp_plant';
+
+/**
+ * 1113 N6: the nearest cell within `within` m of a place that the body can stand on (a floor, two open cells, no fire or lava beside: the walk's own rule), in what is
+ * loaded. Said at the end of a no_floor or dead_end line so that the head's next place is one it can reach. Empty when there is none.
+ */
+export function standNearestWords(bot: any, goal: Cell | undefined, within = 6): string {
+  if (!goal) return '';
+  try {
+    const read = bodyReader(bot);
+    let best: Cell | null = null, bestD = Infinity;
+    for (let dx = -within; dx <= within; dx++) for (let dz = -within; dz <= within; dz++) for (let dy = -within; dy <= within; dy++) {
+      const d = Math.hypot(dx, dy, dz);
+      if (d > within || d >= bestD) continue;
+      const x = goal.x + dx, y = goal.y + dy, z = goal.z + dz;
+      if (!standable(read, x, y, z) || hazardAtFeet(bot, x, y, z)) continue;
+      best = { x, y, z }; bestD = d;
+    }
+    return best ? `立てる最寄り ${cellText(best)}（行き先から ${Math.round(bestD * 10) / 10} m）` : '';
+  } catch { return ''; }
+}
 
 /** Why a body must not stand with its feet at this cell (the contract's hazards that cannot be lifted), or null. */
 export function hazardAtFeet(bot: any, x: number, y: number, z: number): string | null {
@@ -1120,7 +1212,9 @@ function besidePortals(bot: any, args: GoArgs): { args: GoArgs; said: string } {
 
 export async function go(ctx: StepContext, args: GoArgs): Promise<StepOutcome> {
   const { args: moved, said } = besidePortals(ctx.bot, args);
+  const startedAt = feetCell(ctx.bot);
   const outcome = await goOnce(ctx, moved);
+  if (outcome.ok) noteRouteStops(ctx.bot, startedAt, outcome);
   return said ? { ...outcome, text: `${outcome.text}。${said}` } : outcome;
 }
 
@@ -1131,6 +1225,22 @@ async function goOnce(ctx: StepContext, args: GoArgs): Promise<StepOutcome> {
   const was = edge.allowedDrop;
   edge.allowedDrop = asked + 1; // the route search drops maxDrop + 1 (goMovements)
   try { return await goPlanned(ctx, args); } finally { edge.allowedDrop = was; }
+}
+
+/**
+ * 1113 N1: a go that is done leaves its landing as a stop of the way back (placeMemory kind route_stop, per dimension, the latest 12), with the digs and lays it took; where it began is
+ * a stop too when none is within 3 m (a way walked with no dig or lay is one the body can walk back as it is). The head reads them as world.routeBack.
+ */
+function noteRouteStops(bot: any, from: Cell | null, outcome: StepOutcome): void {
+  try {
+    const memory = bot.placeMemory;
+    if (!memory?.routeStop) return;
+    const work = outcome.data?.work;
+    const dug = Math.max(0, Number(work?.dug ?? 0) + Number(work?.placed ?? 0));
+    const landing = feetCell(bot) ?? outcome.at;
+    if (from && landing && (memory.routeStops?.() ?? []).every((stop: Cell) => Math.hypot(stop.x - from.x, stop.y - from.y, stop.z - from.z) > 3)) memory.routeStop(from, 0);
+    if (landing) memory.routeStop(landing, dug);
+  } catch { /* a note of the way is never the stop */ }
 }
 
 /** The words of a stop for a magma block under the feet's width (goWalk's and the plan's walk say it alike). */
@@ -1336,6 +1446,10 @@ export async function goPlannedWith(ctx: StepContext, args: GoArgs, walk: GoWalk
    * The route search's first search_timeout: the plan is drawn and walked at once (no gate on the seconds left beyond a plan's own time). A way that needs more digging than
    * is left is not begun; the stop says the maxDig it needs, so the head sends the go again with it (run 8: a go dug 74 and spent 115 s on a way the limit did not cover).
    */
+  let deferredLimit: StepOutcome | null = null;
+  /** The limit_dig the plan's check found, said in place of a search_timeout the walk then ended on with no headway (the limit and the time are not widened). */
+  const late = (outcome: StepOutcome): StepOutcome => deferredLimit && !outcome.ok && outcome.reason === 'search_timeout' && !ctx.stop?.aborted
+    ? { ...deferredLimit, ...(outcome.at ? { at: outcome.at } : {}), ...(outcome.data ? { data: outcome.data } : {}) } : outcome;
   const onSearchedOut = async (at: { dug: number; placed: number }): Promise<{ moved: boolean; stop?: StepOutcome }> => {
     if (end - Date.now() < PLAN_ON_SEARCH_MIN_MS || !goalCells.length) return { moved: false };
     const left = { dig: maxDig - at.dug, place: maxPlace - at.placed };
@@ -1345,7 +1459,9 @@ export async function goPlannedWith(ctx: StepContext, args: GoArgs, walk: GoWalk
       if (probe && probe.status === 'success' && probe.steps.length > 0 && probe.totals.dig > left.dig && probe.totals.place <= left.place) {
         const need = probe.totals.dig;
         const text = clip(`go 止まった limit_dig: 計画の道は掘る所が ${need} あり、上限 ${maxDig} の残り ${Math.max(0, left.dig)} を超える（出し直しは maxDig=${need + 2} 以上）`, 160);
-        return { moved: false, stop: { ...stopped(bot, 'limit_dig', text, feetCell(bot) ?? undefined), data: { work: { dug: at.dug, placed: at.placed, steps: 0, redraws: 0 } } } };
+        // 1113 N3: not the stop yet. The part the route search found is walked first (the partial walk, the relay); this line is what is said when nothing of that moves the body (see `late`).
+        deferredLimit = { ...stopped(bot, 'limit_dig', text, feetCell(bot) ?? undefined), data: { work: { dug: at.dug, placed: at.placed, steps: 0, redraws: 0 } } };
+        return { moved: false };
       }
       return { moved: false };
     }
@@ -1360,15 +1476,15 @@ export async function goPlannedWith(ctx: StepContext, args: GoArgs, walk: GoWalk
 
   const first = await walk(ctx, args.onSearchedOut ? args : { ...args, onSearchedOut });
   const code = first.reason ?? '';
-  if (first.ok || ctx.stop?.aborted || !PLAN_STOPS.has(code)) return first;
+  if (first.ok || ctx.stop?.aborted || !PLAN_STOPS.has(code)) return late(first);
   const before = { dug: first.data?.work?.dug ?? 0, placed: first.data?.work?.placed ?? 0, steps: first.data?.work?.steps ?? 0 };
-  if (end - Date.now() < PLAN_MIN_LEFT_MS) return first;
+  if (end - Date.now() < PLAN_MIN_LEFT_MS) return late(first);
   const left = { dig: maxDig - before.dug, place: maxPlace - before.placed };
   const plan = makePlan(left, PLAN_MS);
-  if (!fits(plan, left, true)) return first;
+  if (!fits(plan, left, true)) return late(first);
   // A partial plan that lays blocks leaves the body in the air with nothing to finish it (the go's own climb is the route search's): only a complete plan lays.
   // After limit_dig the go's own climb (a roof or a blocker it may not dig) is the honest stop: a plan that lays blocks does not take it over.
-  if (plan.totals.place > 0 && (plan.status !== 'success' || code === 'limit_dig')) return first;
+  if (plan.totals.place > 0 && (plan.status !== 'success' || code === 'limit_dig')) return late(first);
   const done = await walkPlan(plan, left, code);
   const hard = guarded(done, before);
   if (hard) return hard;
@@ -1485,17 +1601,27 @@ export async function goWalk(ctx: StepContext, args: GoArgs): Promise<StepOutcom
     const withHint = advice ? `。${advice}` : '';
     // With the blocks used up the advice is what moves the head on, so the reason is cut to keep it (the line names the used-up blocks first, so only the reason's tail goes).
     // On a perch the way down goes before the counts (what the act cuts from the back is then the counts, not the way down).
-    const text = perch && why.length + withHint.length > room ? clip(`${head}${clip(why, 48)}${withHint}${fixed}`, 160)
+    const plain = perch && why.length + withHint.length > room ? clip(`${head}${clip(why, 48)}${withHint}${fixed}`, 160)
       : why.length + withHint.length <= room ? `${head}${why}${fixed}${withHint}`
       : spent && room - withHint.length >= 24 ? `${head}${clip(why, room - withHint.length)}${fixed}${withHint}`
         : `${head}${clip(why, Math.max(24, room))}${fixed}`;
+    // 1113 N6: a refusal about the place (no_floor, dead_end) ends with where the body could stand nearby. It never costs the reason or the hint: it is added when the line still fits the
+    // 160, in the second place with the counts of the way (道 n 歩…) left out for it (the cell stays; the counts are in the result's work), in the third (a hint the line had no room for anyway) in place of that hint, and else not said.
+    const stand = code === 'no_floor' || code === 'dead_end' ? standNearestWords(bot, aims[0] ?? cells[0]) : '';
+    const standTail = stand && !why.includes('立てる最寄り') ? `。${stand}` : '';
+    const shortFixed = ` ${cellText(feetCell(bot) ?? start)}${doused ? `。火を ${doused} 個消した` : ''}${full ? `。${full}` : ''}`;
+    const text = !standTail ? plain
+      : plain.length + standTail.length <= 160 ? `${plain}${standTail}`
+        : !perch && head.length + why.length + shortFixed.length + withHint.length + standTail.length <= 160 ? `${head}${why}${shortFixed}${withHint}${standTail}`
+          : !perch && withHint && !plain.includes(withHint) && head.length + why.length + shortFixed.length + standTail.length <= 160 ? `${head}${why}${shortFixed}${standTail}`
+            : plain;
     return { ...stopped(bot, code, text, at, start), progress: progressNow(), data: { work: { dug: state.dug, placed: state.placed, steps: state.steps, redraws: state.redraws } } };
   };
   /** What a stop for want of blocks to lay says to do: name the cheap blocks the pack holds (dug netherrack, stone ...), else gather some. */
   const noBlocksHint = (fallback = '置ける物を集めるか、canPlace を足す'): string => { const held = bridgeBlocksHeld(bot, args.canPlace); return held ? `荷の ${held} を canPlace に足すか、集める` : fallback; };
   /** Run 5: the stream stopped by a block upstream (how many tries, and the last words: what was laid, or why nothing could be). */
   let streamDams = 0, streamWords = '', streamWhy = '';
-  const arrived = (): StepOutcome => ({ ok: true, text: `go 着いた ${tail()}${doused ? `。火を ${doused} 個消した` : ''}${streamWords.startsWith('流れを止めた') ? `。${streamWords}` : ''}${(() => { const full = packNote(); return full ? `。${full}` : ''; })()}${(() => { const frames = framesInSight(bot); return frames ? `。${frames}` : ''; })()}`, at: feetCell(bot) ?? start, progress: progressNow(true),
+  const arrived = (): StepOutcome => ({ ok: true, text: `go 着いた ${tail()}${doused ? `。火を ${doused} 個消した` : ''}${streamWords.startsWith('流れを止めた') ? `。${streamWords}` : ''}${(() => { const full = packNote(); return full ? `。${full}` : ''; })()}${(() => { const frames = framesInSightLines(bot); return frames.length ? `。${frames.join('。')}` : ''; })()}`, at: feetCell(bot) ?? start, progress: progressNow(true),
     data: { work: { dug: state.dug, placed: state.placed, steps: state.steps, redraws: state.redraws } } });
 
   /** The stop at the time limit: when the body is held in flowing water, that is in the line (whatever the length of `seconds`). */

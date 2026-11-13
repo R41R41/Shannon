@@ -54,7 +54,7 @@ describe('run 45, hold 1: a place in the air of a cave', () => {
     expect(outcome.ok).toBe(false);
     expect(outcome.reason).toBe('limit_dig');
     expect(outcome.text).not.toMatch(/search_timeout/u);
-    // Run 8 (6a86ba82, S3): the plan is drawn at the first search_timeout, so the stop names the plan's digs and the maxDig to ask again with.
-    expect(outcome.text).toMatch(/^go 止まった limit_dig: 計画の道は掘る所が \d+ あり、上限 1 の残り 1 を超える（出し直しは maxDig=\d+ 以上）/u);
+    // 1113 N3: the plan's check is not the stop any more (the found part is walked first); the part's own limit_dig names the digs and the maxDig to ask again with.
+    expect(outcome.text).toMatch(/^go 止まった limit_dig: 道探しは .* 秒で終わらず、見つかった途中までの道.*掘る所が \d+ あり、上限 1 の残り 1 を超える（出し直しは maxDig=\d+ 以上）/u);
   });
 });

@@ -228,6 +228,33 @@ describe('go: the route search walks first; the plan walks when it stops for wan
     expect(sim.bot.dugBlocks).toEqual([]);
   });
 
+  // 1113 N3: the plan's check no longer ends the go on the spot: the route search's found part is walked first, and the limit_dig line is said only when nothing of that moves the body.
+  it('1113 N3: a way that needs more digging than is left does not return limit_dig from the hook (the walk goes on); the same line is said when the walk ends with no headway', async () => {
+    const sim = makeSim(wall, { items: stacks(PICK) });
+    const hook: Array<{ moved: boolean; stop: unknown }> = [];
+    const walk: GoWalk = async (_ctx, args) => {
+      const out = await args.onSearchedOut!({ dug: 0, placed: 0 });
+      hook.push({ moved: out.moved, stop: out.stop });
+      return stops('search_timeout');
+    };
+    const outcome = await drive(sim, goPlannedWith(ctxOf(sim), { goals: [goalAt(8, FLOOR, 0)], canDig: ['stone'], maxDig: 2 }, walk));
+    expect(hook).toEqual([{ moved: false, stop: undefined }]);
+    expect(outcome.ok).toBe(false);
+    expect(outcome.reason).toBe('limit_dig');
+    expect(outcome.text).toMatch(/計画の道は掘る所が \d+ あり.*出し直しは maxDig=\d+ 以上/u);
+    expect(sim.bot.dugBlocks).toEqual([]);
+  });
+
+  it('1113 N3: when the walk after the hook gets somewhere, its own result stands (no limit_dig is put over a go that is done)', async () => {
+    const sim = makeSim(wall, { items: stacks(PICK) });
+    const walk: GoWalk = async (_ctx, args) => {
+      await args.onSearchedOut!({ dug: 0, placed: 0 });
+      return { ok: true, text: 'go 着いた', data: { work: { dug: 0, placed: 0, steps: 3, redraws: 0 } } };
+    };
+    const outcome = await drive(sim, goPlannedWith(ctxOf(sim), { goals: [goalAt(8, FLOOR, 0)], canDig: ['stone'], maxDig: 2 }, walk));
+    expect(outcome.ok).toBe(true);
+  });
+
   it('no plan is asked for when the seconds are used up', async () => {
     const sim = makeSim(wall, { items: stacks(PICK) });
     const ctx = ctxOf(sim);

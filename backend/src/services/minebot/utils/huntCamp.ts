@@ -207,3 +207,11 @@ export function campWords(site: CampSite): string {
   }
   return `野営向きの足場（湧き場から${CAMP_RANGE}m以内・縁なし・火なし。上が覆われた足場、壁が多い順。上が覆われた野営マス ${roofed} 個）: ${site.cells.map(cell => `(${cell.x}, ${cell.y}, ${cell.z}) ${cell.distance}m・壁${cell.walls}面・${cell.roofed ? '上が覆われている' : '上が空いている（先に頭上へ place）'}${cell.pits ? `・3歩先までに深い穴${cell.pits}方向` : ''}`).join(' / ')}`;
 }
+
+/**
+ * 1113 N2: the camp cells as the world frame says them (one line each, the top of campSite's order, the same as `probe kind=camp`: a roof over the head first, then fewer pits, then the
+ * walls). `distance` is the metres from the spawner's middle (horizontal) to the cell.
+ */
+export function campFrameLines(site: CampSite, limit = 2): string[] {
+  return site.cells.slice(0, limit).map(cell => `野営 (${cell.x},${cell.y},${cell.z}) ${cell.roofed ? '屋根あり' : '屋根なし'} 壁 ${cell.walls} 床 y=${cell.y - 1} 湧き場まで ${cell.distance}m`);
+}

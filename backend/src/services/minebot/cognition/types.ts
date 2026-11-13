@@ -204,6 +204,10 @@ export interface WorldObservation {
   worn?: string;
   /** The last death in one line (how long ago, where, of what, what was dropped, how long it may lie there). */
   lastDeath?: string;
+  /** 1113 N1 (live body): the way back from the gate, from the stops of the gos that were done (placeMemory route_stop); the Nether, or three stops and more elsewhere. */
+  routeBack?: string;
+  /** 1113 N2 (live body, the Nether): the camp cells (at most 2) while a blaze spawner is within 24 m in sight, one line each, a roof first. */
+  campSites?: string[];
   /** The deaths of the last day, newest last, as many as fit in 580 characters of JSON. */
   deaths?: Array<{ at: string; position: { x: number; y: number; z: number }; dimension: string; cause?: string; lostItems: string[] }>;
   inventory: WorldInventoryStack[];

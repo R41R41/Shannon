@@ -18,13 +18,50 @@ import { backgroundJobs } from '../execution/backgroundJobs.js';
 import { bedWool, cookRawNotice, descentKitNotice, type GateBody } from '../utils/nightGate.js';
 import { toolKitNotice } from '../utils/toolWear.js';
 import { nearbyNeeds } from '../utils/nearbyNeeds.js';
-import { feetCell, localMapFor, recentStopLines, relativeWords } from '../utils/localMap.js';
+import { bodyReader, feetCell, localMapFor, recentStopLines, relativeWords } from '../utils/localMap.js';
+import { campFrameLines, campSite } from '../utils/huntCamp.js';
 import { insideStructure, mapMarkLines, watchedEntityFacts } from '../utils/mapMarks.js';
 import { deepWaterWords } from '../utils/primitives/waterExit.js';
 import { feetWaterWords } from '../utils/primitives/footing.js';
 import { foodPointsOf } from '../utils/foodPoints.js';
 import { worldScanView } from '../utils/worldScanState.js';
 import { biomeFitsDimension } from '../utils/biomeNames.js';
+
+/** 1113 N1: the stops of the way back as one line (the Nether always; elsewhere from three stops), from the gate on; undefined with none. */
+export function routeBackLine(bot: unknown): string | undefined {
+  const memory = (bot as { placeMemory?: { routeStops?(): Array<{ x: number; y: number; z: number; dug: number }> } } | undefined)?.placeMemory;
+  const stops = memory?.routeStops?.() ?? [];
+  if (!stops.length) return undefined;
+  const dimension = String((bot as { game?: { dimension?: unknown } } | undefined)?.game?.dimension ?? 'overworld');
+  if (!dimension.includes('the_nether') && stops.length < 3) return undefined;
+  const dug = stops.reduce((sum, stop) => sum + stop.dug, 0);
+  return `来た道（ゲートから）: ${stops.map(stop => `(${stop.x},${stop.y},${stop.z})`).join('→')}（${stops.length} 点・往きは掘 ${dug}）`;
+}
+
+/** 1113 N2: the camp cells at a blaze spawner within this many metres, in sight (the block there is read as a spawner now). */
+const CAMP_SIGHT_M = 24;
+const CAMP_KEPT_MS = 2000;
+const campKept = new WeakMap<object, { at: number; key: string; lines: string[] }>();
+/**
+ * 1113 N2: in the Nether, with a blaze spawner within 24 m that is in the loaded chunks, the top one or two cells campSite names (the order of `probe kind=camp`: a roof first). Read again after 2 s
+ * or when the body or the spawner has moved on; empty when no spawner is in sight.
+ */
+export function campSitesLines(bot: unknown, now = Date.now()): string[] {
+  const live = bot as { entity?: { position?: Vec3 }; game?: { dimension?: unknown }; placeMemory?: { recall?(kind?: string, limit?: number): Array<{ position: { x: number; y: number; z: number } }> } } | undefined;
+  if (!String(live?.game?.dimension ?? '').includes('the_nether') || !live?.entity?.position) return [];
+  const here = live.entity.position;
+  const read = bodyReader(bot as never);
+  const spawner = (live.placeMemory?.recall?.('spawner', 4) ?? []).map(place => place.position)
+    .filter(at => Math.hypot(at.x + 0.5 - here.x, at.y + 0.5 - here.y, at.z + 0.5 - here.z) <= CAMP_SIGHT_M && read(at.x, at.y, at.z)?.name === 'spawner')
+    .sort((a, b) => Math.hypot(a.x - here.x, a.y - here.y, a.z - here.z) - Math.hypot(b.x - here.x, b.y - here.y, b.z - here.z))[0];
+  if (!spawner) return [];
+  const key = `${spawner.x},${spawner.y},${spawner.z}|${Math.floor(here.x)},${Math.floor(here.y)},${Math.floor(here.z)}`;
+  const kept = campKept.get(live as object);
+  if (kept && kept.key === key && now - kept.at < CAMP_KEPT_MS) return kept.lines;
+  const lines = campFrameLines(campSite(read, spawner, 2), 2);
+  campKept.set(live as object, { at: now, key, lines });
+  return lines;
+}
 
 /** The shelter check, for whatever stands in for a body here (a cached self-state has no world to read). */
 function sealedIn(bot: unknown): boolean {
@@ -484,6 +521,13 @@ export function captureWorldObservation(bot?: unknown, options: { threatReach?: 
         return { ...(line ? { lastDeath: line } : {}), ...(deaths?.length ? { deaths } : {}) };
       } catch { return {}; }
     })(),
+    ...(live ? (() => {
+      // 1113 N1, N2: the way back from the gate, and the camp cells at a blaze spawner in sight.
+      const out: Pick<WorldObservation, 'routeBack' | 'campSites'> = {};
+      try { const line = routeBackLine(observedBot); if (line) out.routeBack = line; } catch { /* none */ }
+      try { const camp = campSitesLines(observedBot); if (camp.length) out.campSites = camp; } catch { /* none */ }
+      return out;
+    })() : {}),
     ...(() => {
       try {
         const built = builtAroundStatus(observedBot);
