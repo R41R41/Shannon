@@ -1,4 +1,5 @@
 import { currentAction } from '../execution/ActionExecution.js';
+import { itemFoodPoints } from './foodPoints.js';
 import type { InventoryEvent } from '../integration/commonFca/continueContract.js';
 
 /**
@@ -116,7 +117,9 @@ export function handReasons(hand: { do: string; fuel?: string; item?: string; op
     case 'place': case 'pillarUp': case 'bed_burst': return { loss: 'placed' };
     case 'dig': return { gain: 'picked' };
     case 'pickup': return { gain: 'picked' };
-    case 'walk': case 'go': case 'attack': case 'fight': case 'wait': return { gain: 'picked', loss: 'placed' };
+    case 'walk': case 'go': case 'attack': case 'fight': return { gain: 'picked', loss: 'placed' };
+    // Run 10: a mending wait eats (utils/primitives/mendWait): food it lost was eaten.
+    case 'wait': return { gain: 'picked', loss: name => itemFoodPoints({}, name) > 0 ? 'food' : 'placed' };
     case 'vertical': return { gain: 'picked', loss: 'placed' };
     case 'mine': return { gain: 'mined' };
     case 'hunt': return { gain: 'picked' };

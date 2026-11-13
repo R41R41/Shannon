@@ -13,7 +13,7 @@ import { actContextOf } from '../utils/actContext.js';
 import { lifeOf } from '../utils/life.js';
 import { handReasons, SELF_COUNTING, trackPack } from '../utils/packEvents.js';
 import { cutByOf, finishedVerdict, numberEvents, stoppedFromOutside, type HandVerdict } from '../utils/handOutcome.js';
-import { blockAt, cellNow, cellText, eyeDistance, freeSlots, inventoryCount, resolvePosition, StepStopped, USE_REACH, wait, type PositionSpec, type StepContext, type StepOutcome } from '../utils/primitives/common.js';
+import { blockAt, cellNow, cellText, eyeDistance, freeSlots, inventoryCount, resolvePosition, StepStopped, USE_REACH, type PositionSpec, type StepContext, type StepOutcome } from '../utils/primitives/common.js';
 import { dimensionOf, dimensionWords, portalWalks, walk } from '../utils/primitives/walk.js';
 import { dig } from '../utils/primitives/dig.js';
 import { place } from '../utils/primitives/place.js';
@@ -25,6 +25,7 @@ import { chest } from '../utils/primitives/chest.js';
 import { attack, attackBlazes, isBlazeKind } from '../utils/primitives/attack.js';
 import { firstHuntCell, hunt } from '../utils/primitives/hunt.js';
 import { drop, eat, equip, jump, look, sneak } from '../utils/primitives/body.js';
+import { mendWait } from '../utils/primitives/mendWait.js';
 import { pickup } from '../utils/primitives/pickup.js';
 import { shoot } from '../utils/primitives/shoot.js';
 import { pillarUp } from '../utils/primitives/pillarUp.js';
@@ -300,12 +301,12 @@ async function digToward(ctx: StepContext, hand: ActHand, cell: Cell | null | un
   return gone.ok ? null : gone;
 }
 
-async function runHandSteady(ctx: StepContext, hand: ActHand): Promise<StepOutcome> {
+async function runHandSteady(ctx: StepContext, hand: ActHand, earlier: readonly ActHand[] = []): Promise<StepOutcome> {
   const steady = await steadyBeforeHand(ctx, hand);
-  const outcome = await runHand(ctx, hand);
+  const outcome = await runHand(ctx, hand, earlier);
   return steady ? { ...outcome, text: `${steady}。${outcome.text}` } : outcome;
 }
-async function runHand(ctx: StepContext, hand: ActHand): Promise<StepOutcome> {
+async function runHand(ctx: StepContext, hand: ActHand, earlier: readonly ActHand[] = []): Promise<StepOutcome> {
   const bot = ctx.bot;
   if (hand.den !== undefined && hand.do !== 'fight') return { ok: false, reason: 'invalid_input', text: 'den は fight enderman だけで使う' };
   const cells = cellsOf(ctx, hand, hand.at);
@@ -444,11 +445,19 @@ async function runHand(ctx: StepContext, hand: ActHand): Promise<StepOutcome> {
     case 'sleep': return sleep(ctx, { item: hand.item, seconds: hand.seconds });
     case 'wait': {
       const seconds = Math.max(0, Math.min(30, hand.seconds ?? 1));
-      await wait(ctx, seconds * 1000);
+      // Run 10: a wait begun hurt or after an eat is a mending wait: it eats when the bar is not full and ends at full health (utils/primitives/mendWait).
+      const waited = await mendWait(ctx, seconds * 1000, { afterEat: earlier.some(before => before.do === 'eat') });
       // Run 43: a wait says what the furnaces did by now (done, or out of fuel with how many smelted), once each.
       const furnaces = furnacesDueByNow(bot as any, Date.now());
+      const meals = waited.meals.length ? `。待つ間に ${waited.meals.join('・')} を食べた` : '';
+      const tail = `${meals}${furnaces.length ? `。${furnaces.join('。')}` : ''}`;
+      if (waited.healed) {
+        const done = Math.round(waited.waitedMs / 100) / 10;
+        const why = waited.from >= 20 ? '体力は 20 のまま。食べた後の回復待ちは要らないので' : `体力 ${Math.round(waited.from * 10) / 10}→20 になったので`;
+        return { ok: true, text: `${done}秒待った（${why} ${seconds} 秒の前に切り上げた）${tail}`, progress: { unit: 'second', done, left: 0 } };
+      }
       // Continue contracts (1): a wait is always done, and its progress is the seconds waited (the hand's whole aim).
-      return { ok: true, text: `${seconds}秒待った${furnaces.length ? `。${furnaces.join('。')}` : ''}`, progress: { unit: 'second', done: seconds, left: 0 } };
+      return { ok: true, text: `${seconds}秒待った${tail}`, progress: { unit: 'second', done: seconds, left: 0 } };
     }
   }
   return bad(`知らない手 ${String((hand as { do?: unknown }).do)}`);
@@ -797,7 +806,7 @@ export async function runAct(bot: any, hands: ActHand[], stopIf?: ActStopIf, fac
         carried = [sleptLine, carry.words].filter(Boolean).join('。');
         opsBefore = motorOpsOf(bot);
       }
-      try { outcome = await runHandSteady(ctx, hand); }
+      try { outcome = await runHandSteady(ctx, hand, hands.slice(0, index)); }
       catch (error) {
         settleTrack();
         endFight();
