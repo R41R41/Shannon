@@ -210,6 +210,32 @@ describe('the body strikes first', () => {
     expect(entries(bot).filter(entry => entry.kind === 'melee')).toHaveLength(0);
   }, 10_000);
 
+  it('run 10 (11/14): over the planner\'s go or walk it takes no step toward an enemy out of reach (the go is not cut), but still strikes one in reach', async () => {
+    for (const handNow of ['go', 'walk']) {
+      const far = fixture([mob(7, 'zombie', 4.2, 0.5)]);
+      far.bot.actHandNow = handNow;
+      for (let tick = 0; tick < 4; tick++) { far.bot.emit('physicsTick'); await idle(60); }
+      expect(far.bot.setControlState.mock.calls.some((call: any[]) => call[0] === 'forward' && call[1] === true)).toBe(false);
+      expect(far.bot.attack).not.toHaveBeenCalled();
+      expect(far.bot.floorReflexes.melee).toBeUndefined();
+    }
+    const blaze = mob(8, 'blaze', 3.9, 1.6);
+    blaze.position = new Vec3(3.9, 65, 1.6);   // one above, 3.7 m off: out of a blow's reach
+    const leaving = fixture([blaze]);
+    leaving.bot.actHandNow = 'go';
+    for (let tick = 0; tick < 4; tick++) { leaving.bot.emit('physicsTick'); await idle(60); }
+    expect(leaving.bot.setControlState.mock.calls.some((call: any[]) => call[0] === 'forward' && call[1] === true)).toBe(false);
+    expect(leaving.bot.floorReflexes.melee).toBeUndefined();
+    const near = fixture([mob(9, 'zombie')]);
+    near.bot.actHandNow = 'go';
+    near.bot.emit('physicsTick');
+    await vi.waitFor(() => expect(near.bot.attack).toHaveBeenCalled());
+    // Without the planner's walk the old step toward it stands.
+    const idleBody = fixture([mob(10, 'zombie', 4.2, 0.5)]);
+    idleBody.bot.emit('physicsTick');
+    await vi.waitFor(() => expect(idleBody.bot.setControlState.mock.calls.some((call: any[]) => call[0] === 'forward' && call[1] === true)).toBe(true));
+  }, 10_000);
+
   it('strikes nothing with no weapon at all (the old logic goes on)', async () => {
     const { bot } = fixture([mob(7, 'zombie')], { items: [] });
     bot.emit('physicsTick');

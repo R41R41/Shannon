@@ -2700,6 +2700,12 @@ const ENGAGE_FUTILE_MS = 6000;
 const ENGAGE_FUTILE_CLOSER_M = 0.7;
 const ENGAGE_NOTE_GAP_MS = 4000;
 const ENGAGE_DETAIL_MAX = 200;
+/**
+ * run 10 (11/14, t=2761 to 2945): seven rods in hand, the head sent `go` away from the blaze spawner five times; four were cut by this rule's
+ * step toward a blaze 3.6 to 3.9 m off and two or three above (out of reach), three of those struck nothing, and she left 180 s late. While the
+ * planner's act runs one of these hands, the rule strikes what is in reach and takes no step toward what is not.
+ */
+const ENGAGE_YIELDS_TO_WALK: ReadonlySet<string> = new Set(['go', 'walk']);
 /** Neutral until they are after the body (their own anger, or a blow taken from them). */
 const NEUTRAL_KINDS = new Set(['enderman', 'piglin', 'zombified_piglin', 'wolf', 'bee', 'iron_golem', 'llama', 'trader_llama', 'polar_bear', 'panda', 'goat', 'dolphin', 'fox', 'snow_golem']);
 /** Not fought by the body's rule: bosses and what the floor cannot win against. One of these near means the rule does not hold. */
@@ -3279,6 +3285,9 @@ export function installFloorReflexes(bot: FloorBody, config: FloorConfig = floor
     if (!choice.hand) { outside(choice.why); return false; }
     const hand = choice.hand;
     if (rim && (!hand.reached || !rimSafeAgainst(rim, body.position, hand.target.position))) { outside('空所の縁に立っている（縁の手が先）'); return false; }
+    // A step toward an enemy out of reach is not taken over the planner's own walk: it would cut the go the head chose and walk back toward the enemy.
+    // An enemy in reach is still struck first.
+    if (!hand.reached && ENGAGE_YIELDS_TO_WALK.has(String((bot as { actHandNow?: string }).actHandNow ?? ''))) { outside('頭の go が体を運んでいる（届かない敵へは寄らない）'); return false; }
     // A flee under way (its segments follow one another) ends here: the rule says fight.
     const fleeing = state.fleeEpisode;
     if (fleeing) { state.fleeEpisode = undefined; try { fleeing.end?.('cut'); } catch { /* a report must not change what the reflex did */ } }
