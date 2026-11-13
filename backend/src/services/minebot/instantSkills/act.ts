@@ -39,7 +39,7 @@ import { fill, fillProblem, FILL_DESCRIPTION, type FillResult, type FillOutcome 
 import { LINE_MAX, LINE_MAX_WITH_CAUSE } from '../utils/actReport.js';
 import { waterDigWords } from '../utils/waterDigWords.js';
 import { mine } from '../utils/primitives/mine.js';
-import { make } from '../utils/primitives/make.js';
+import { make, makeNeedsTable } from '../utils/primitives/make.js';
 import { smelt } from '../utils/primitives/smelt.js';
 import { tidy } from '../utils/primitives/tidy.js';
 import { fireSleepDue, sleep } from '../utils/primitives/sleep.js';
@@ -435,7 +435,8 @@ async function runHand(ctx: StepContext, hand: ActHand): Promise<StepOutcome> {
     case 'tidy': return tidy(ctx, { items: hand.items as Array<{ item: string; count?: number }> | undefined, keep: hand.keep, room: hand.room, smelt: hand.smelt, seconds: hand.seconds });
     case 'make': {
       // G6: with canDig, a crafting table known but not in reach is dug toward first (make walks only to a table it can see).
-      const table = hand.canDig && !tableInReach(bot) ? nearestTable(bot) : null;
+      // Only a make whose plan takes a 3x3 recipe goes to the table: planks, sticks and the table itself are made in the hand, and a failed go must not stop them.
+      const table = hand.canDig && !tableInReach(bot) && makeNeedsTable(bot, { item: hand.item ?? '', count: hand.count }) ? nearestTable(bot) : null;
       const blocked = table ? await digToward(ctx, hand, table) : null;
       return blocked ?? make(ctx, { item: hand.item ?? '', count: hand.count });
     }

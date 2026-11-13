@@ -83,6 +83,8 @@ describe('mine on the practice ground', () => {
   it('2b. logs: a tree of four with another ten blocks off and a count of six: the body walks on to the second tree for the rest (run 7: ten asked, four got); with no other tree within 16 m it ends as before and says so', async () => {
     const g = open();
     for (let y = 64; y <= 67; y++) { g.set(11, y, 8, 'oak_log'); g.set(11, y, 18, 'oak_log'); }
+    // A log is a tree's only with leaves near it (mine.ts leavesNear, a3bca918): a bare column of the same wood is not hopped to.
+    g.set(11, 68, 8, 'oak_leaves'); g.set(11, 68, 18, 'oak_leaves');
     const outcome = await mine(stepContext(g.bot, undefined, 100), { block: 'oak_log', at: [cell(11, 64, 8)], count: 6, seconds: 90 });
     expect(outcome.ok, outcome.text).toBe(true);
     expect(outcome.text).toContain('mine 済 oak_log 6 個');
@@ -90,6 +92,7 @@ describe('mine on the practice ground', () => {
     expect(g.countOf('oak_log')).toBeGreaterThanOrEqual(5);
     const h = open();
     for (let y = 64; y <= 67; y++) { h.set(11, y, 8, 'oak_log'); h.set(11, y, 40, 'oak_log'); }
+    h.set(11, 68, 8, 'oak_leaves'); h.set(11, 68, 40, 'oak_leaves');
     const alone = await mine(stepContext(h.bot, undefined, 100), { block: 'oak_log', at: [cell(11, 64, 8)], count: 6, seconds: 90 });
     expect(alone.ok, alone.text).toBe(true);
     expect(alone.text).toContain('mine 済 oak_log 4 個');
@@ -559,6 +562,32 @@ describe('make on the practice ground', () => {
     expect(g.countOf('iron_ingot')).toBe(0);
     expect(outcome.text).toContain('oak_planks×');
   }, 30_000);
+
+it('6b. a make hand with canDig goes to a far table only when the recipe takes the 3x3 table: planks and sticks are made in the hand though the way to the table is shut', async () => {
+    const g = open();
+    // A table 30 m off inside a block of obsidian: no go with canDig stone reaches it.
+    g.fill([26, 62, 26], [34, 66, 34], 'obsidian'); g.set(30, 64, 30, 'crafting_table');
+    g.give('oak_planks', 2);
+    const parse = (result: { result: string }) => JSON.parse(result.result);
+    const feet = { x: g.bot.entity.position.x, z: g.bot.entity.position.z };
+    const sticks = parse(await runAct(g.bot, ACT_HANDS.parse([{ do: 'make', item: 'stick', count: 4, canDig: ['stone'] }])));
+    expect(sticks.ok, JSON.stringify(sticks)).toBe(true);
+    expect(sticks.lines[0].line).toMatch(/^make 済 stick×/u);
+    expect(g.countOf('stick')).toBeGreaterThanOrEqual(4);
+    expect(Math.hypot(g.bot.entity.position.x - feet.x, g.bot.entity.position.z - feet.z)).toBeLessThan(2);
+    // Planks from a log (2x2) are no reason to walk to a table either.
+    g.give('oak_log', 1);
+    const made = parse(await runAct(g.bot, ACT_HANDS.parse([{ do: 'make', item: 'oak_planks', count: 4, canDig: ['stone'] }])));
+    expect(made.ok, JSON.stringify(made)).toBe(true);
+    // A recipe of the 3x3 table still goes first, and says so when the way is shut.
+    const h = open();
+    h.fill([26, 62, 26], [34, 66, 34], 'obsidian'); h.set(30, 64, 30, 'crafting_table');
+    h.give('oak_planks', 3); h.give('stick', 2);
+    const pick = parse(await runAct(h.bot, ACT_HANDS.parse([{ do: 'make', item: 'wooden_pickaxe', canDig: ['stone'] }])));
+    expect(pick.ok).toBe(false);
+    expect(pick.lines[0].line, pick.lines[0].line).toMatch(/go 止まった/u);
+    expect(h.countOf('wooden_pickaxe')).toBe(0);
+  }, 60_000);
 
   it('6. through the act: the line says what was made; a field the hand does not take is refused; a pack that is full and takes nothing says full before any craft', async () => {
     const g = open();

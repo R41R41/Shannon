@@ -123,6 +123,23 @@ export async function make(ctx: StepContext, input: MakeArgs): Promise<StepOutco
   });
 }
 
+/**
+ * Whether making `input.item` from the pack takes a recipe of the 3x3 table (planks, sticks and the table itself are made in the hand). The plan is the one `make` makes;
+ * a pack that cannot make the item at all says false (make itself says what is short, and there is no table to go to for it).
+ */
+export function makeNeedsTable(bot: any, input: MakeArgs): boolean {
+  try {
+    const name = resolveWoodName(bot, String(input.item ?? ''));
+    if (!bot.registry?.itemsByName?.[name]) return false;
+    const count = Math.max(1, Math.min(64, Math.round(input.count ?? 1)));
+    const stock = new Map<string, number>();
+    for (const entry of (bot.inventory?.items?.() ?? []) as Array<{ name: string; count: number }>) stock.set(entry.name, (stock.get(entry.name) ?? 0) + entry.count);
+    const state: State = { stock, steps: [], short: new Map(), nodes: 0 };
+    if (!obtain(bot, name, (stock.get(name) ?? 0) + count, state, [])) return false;
+    return state.steps.some(step => step.recipe.requiresTable === true);
+  } catch { return false; }
+}
+
 const lastMissing = new WeakMap<object, { key: string; times: number }>();
 /**
  * Run 8: a make that stops for want of materials said only what was short; the body then stood at the same table and tried again, with the iron in a furnace that was not done.
