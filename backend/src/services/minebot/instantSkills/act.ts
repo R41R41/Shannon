@@ -13,13 +13,13 @@ import { actContextOf } from '../utils/actContext.js';
 import { lifeOf } from '../utils/life.js';
 import { handReasons, SELF_COUNTING, trackPack } from '../utils/packEvents.js';
 import { cutByOf, finishedVerdict, numberEvents, stoppedFromOutside, type HandVerdict } from '../utils/handOutcome.js';
-import { blockAt, cellNow, cellText, freeSlots, inventoryCount, resolvePosition, StepStopped, wait, type PositionSpec, type StepContext, type StepOutcome } from '../utils/primitives/common.js';
+import { blockAt, cellNow, cellText, eyeDistance, freeSlots, inventoryCount, resolvePosition, StepStopped, USE_REACH, wait, type PositionSpec, type StepContext, type StepOutcome } from '../utils/primitives/common.js';
 import { dimensionOf, dimensionWords, portalWalks, walk } from '../utils/primitives/walk.js';
 import { dig } from '../utils/primitives/dig.js';
 import { place } from '../utils/primitives/place.js';
 import { carryAway } from '../utils/primitives/stations.js';
 import { findEntity, use } from '../utils/primitives/use.js';
-import { craft } from '../utils/primitives/craft.js';
+import { craft, nearestTable, tableInReach } from '../utils/primitives/craft.js';
 import { furnace } from '../utils/primitives/furnace.js';
 import { chest } from '../utils/primitives/chest.js';
 import { attack, attackBlazes, isBlazeKind } from '../utils/primitives/attack.js';
@@ -33,7 +33,7 @@ import { vertical } from '../utils/primitives/vertical.js';
 import { obsidian, obsidianProblem, OBSIDIAN_DEFAULTS, OBSIDIAN_LIMITS } from '../utils/primitives/obsidian.js';
 import { OBSIDIAN_RECOVERY_MS } from '../utils/obsidianContract.js';
 import { portal, portalProblem } from '../utils/primitives/portal.js';
-import { fight, HandCut } from '../utils/primitives/fight.js';
+import { fight, fightSecondsMax, HandCut } from '../utils/primitives/fight.js';
 import { shieldRush, shieldRushProblem, SHIELD_RUSH_DESCRIPTION, type ShieldRushResult, type ShieldRushOutcome } from '../utils/primitives/shieldRush.js';
 import { fill, fillProblem, FILL_DESCRIPTION, type FillResult, type FillOutcome } from '../utils/primitives/fill.js';
 import { LINE_MAX, LINE_MAX_WITH_CAUSE } from '../utils/actReport.js';
@@ -109,11 +109,11 @@ const Hand = z.object({
   onCrossfire: z.enum(['retreat', 'continue']).optional(),
   pickup: z.enum(['target_drops', 'none']).optional(),
   goals: z.array(Pos).min(2).max(8).optional().describe('go: 行き先の候補（どれか1つに着けば済み）'),
-  canDig: z.array(z.string().max(40)).min(1).max(12).optional().describe('go・mine・pickup: 掘ってよい物（stone・dirt・sand・wood か ブロック id）。pickup は書かなければ、target で指した落とし物だけ石・土を数マス掘って近づく（range だけの拾いは掘らない）'),
+  canDig: z.array(z.string().max(40)).min(1).max(12).optional().describe('go・mine・pickup・furnace・chest・make: 掘ってよい物（stone・dirt・sand・wood か ブロック id。furnace・chest・make は書いた時だけ、その手の所まで掘って近づく）。pickup は書かなければ、target で指した落とし物だけ石・土を数マス掘って近づく（range だけの拾いは掘らない）'),
   canPlace: z.array(z.string().max(40)).min(1).max(6).optional().describe('go・obsidian・portal: 置いてよい物（持っている物だけ使う）'),
   maxDrop: z.number().int().min(0).max(10).optional().describe('go: 一度に落ちてよい段'),
   waterOk: z.boolean().optional().describe('go: 水に入ってよい'),
-  maxDig: z.number().int().min(0).max(200).optional().describe('go・mine・pickup: 掘る数の上限'),
+  maxDig: z.number().int().min(0).max(200).optional().describe('go・mine・pickup・furnace・chest・make: 掘る数の上限'),
   maxPlace: z.number().int().min(0).max(100).optional().describe('go・obsidian・portal: 置く数の上限'),
   axis: z.enum(['x', 'z']).optional().describe('portal: 枠が広がる向き（x: 枠は x 方向に広がる、z: z 方向）'),
   enter: z.boolean().optional().describe('portal: 点けたら入る（既定 true）'),
@@ -128,7 +128,7 @@ const Hand = z.object({
   pitch: z.number().optional(),
   tool: z.string().optional(),
   collect: z.boolean().optional(),
-  exposeOk: z.union([z.boolean(), z.array(z.string()).max(16)]).optional().describe('true か、受け入れる敵の種類の列'),
+  exposeOk: z.union([z.boolean(), z.array(z.string()).max(16)]).optional().describe('dig・mine・vertical: true か、受け入れる敵の種類の列'),
   takeOk: z.boolean().optional(),
   rel: z.boolean().optional(),
   note: z.string().optional(),
@@ -287,7 +287,19 @@ const SLOTS: Record<string, string> = { hand: 'hand', offhand: 'off-hand', 'off-
 
 /** A `furnace take` sent before the batch is due waits for it when no more than this many seconds are left. */
 export const TAKE_WAIT_DUE_SECONDS = 15;
+/** Slack added to the act's deadline when the fight hands' seconds sum past 180 s (the turns between the hands). */
+const FIGHT_RECOVERY_MS = 15_000;
 /** Run 6: a body that water carries or sinks is put on its feet before a hand works (utils/primitives/footing); what it did is the first words of the hand's line. */
+/**
+ * G6: a chest or make hand that names canDig (and maybe maxDig) goes to its cell by the hand `go` first (range 2; digs only what canDig names), when it is not in reach already.
+ * Returns the go's stop outcome when the way was not made, else null. Without canDig this does nothing (the hand's own approach, as before). The furnace hand does the same inside furnace.ts.
+ */
+async function digToward(ctx: StepContext, hand: ActHand, cell: Cell | null | undefined): Promise<StepOutcome | null> {
+  if (!hand.canDig?.length || !cell || eyeDistance(ctx.bot, cell) <= USE_REACH) return null;
+  const gone = await go(ctx, { goals: [cell], range: 2, canDig: hand.canDig, maxDig: hand.maxDig, seconds: Math.max(5, Math.min(60, Math.floor((ctx.deadline - Date.now()) / 1000))) });
+  return gone.ok ? null : gone;
+}
+
 async function runHandSteady(ctx: StepContext, hand: ActHand): Promise<StepOutcome> {
   const steady = await steadyBeforeHand(ctx, hand);
   const outcome = await runHand(ctx, hand);
@@ -321,7 +333,7 @@ async function runHand(ctx: StepContext, hand: ActHand): Promise<StepOutcome> {
     case 'vertical': {
       // The direction, shape and height are the planner's; each level (dig, lay, walk) is the body's, with no route search (utils/primitives/vertical).
       return vertical(ctx, { dir: hand.dir!, shape: hand.shape!, toward: hand.toward, toY: hand.toY!, canDig: hand.canDig ?? [], maxDig: hand.maxDig, canPlace: hand.canPlace,
-        maxPlace: hand.maxPlace, liquid: hand.liquid!, range: hand.range, seconds: hand.seconds });
+        maxPlace: hand.maxPlace, liquid: hand.liquid!, range: hand.range, seconds: hand.seconds, exposeOk: hand.exposeOk });
     }
     case 'dig': return dig(ctx, { at: cells, tool: hand.tool, collect: hand.collect, take: hand.takeOk, exposeOk: hand.exposeOk, openSight: true });
     case 'fill': {
@@ -360,13 +372,16 @@ async function runHand(ctx: StepContext, hand: ActHand): Promise<StepOutcome> {
     case 'furnace': {
       if (!one) return bad('furnace には at（かまどのマス）が要る');
       // Run 6: a take sent early waits its short remainder in the body (the head's `wait N` before a take is not needed).
-      if (hand.op === 'take') return furnace(ctx, { at: one, take: 'output', waitDue: TAKE_WAIT_DUE_SECONDS });
+      const approach = hand.canDig ? { canDig: hand.canDig, maxDig: hand.maxDig } : {};
+      if (hand.op === 'take') return furnace(ctx, { at: one, take: 'output', waitDue: TAKE_WAIT_DUE_SECONDS, ...approach });
       return furnace(ctx, { at: one, put: hand.item ? { item: hand.item, count: hand.count } : undefined,
-        fuel: hand.fuel ? { item: hand.fuel, count: hand.fuelCount } : undefined });
+        fuel: hand.fuel ? { item: hand.fuel, count: hand.fuelCount } : undefined, ...approach });
     }
     case 'chest': {
       if (!one) return bad('chest には at（箱のマス）が要る');
       const items = (hand.items ?? []) as Array<{ item: string; count?: number }>;
+      const blocked = await digToward(ctx, hand, one);
+      if (blocked) return blocked;
       if (hand.op === 'take') return chest(ctx, { at: one, take: items });
       if (hand.op === 'put') return chest(ctx, { at: one, put: items });
       if (hand.op === 'takeAll') return chest(ctx, { at: one, takeAll: true });
@@ -391,7 +406,8 @@ async function runHand(ctx: StepContext, hand: ActHand): Promise<StepOutcome> {
       if (target === undefined) return bad('fight には target（#id か名前）が要る');
       const extra = Object.keys(hand).filter(key => !FIGHT_FIELDS.has(key));
       if (extra.length) return bad(`${extra.join('・')} は fight では使えない（fight の欄: target・den・stance・item・retreatHp・range・seconds・rel・note・onFail・dependsOn）`);
-      if (hand.seconds !== undefined && (hand.seconds < 5 || hand.seconds > 60)) return bad('fight の seconds は 5〜60');
+      const secondsMax = fightSecondsMax({ target: target as string | number });
+      if (hand.seconds !== undefined && (hand.seconds < 5 || hand.seconds > secondsMax)) return bad(`fight の seconds は 5〜${secondsMax}${secondsMax > 60 ? '' : '（種類 enderman だけ 150 まで）'}`);
       if (hand.range !== undefined && (hand.range < 0 || hand.range > 16)) return bad('fight の range は 0〜16');
       if (hand.retreatHp !== undefined && (!Number.isInteger(hand.retreatHp) || hand.retreatHp < 1 || hand.retreatHp > 19)) return bad('fight の retreatHp は 1〜19 の整数');
       if (hand.den !== undefined) {
@@ -414,10 +430,15 @@ async function runHand(ctx: StepContext, hand: ActHand): Promise<StepOutcome> {
     case 'drop': return drop(ctx, { items: (hand.items ?? []) as Array<{ item: string; count?: number }>, toward: target !== undefined ? String(target) : one });
     case 'pickup': return pickup(ctx, { radius: hand.range, ids: typeof target === 'number' ? [target] : undefined, canDig: hand.canDig, maxDig: hand.maxDig,
       item: typeof target === 'string' && target.trim() ? target.trim().replace(/^minecraft:/u, '') : undefined });
-    case 'mine': return mine(ctx, { block: hand.block ?? '', at: cells, count: hand.count, tool: hand.tool, collect: hand.collect, seconds: hand.seconds, canDig: hand.canDig, maxDig: hand.maxDig });
+    case 'mine': return mine(ctx, { block: hand.block ?? '', at: cells, count: hand.count, tool: hand.tool, collect: hand.collect, seconds: hand.seconds, canDig: hand.canDig, maxDig: hand.maxDig, exposeOk: hand.exposeOk });
     case 'hunt': return hunt(ctx, { kinds: typeof target === 'string' ? target : undefined, count: hand.count, range: hand.range, seconds: hand.seconds });
     case 'tidy': return tidy(ctx, { items: hand.items as Array<{ item: string; count?: number }> | undefined, keep: hand.keep, room: hand.room, smelt: hand.smelt, seconds: hand.seconds });
-    case 'make': return make(ctx, { item: hand.item ?? '', count: hand.count });
+    case 'make': {
+      // G6: with canDig, a crafting table known but not in reach is dug toward first (make walks only to a table it can see).
+      const table = hand.canDig && !tableInReach(bot) ? nearestTable(bot) : null;
+      const blocked = table ? await digToward(ctx, hand, table) : null;
+      return blocked ?? make(ctx, { item: hand.item ?? '', count: hand.count });
+    }
     case 'smelt': return smelt(ctx, { items: (hand.items ?? []) as Array<{ item: string; count?: number }>, fuel: hand.fuel, fuelCount: hand.fuelCount, furnaces: hand.furnaces, at: hand.at ? cells : undefined, seconds: hand.seconds });
     case 'sleep': return sleep(ctx, { item: hand.item, seconds: hand.seconds });
     case 'wait': {
@@ -510,7 +531,10 @@ export async function runAct(bot: any, hands: ActHand[], stopIf?: ActStopIf, fac
   const obsidianSeconds = Math.max(0, ...hands
     .filter(hand => hand.do === 'obsidian' && obsidianProblem(hand as Record<string, unknown>, () => true) === null)
     .map(hand => hand.seconds ?? OBSIDIAN_DEFAULTS.seconds));
-  const deadline = startedAt + (options.maxMs ?? Math.max(180_000, obsidianSeconds * 1000 + OBSIDIAN_RECOVERY_MS));
+  // A fight on the kind enderman may run past the ordinary 180 s (its seconds go up to 150): the hands' fight seconds, summed, count as the obsidian batch does.
+  const fightSeconds = hands.filter(hand => hand.do === 'fight' && typeof hand.seconds === 'number' && hand.seconds <= fightSecondsMax({ target: String(hand.target ?? '') }))
+    .reduce((sum, hand) => sum + (hand.seconds as number), 0);
+  const deadline = startedAt + (options.maxMs ?? Math.max(180_000, obsidianSeconds * 1000 + OBSIDIAN_RECOVERY_MS, fightSeconds > 180 ? fightSeconds * 1000 + FIGHT_RECOVERY_MS : 0));
   const facing: Facing = (['north', 'east', 'south', 'west'] as const).find(name => name === facingName) ?? facingOfYaw(Number(bot.entity?.yaw ?? 0));
   // Task queue: the hand list may be run up to `repeat` times, and `done` ends the act ok where it holds (the head's contract; both optional).
   const passes = Math.max(1, Math.min(8, Math.floor(options.repeat ?? 1)));

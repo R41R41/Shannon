@@ -76,7 +76,15 @@ const log = createLogger('Minebot:Fight');
  *    keys and its look (it takes both for the turn to the shot) and only waits;
  *  - leaves the creature's kind to the act's `accept` rules: the act counts the target's kind as accepted for the length of this hand (hurt, stopIf).
  */
-export interface FightArgs { target: string | number; den?: EndermanDenSpec; stance?: 'fight' | 'flee'; item?: string; retreatHp?: number; range?: number; seconds?: number }
+export interface FightArgs { target: string | number; den?: EndermanDenSpec; stance?: 'fight' | 'flee'; item?: string; retreatHp?: number; range?: number; seconds?: number;
+  /** Internal: the watch's next fight on a chosen enderman keeps the kind's longer seconds (a number target would otherwise be cut to 60). */
+  longSeconds?: boolean }
+/** The most seconds a fight hand may run: the kind enderman (pearl hunting, round 9: 120〜150 s in one hand) 150, every other target 60. */
+export const FIGHT_SECONDS_MAX = 60, ENDERMAN_FIGHT_SECONDS_MAX = 150;
+export function fightSecondsMax(args: { target: string | number; longSeconds?: boolean }): number {
+  const kind = typeof args.target === 'string' && /^(minecraft:)?enderman$/u.test(args.target.trim().toLowerCase());
+  return kind || args.longSeconds ? ENDERMAN_FIGHT_SECONDS_MAX : FIGHT_SECONDS_MAX;
+}
 
 /** A blow reaches 3 blocks from the eye to the creature's box; the body works to keep it there. */
 const REACH = 3.0;
@@ -440,16 +448,18 @@ async function fightWatched(ctx: StepContext, args: FightArgs): Promise<StepOutc
   if (args.stance === 'flee' || args.den !== undefined) return first;
   if (!byKind) return typeof args.target === 'string' && !/^#?\d+$/u.test(args.target.trim()) ? fightKindOn(ctx, args, started, first) : first;
   const bot = ctx.bot;
-  const endAt = Math.min(started + Math.max(5, Math.min(60, args.seconds ?? DEFAULT_SECONDS)) * 1000, ctx.deadline);
+  const endAt = Math.min(started + Math.max(5, Math.min(fightSecondsMax(args), args.seconds ?? DEFAULT_SECONDS)) * 1000, ctx.deadline);
   const tried = new Set<number>();
   const notes: string[] = [];
   let out = first;
   // A kill with seconds left watches on for the next one (end1108h30/h31: the head's turns were 18-22% of the 30 minutes, about one a kill, and
   // the kills came 112-120 s apart where the 12 pearls want about 75 s). Its drops stay told in the line, for one pickup after.
   const kills: StepOutcome[] = [];
-  for (let round = 0; round < WATCH_ROUNDS; round++) {
+  // Each kill adds a round (round 9: four rounds ended the watch with seconds still left): the watch goes on while seconds are left.
+  let rounds = WATCH_ROUNDS;
+  for (let round = 0; round < rounds; round++) {
     const killedOne = out.ok && out.code === 'target_killed';
-    if (killedOne) kills.push(out);
+    if (killedOne) { kills.push(out); rounds++; }
     // end1109p05: 15 of 28 stops were enderman_did_not_arrive (all #619, 6-9 below in a hollow), each one a head turn and most a roof moved;
     // the kind's pick already passes over the stuck one for 5 minutes, so the rest of the seconds watch for another as after not_visible.
     else if (!watchesOnAfter(out)) break;
@@ -483,7 +493,7 @@ async function fightWatched(ctx: StepContext, args: FightArgs): Promise<StepOutc
       break;
     }
     notes.push(`${after}${place} ${watched} 秒見張り、#${next.id}（${next.position.distanceTo(bot.entity.position).toFixed(1)}m）の目が見えた`);
-    out = await fightOnce(ctx, { ...args, target: next.id, seconds: Math.max(5, Math.ceil((endAt - Date.now()) / 1000)) });
+    out = await fightOnce(ctx, { ...args, target: next.id, longSeconds: true, seconds: Math.max(5, Math.ceil((endAt - Date.now()) / 1000)) });
   }
   if (out.ok && out.code === 'target_killed' && !kills.includes(out)) kills.push(out);
   if (kills.length) {
@@ -510,7 +520,7 @@ async function fightKindOn(ctx: StepContext, args: FightArgs, started: number, f
   const bot = ctx.bot;
   const kind = String(args.target).trim().toLowerCase().replace(/^minecraft:/u, '');
   const range = Math.max(4, Math.min(16, args.range ?? defaultFightRange(bot, args.target)));
-  const endAt = Math.min(started + Math.max(5, Math.min(60, args.seconds ?? DEFAULT_SECONDS)) * 1000, ctx.deadline);
+  const endAt = Math.min(started + Math.max(5, Math.min(fightSecondsMax(args), args.seconds ?? DEFAULT_SECONDS)) * 1000, ctx.deadline);
   const kills: StepOutcome[] = [];
   let out = first;
   for (let round = 0; round < KIND_ROUNDS; round++) {
@@ -569,7 +579,7 @@ async function fightOnce(ctx: StepContext, args: FightArgs): Promise<StepOutcome
   const bot = ctx.bot;
   const host = nativeActionHost(bot);
   const stance = args.stance === 'flee' ? 'flee' : 'fight';
-  const seconds = Math.max(5, Math.min(60, args.seconds ?? DEFAULT_SECONDS));
+  const seconds = Math.max(5, Math.min(fightSecondsMax(args), args.seconds ?? DEFAULT_SECONDS));
   const range = Math.max(0, Math.min(16, args.range ?? defaultFightRange(bot, args.target)));
   const askedRetreatHp = stance === 'fight' && typeof args.retreatHp === 'number' ? Math.max(1, Math.min(19, Math.round(args.retreatHp))) : null;
   const started = Date.now();

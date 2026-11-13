@@ -25,6 +25,8 @@ import { scanLoadedBlocks } from '../loadedBlockScan.js';
  */
 export interface MineArgs {
   block: string; at: Cell[]; count?: number; tool?: string; collect?: boolean; seconds?: number; canDig?: readonly string[]; maxDig?: number;
+  /** As the dig hand's: true, or the kinds of hostile a dig may open the rock to (otherwise a dig that would let one see the body stops: threat_exposed). */
+  exposeOk?: boolean | string[];
 }
 
 /** Cells of the vein the body will follow: a hard stop on a vein that does not end (a block as common as stone). */
@@ -169,7 +171,7 @@ async function mineVein(ctx0: StepContext, args: MineArgs, result: { dug: number
   const seen = new Set<string>(starts.map(keyOf));
   const open = new Map<string, Cell>(starts.map(cell => [keyOf(cell), cell]));
   const attempts = new Map<string, number>();
-  let sincePick = 0, failsInARow = 0, missedNote = '', capped = false, footNote = '';
+  let sincePick = 0, failsInARow = 0, missedNote = '', fallNote = '', capped = false, footNote = '';
   let pocketDug = 0, pocketMs = 0, pocketDrops = 0, treesHopped = 0, hopFound = true;
   /** The plan's words (utils/routePlan, via go) when the last approach was walked by it: said on a failed approach's line, only then. */
   let approachNote = '';
@@ -178,7 +180,7 @@ async function mineVein(ctx0: StepContext, args: MineArgs, result: { dug: number
 
   /** Picks up what the dug cells dropped. 'full' when the pack has no room for it. */
   const collectDrops = async (walkIn = true): Promise<'ok' | 'full'> => {
-    sincePick = 0; missedNote = '';   // what is said at the end is what the last pick-up left
+    sincePick = 0; missedNote = ''; fallNote = '';   // what is said at the end is what the last pick-up left
     if (!collect || !dugCells.length) return 'ok';
     const at = bot.entity?.position;
     const drops = Object.values(bot.entities ?? {}).filter((entity: any) => entity?.position && (entity.name === 'item' || entity.displayName === 'Item') && !idsBefore.has(entity.id)
@@ -217,6 +219,8 @@ async function mineVein(ctx0: StepContext, args: MineArgs, result: { dug: number
       pocketMs += Date.now() - began;
     }
     if (missedNote && tried) missedNote = lying().length ? `${missedNote}（岩を掘って近づく手も試した）` : '';
+    // M2 (round 9): a drop that fell below the ore is told where it lies and where the body can stand to take it (the head reads 落ちた先 / 立てる所).
+    if (missedNote) fallNote = fellWhere(bot, dugCells, lying());
     return 'ok';
   };
   const reachable = (cell: Cell): boolean => canWorkOn(bot, cell);
@@ -286,7 +290,7 @@ async function mineVein(ctx0: StepContext, args: MineArgs, result: { dug: number
     attempts.set(key, (attempts.get(key) ?? 0) + 1);
     // Run 8: an ore over lava keeps its drop where blocks can do it (dropGuard: the air it would fall through filled, at most two blocks of the cheap ones); dug anyway when they cannot.
     // Obsidian kept is dug as the dig hand digs it ('require': blocks laid, water poured over lava right under it, else not dug: drop_would_burn), not burnt.
-    const outcome = await dig(ctx, { at: [cell], tool: args.tool, collect: false, ...(keepsDrop ? { keepDrop: 'require' as const } : collect ? { keepDrop: 'try' as const, guardMaxPlace: 2 } : {}) });
+    const outcome = await dig(ctx, { at: [cell], tool: args.tool, collect: false, ...(args.exposeOk !== undefined ? { exposeOk: args.exposeOk } : {}), ...(keepsDrop ? { keepDrop: 'require' as const } : collect ? { keepDrop: 'try' as const, guardMaxPlace: 2 } : {}) });
     if (outcome.ok) {
       failsInARow = 0;
       result.dug++; sincePick++;
@@ -326,7 +330,7 @@ async function mineVein(ctx0: StepContext, args: MineArgs, result: { dug: number
   const got = gainedText(bot, packBefore);
   const road = `${result.road ? `・道を ${result.road} マス掘った` : ''}${pocketDug ? `・落とし物へ岩を ${pocketDug} マス掘って近づいた` : ''}${footNote ? `・${footNote}` : ''}${startNote}`;
   const avoided = skipped.filter(entry => entry.kind === 'liquid' || entry.kind === 'footing' || entry.kind === 'other');
-  const lost = missedNote ? `。${missedNote.length > 140 ? `${missedNote.slice(0, 139)}…` : missedNote}` : '';
+  const lost = missedNote ? `。${missedNote.length > 140 ? `${missedNote.slice(0, 139)}…` : missedNote}${fallNote ? `・${fallNote}` : ''}` : '';
   const aside = avoided.length ? `。掘らなかった: ${avoided.slice(0, 3).map(entry => entry.why).join('／')}${avoided.length > 3 ? ` ほか${avoided.length - 3}` : ''}` : '';
   const last = dugCells[dugCells.length - 1] ?? starts[0];
   if (result.dug >= count) {
@@ -402,6 +406,37 @@ async function mineVein(ctx0: StepContext, args: MineArgs, result: { dug: number
         : `。まだ遠いなら maxDig を ${roadBudget} より大きくする（ただし近くの別の鉱脈のほうが早くないか先に見る）`) : roadLeft > 0 ? '' : `。maxDig を 1 以上にすれば（既定 ${DEFAULT_MAX_DIG}）、岩（${ROCK_ROAD}）を掘って近づく（鉱石は岩の中にあるので、掘る道なら普通は届く）`;
     return { fatal: false, reason: 'unreachable', text: `${placeText(bot, cell)} へ${allowed}届く道が無い（${why.slice(0, 70)}）${retry}` };
   }
+}
+
+/** How far below a dug ore a drop may have fallen for it to be told where (cells of air under the ore). */
+const FALL_CELLS = 3;
+/**
+ * Where a drop that could not be picked lies: `落ちた先 (x,y,z)・立てる所 (x,y,z)`, or '' when no dug ore has air under it within FALL_CELLS.
+ * The place fallen to is the drop's own cell (an item entity still lying near the dug cells) or else the bottom of the air under the ore; the place to stand is the nearest
+ * cell with solid floor under it and two open cells (the fallen-to cell itself when it has that).
+ */
+export function fellWhere(bot: any, dug: readonly Cell[], lyingDrops: ReadonlyArray<{ position: { x: number; y: number; z: number } }>): string {
+  const open = (cell: Cell) => { const b = blockAt(bot, cell); return !!b && (b.boundingBox === 'empty' || b.name === 'air' || b.name === 'cave_air'); };
+  const solid = (cell: Cell) => { const b = blockAt(bot, cell); return !!b && b.boundingBox === 'block'; };
+  let fell: Cell | null = null;
+  for (const cell of dug) {
+    if (!open({ x: cell.x, y: cell.y - 1, z: cell.z })) continue;
+    let bottom = cell.y - 1;
+    while (bottom > cell.y - FALL_CELLS && open({ x: cell.x, y: bottom - 1, z: cell.z })) bottom--;
+    const own = lyingDrops.map(entity => ({ x: Math.floor(entity.position.x), y: Math.floor(entity.position.y + 1e-3), z: Math.floor(entity.position.z) }))
+      .find(spot => Math.abs(spot.x - cell.x) <= 1 && Math.abs(spot.z - cell.z) <= 1 && spot.y < cell.y && spot.y >= cell.y - FALL_CELLS - 1);
+    fell = own ?? { x: cell.x, y: bottom, z: cell.z };
+    break;
+  }
+  if (!fell) return '';
+  let stand: Cell | null = null, best = Infinity;
+  for (let dx = -2; dx <= 2; dx++) for (let dz = -2; dz <= 2; dz++) for (let dy = -2; dy <= 1; dy++) {
+    const spot = { x: fell.x + dx, y: fell.y + dy, z: fell.z + dz };
+    if (!open(spot) || !open({ x: spot.x, y: spot.y + 1, z: spot.z }) || !solid({ x: spot.x, y: spot.y - 1, z: spot.z })) continue;
+    const d = Math.hypot(dx, dy, dz);
+    if (d < best) { best = d; stand = spot; }
+  }
+  return `落ちた先 (${fell.x},${fell.y},${fell.z})${stand ? `・立てる所 (${stand.x},${stand.y},${stand.z})` : ''}`;
 }
 
 /** The tools that make this block drop, from its harvest table: "stone_pickaxe・iron_pickaxe・…". */

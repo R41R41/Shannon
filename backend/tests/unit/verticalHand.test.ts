@@ -767,6 +767,27 @@ describe('vertical: the stops of run 46 (15 verticals, none done)', () => {
     expect(outcome.text).toContain('敵が離れるのを待つか、toward を変える');
     expect(outcome.text.length).toBeLessThanOrEqual(160);
   });
+  // Round 9 (M6): exposeOk is the dig hand's: the guard is told the cell is let open (allowAt), so the same dig goes through; without it the stop says how to open it.
+  it('exposeOk lets the guard pass a dig it would refuse, and the stop without it says 開けるなら exposeOk', async () => {
+    const guarded = () => {
+      const sim = sim0(world('andesite', 64));
+      const dig = sim.bot.dig;
+      (sim.bot as any).exposureDigGuard = { enabled: true, refused: 0 };
+      sim.bot.dig = async (block: any, ...rest: any[]) => {
+        const key = `${block.position.x},${block.position.y},${block.position.z}`;
+        if ((sim.bot as any).exposureDigGuard.allowAt !== key) throw new ThreatExposedError(block, { name: 'zombie', distance: 9 });
+        return dig.call(sim.bot, block, ...rest);
+      };
+      return sim;
+    };
+    const refused = guarded();
+    const stopped = await drive(refused, run(refused, stairsDown()));
+    expect(stopped).toMatchObject({ ok: false, code: 'threat_exposed' });
+    expect(stopped.text).toContain('開けるなら exposeOk');
+    const allowed = guarded();
+    const done = await drive(allowed, run(allowed, stairsDown({ exposeOk: true })));
+    expect(done.ok).toBe(true);
+  });
   it('lays a footing from cobblestone, cobbled deepslate or dirt held when canPlace is left out of a stair, and not when it says none', async () => {
     const gap = world('andesite', 64, [cell('air', 0, 64, -1), column('air', 0, 64, 70, -2)]);
     const some = sim0(gap, [0, 64, 0], [PICK, { name: 'cobblestone', count: 10 }]);

@@ -16,6 +16,17 @@ const count = (hand: Record<string, any>, most: number): string | null =>
 const names = (hand: Record<string, any>): string | null => ((hand.canDig ?? []) as string[]).some(name => !BLOCK_NAME.test(name))
   ? 'canDig はブロックの id（小文字の英字と _）か stone・dirt・sand・wood' : null;
 
+/**
+ * G6: furnace, chest and make may take canDig and maxDig, to dig the way to the furnace, box or table (the same shape as go's: 1〜12 block ids or the words, maxDig 0〜200).
+ * The kinds themselves are read by go's digRuleOf when the way is made (a word it does not know is said in go's stop as 無視した canDig).
+ */
+export function approachProblem(hand: Record<string, any>): string | null {
+  if (hand.maxDig !== undefined && (!Number.isInteger(hand.maxDig) || hand.maxDig < 0 || hand.maxDig > 200)) return 'maxDig は 0〜200 の整数';
+  if (hand.canDig === undefined) return hand.maxDig !== undefined ? 'maxDig は canDig と一緒に書く（canDig が無ければ掘って近づかない）' : null;
+  if (!Array.isArray(hand.canDig) || hand.canDig.length < 1 || hand.canDig.length > 12) return 'canDig は 1〜12 個（書かなければ「しない」）';
+  return names(hand);
+}
+
 const VERTICAL_TOWARD = new Set(['north', 'east', 'south', 'west']);
 /** What is wrong with the arguments (the head checks the same before they are sent), or null. */
 export function verticalProblem(args: Record<string, any>): string | null {
@@ -44,7 +55,7 @@ export const HAND_RULES: Readonly<Record<string, HandRule>> = {
     check: hand => (typeof hand.target === 'string' && !/^#?\d+$/u.test(hand.target.trim()) ? null : 'target は食料の動物の種類（cow・pig・sheep・chicken・rabbit。カンマで複数）。id は attack')
       ?? seconds(hand, 5, 120) ?? count(hand, 64) ?? (hand.range !== undefined && (typeof hand.range !== 'number' || hand.range < 4 || hand.range > 48) ? 'range は 4〜48（m）' : null) },
   vertical: { needs: [['dir'], ['shape'], ['toY'], ['canDig'], ['liquid']], may: ['toward', 'maxDig', 'canPlace', 'maxPlace', 'range', 'seconds'], check: verticalCheck },
-  make: { needs: [['item']], may: ['count'], check: hand => count(hand, 64) },
+  make: { needs: [['item']], may: ['count', 'canDig', 'maxDig'], check: hand => count(hand, 64) ?? approachProblem(hand) },
   smelt: { needs: [['items']], may: ['fuel', 'fuelCount', 'furnaces', 'at', 'seconds'],
     check: hand => seconds(hand, 5, 60) ?? (hand.items.length < 1 || hand.items.length > 4 ? 'items は 1〜4 種類' : null)
       ?? (hand.items.some((entry: { count?: number }) => !Number.isInteger(entry.count) || (entry.count as number) < 1) ? 'items には 1 以上の整数の個数が要る' : null)
@@ -64,7 +75,7 @@ export function handFieldNames(kind: string): string[] {
 /** What is wrong with a hand of one of these kinds beyond the schema (a field the kind does not take, a missing one, a range), or null. */
 export function handProblem(hand: { do: string } & Record<string, any>): string | null {
   const rule = HAND_RULES[hand.do];
-  if (!rule) return null;
+  if (!rule) return hand.do === 'furnace' || hand.do === 'chest' ? approachProblem(hand) : null;
   const given = Object.keys(hand).filter(key => hand[key] !== undefined && hand[key] !== null);
   const allowed = new Set([...COMMON, ...rule.may, ...rule.needs.flat()]);
   const extra = given.filter(key => !allowed.has(key));

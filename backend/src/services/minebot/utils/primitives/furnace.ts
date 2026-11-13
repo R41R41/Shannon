@@ -3,6 +3,7 @@ import { type Cell } from '../localMap.js';
 import { itemsPerFuel } from '../fuelValues.js';
 import pathfinder from 'mineflayer-pathfinder';
 import { getNear, stepIntoReach } from './getNear.js';
+import { go } from './go.js';
 import { goWith, walkMovements, type WayNotes } from './walk.js';
 import { noteStationContents } from './stationLedger.js';
 import { blockAt, cellText, eyeDistance, findItem, guard, inventoryCount, placeText, stopped, StepStopped, USE_REACH, wait,
@@ -25,6 +26,11 @@ export interface FurnaceArgs {
    * and a take sent early took 5 of 8; the wait is the body's, exact, and only for the short remainder). A longer remainder is answered 「まだ」 as before.
    */
   waitDue?: number;
+  /**
+   * G6 (round 9): with `canDig`, a take or a put that is not in reach goes to the furnace by the hand `go` (range 2; digs only what canDig names, at most maxDig blocks).
+   * Without it the way is the one it always was (getNear / stepIntoReach).
+   */
+  canDig?: readonly string[]; maxDig?: number;
 }
 
 /** What a furnace's three slots hold after the hand, and whether and for how long it burns. */
@@ -229,10 +235,21 @@ async function walkToLoad(ctx: StepContext, cell: Cell, notes: WayNotes): Promis
   return blockAt(bot, cell);
 }
 
+/** The way to a furnace dug through what the planner allowed (null: in reach already, or nothing to dig); the stop outcome when the way was not made. */
+async function digTo(ctx: StepContext, args: FurnaceArgs): Promise<StepOutcome | null> {
+  if (!args.canDig?.length || !(args.take || args.put || args.fuel)) return null;
+  const block = blockAt(ctx.bot, args.at);
+  if (block && KINDS.has(String(block.name)) && eyeDistance(ctx.bot, args.at) <= USE_REACH) return null;
+  const gone = await go(ctx, { goals: [args.at], range: 2, canDig: [...args.canDig], maxDig: args.maxDig, seconds: Math.max(5, Math.min(60, Math.floor((ctx.deadline - Date.now()) / 1000))) });
+  return gone.ok ? null : gone;
+}
+
 export async function furnace(ctx: StepContext, args: FurnaceArgs): Promise<StepOutcome> {
+  const dug = await digTo(ctx, args);
+  if (dug) return dug;
   // Run 5 (11/11): taking is a collect. The head sends a take for a furnace it has walked away from; the body walks there itself, to the chunk when it is
   // not loaded and then to where the furnace is in reach and seen (put and the smelt hand keep their rules: they are for a furnace the planner stands at).
-  if (args.take) {
+  if (args.take && !args.canDig?.length) {
     const notes: WayNotes = { opened: [], leaves: 0 };
     let block = blockAt(ctx.bot, args.at);
     if (!block) block = await walkToLoad(ctx, args.at, notes);

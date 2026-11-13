@@ -9,7 +9,8 @@ import { nativeActionHost } from '../../execution/ActionExecution.js';
 import { blockAt, cellText, fullPackWatch, eyeDistance, guard, inventoryCount, letGo, StepStopped, USE_REACH, wait, waitUntil, type StepContext, type StepOutcome } from './common.js';
 import { blockInHand, digRuleOf, hasFace, mayLayAt, NEVER_DIG, placeNamesOf } from './go.js';
 import { PILLAR_FALL_MARGIN, shortFloor } from './pillarUp.js';
-import { ThreatExposedError } from '../exposureGuard.js';
+import { ThreatExposedError, threatsExposedBy } from '../exposureGuard.js';
+import { exposeAllows } from './dig.js';
 import { verticalProblem } from '../actHandRules.js';
 
 export { verticalProblem };
@@ -54,6 +55,8 @@ export interface VerticalArgs {
   dir: VerticalDir; shape: VerticalShape; toward?: VerticalToward; toY: number;
   canDig: string[]; maxDig?: number; canPlace?: string[]; maxPlace?: number;
   liquid: 'stop' | 'seal' | 'seal_water'; range?: number; seconds?: number;
+  /** As the dig hand's: true, or the kinds of hostile this hand may open the rock to (the exposure guard otherwise stops a dig that would let one see the body). */
+  exposeOk?: boolean | string[];
 }
 /** What `minebotVerticalEvidence` carries (the operation record keeps these for the boundary-2 check). */
 export interface VerticalEvidence {
@@ -404,6 +407,13 @@ export async function vertical(ctx: StepContext, args: VerticalArgs): Promise<St
       if (work.dug >= limits.maxDig) throw new VStop('limit_dig', `掘る数の上限 ${limits.maxDig} に着いた（次は ${nameOf(block)}${cellText(cell)}）`, cell, 'maxDig を増やして続きを出す');
       work.dug++;
       const dislodgesFalling = FALLING.test(nameOf(blockAt(bot, shift(cell, 0, 1, 0))));
+      // exposeOk (round 9): the planner has said who may be let in; the guard is told this one cell is let open when every hostile it would show the body to is among them.
+      if (args.exposeOk) {
+        let threats: Array<{ name: string }> = [];
+        try { threats = threatsExposedBy(bot as never, cell as never); } catch { threats = []; }
+        const guardState = (bot as { exposureDigGuard?: { allowAt?: string } }).exposureDigGuard;
+        if (guardState && threats.every(threat => exposeAllows(args.exposeOk, threat.name))) guardState.allowAt = `${cell.x},${cell.y},${cell.z}`;
+      }
       try {
         if (!(await digCell(bot, cell)) && solid(blockAt(bot, cell)) && !FALLING.test(nameOf(blockAt(bot, cell)))) {
           throw new VStop('cannot_dig', `${nameOf(block)}${cellText(cell)} を持っている道具では掘れない`, cell, '道具を持ってから');
@@ -413,7 +423,7 @@ export async function vertical(ctx: StepContext, args: VerticalArgs): Promise<St
         if (isInterrupt(error) || /interrupt/iu.test(String((error as Error)?.message))) throw error;
         // Run 46: the exposure guard refused the dig (a hostile behind the rock would see the body): said as that, with who and which cell, as go says it; the cell stays closed to the routes.
         if (error instanceof ThreatExposedError) {
-          throw new VStop('threat_exposed', `${nameOf(block)}${cellText(cell)} を開けると ${error.threat.name}（約${error.threat.distance.toFixed(0)}m）から身体が見える`, cell,
+          throw new VStop('threat_exposed', `${nameOf(block)}${cellText(cell)} を開けると ${error.threat.name}（約${error.threat.distance.toFixed(0)}m）から身体が見える（開けるなら exposeOk）`, cell,
             args.shape === 'shaft' || args.shape === 'pillar' ? '敵が離れるのを待つか、別の場所から' : '敵が離れるのを待つか、toward を変える');
         }
         if ((error as Error)?.name === 'LavaReleaseError') {
