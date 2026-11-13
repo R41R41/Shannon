@@ -873,7 +873,17 @@ function reachableNetherrack(bot: any, read: BlockReader, here: Cell, limit: num
   }
   return found.sort((a, b) => a.d - b.d).slice(0, limit).map(f => f.cell);
 }
-export interface EndermanRoofSite { cell: Cell; blocks: number; distance: number; seen: number; seenIds: number[]; open: number; above: number }
+/**
+ * floor: the block under the site's feet. treeTop: that block is part of a tree (a huge fungus's wart cap, shroomlight or stem; an overworld log or
+ * leaves), not the ground. Why: run 10 (11/14, warped forest) stood on fungus caps 6-8 above the nylium for 4 minutes with 0 kills: the caps are
+ * open, so they won on openness, while an enderman on the ground does not climb a cap and finds no room to teleport beside one. It angered one
+ * there, then dug down into the cap where two stood and died in 7 s. A hunter stands on the ground with a two-high roof.
+ */
+export interface EndermanRoofSite { cell: Cell; blocks: number; distance: number; seen: number; seenIds: number[]; open: number; above: number; floor: string; treeTop: boolean }
+const TREE_PART = /(_wart_block|_stem|_hyphae|_log|_wood|_leaves|^shroomlight|^mushroom_stem|_mushroom_block)$/u;
+export function isTreeTopFloor(name: string): boolean { return TREE_PART.test(String(name ?? '').replace(/^minecraft:/u, '')); }
+/** How many points a tree-top site loses: more than full openness gives (100/25), so ground with a roof wins whenever there is some in reach. */
+const TREE_TOP_PENALTY = 5;
 /** The world as it reads once the roof over `cell` is complete (its temporary supports gone), or null when no roof can be planned there. */
 function completedRoof(world: RoofWorld, read: BlockReader, cell: Cell): { plan: ReturnType<typeof planRoof>; future: BlockReader } | null {
   const plan = planRoof(world, cell, undefined, undefined, true);
@@ -980,13 +990,15 @@ function readRoofSites(bot: any, radius: number, limit: number, seenCap: number,
     // seenCap: a caller that only needs a good site, not the full count (the fight's stop line), reads at most that many eyes per site.
     const visible = new Set(huntCandidates(future, from, endermen, site.cell, occupied, seenCap).map(e => Number(e.id)));
     const seenIds = endermen.filter(e => visible.has(Number(e.id))).map(e => Number(e.id));
+    const floor = String(read(site.cell.x, site.cell.y - 1, site.cell.z)?.name ?? 'unknown').replace(/^minecraft:/u, '');
     return [{ cell: site.cell, blocks: plan.placements.length, distance: site.distance, seen: seenIds.length, seenIds, open: roofSiteOpenness(future, site.cell),
-      above: level === null ? 0 : site.cell.y - level }];
+      above: level === null ? 0 : site.cell.y - level, floor, treeTop: isTreeTopFloor(floor) }];
   });
   // The eyes seen now and the openness together (a fully open site counts as four eyes): the snapshot alone chose a thicket that saw one.
   // A site more than 2 above where they stand loses three points a block: an angry enderman walks to her, it does not climb a hill or a tower
   // (end1109p03: a site 4-8 above that saw 5 eyes won at one point a block; #416 and #789 stood angry below for 15 s each, four fights).
-  const worth = (s: EndermanRoofSite) => s.seen + s.open / 25 - 3 * Math.max(0, s.above - 2);
+  // A tree top loses TREE_TOP_PENALTY: its openness is height over the forest, not a clearing they walk into (run 10, see EndermanRoofSite).
+  const worth = (s: EndermanRoofSite) => s.seen + s.open / 25 - 3 * Math.max(0, s.above - 2) - (s.treeTop ? TREE_TOP_PENALTY : 0);
   sites.sort((a, b) => worth(b) - worth(a) || a.blocks - b.blocks || a.distance - b.distance);
   return { sites: sites.slice(0, limit), endermen: endermen.length };
 }

@@ -214,7 +214,8 @@ export function endermanStuckAway(bot: any, entity: any, now = Date.now()): bool
 const STUCK_BELOW = 3;
 // end1109p10: after such a stop (#2077 angry 5 below) the head dug netherrack and walked down to the drops; it struck and she died in 3 s.
 // The line said it was below and angry, never that it stays so and strikes whoever comes down. In the cause, which is never cut.
-const ANGRY_STAYS = '。怒ったまま下に残る: 降りて掘る・拾うとすぐ襲われる';
+// run 10 (11/14): the head took 「降りて」 as a way down to it and went to its cell; where she must not come down is said.
+const ANGRY_STAYS = '。怒ったまま下に残る: そのマス・隣へ降りる・掘る・拾うとすぐ襲われる';
 /**
  * Fights in a row that ended on one enderman without its death (any stop but a reflex's). The stuck mark above keeps to a place: end1109p01 (11/9)
  * fought #929 sixteen times running (support_not_removed 5, enderman_did_not_arrive 9, then support_unsafe; 0 kills in 7 minutes) because it kept
@@ -308,12 +309,12 @@ export function endermenFarther(bot: any): string {
 export function sightSiteHint(bot: any): string {
   const at = bot.entity?.position;
   const way = (dx: number, dz: number) => { const deg = (Math.atan2(dx, -dz) * 180 / Math.PI + 360) % 360; return ['北', '北東', '東', '南東', '南', '南西', '西', '北西'][Math.round(deg / 45) % 8]; };
-  const words = (best: { cell: Cell; seen: number; open: number; above: number; blocks: number }, near = '') => {
+  const words = (best: { cell: Cell; seen: number; open: number; above: number; blocks: number; floor?: string; treeTop?: boolean }, near = '') => {
     // end1109p08b: the stop line is cut at 160 and these words came after the count of hidden ones, so the head read 「屋根の場所 (9…」 and no
     // more, 15 times. The way on leads now (the caller puts it first), the cell first in it.
     const height = best.above > 2 ? `・相手より ${best.above} 上` : best.above < 0 ? `・${-best.above} 下` : '';
     const distance = at ? Math.hypot(best.cell.x + 0.5 - at.x, best.cell.y - at.y, best.cell.z + 0.5 - at.z) : 0;
-    return `屋根の場所 (${best.cell.x},${best.cell.y},${best.cell.z})${near} へ go で行ってから fight target=enderman（その屋根から見込み ${best.seen >= 4 ? '4 体以上' : `${best.seen} 体`}・見通し ${best.open}%・${distance.toFixed(1)}m${height}・ブロック ${best.blocks}）`;
+    return `屋根の場所 (${best.cell.x},${best.cell.y},${best.cell.z})${near} へ go で行ってから fight target=enderman（その屋根から見込み ${best.seen >= 4 ? '4 体以上' : `${best.seen} 体`}・見通し ${best.open}%・${distance.toFixed(1)}m${height}・ブロック ${best.blocks}${best.treeTop ? `・足元 ${best.floor} の木の上` : ''}）`;
   };
   // end1109p09 (11/9, warped forest): six stops in 110 s named a site that would see 0 endermen (open 38%, 14-17 below where they stood) while 4-6
   // stood hidden within 48 m; the head went elsewhere each time, rightly. A site that sees none is named only when no enderman is near to go after:
@@ -344,13 +345,22 @@ export function sightSiteHint(bot: any): string {
  * to walk down to it, or '' when none is found. Why: end1109p08b gave the way on as 「相手と同じ高さの地面に作る」 with no place, five times; the
  * head waited on the ledge each time (wait 20 + fight) and never went down.
  */
-function lowSiteWords(bot: any, y: number): string {
+export function lowSiteWords(bot: any, y: number): string {
   try {
-    const low = endermanRoofSites(bot, 16, 12, 4).sites.find(s => s.cell.y <= y + 2 && s.cell.y >= y - 1);
-    if (low) return `相手の高さの屋根の場所 (${low.cell.x},${low.cell.y},${low.cell.z})（${Number(low.distance).toFixed(1)}m）へ go で降りて（maxDig 40）から fight target=enderman。`;
+    // run 10 (11/14): the ground first; a fungus cap at their level is no better a roof than the one it left (see EndermanRoofSite).
+    const level = endermanRoofSites(bot, 16, 12, 4).sites.filter(s => s.cell.y <= y + 2 && s.cell.y >= y - 1);
+    const low = level.find(s => !s.treeTop) ?? level[0];
+    if (low) return `相手の高さの屋根の場所 (${low.cell.x},${low.cell.y},${low.cell.z})（${Number(low.distance).toFixed(1)}m${low.treeTop ? '・木の上' : ''}）へ go で降りて（maxDig 40）から fight target=enderman。`;
   } catch { /* the plain words */ }
-  return '';
+  return ANGRY_DOWN_WAY;
 }
+/**
+ * The way down when no roof site at its level is read. run 10 (11/14, warped forest): the old words 「屋根は相手と同じ高さの地面に作るか」 named no
+ * place; the head went to the angry one's own cell (dug down through the fungus cap where #10427 and #10898 stood), fell 4 more, was struck from
+ * 20 to 9.4 in 1.2 s and died 7 s later, 0 blows. A hunter does not come down beside an angry one: the roof on the ground first, then the eyes.
+ * Short: with the cause the line holds 260 (utils/actReport LINE_MAX_WITH_CAUSE) and the old words already reached its end.
+ */
+const ANGRY_DOWN_WAY = '屋根は相手から離れた地面（木の上でない所）に作るか、';
 /** How far an enderman named by its kind is looked for (its gaze reaches 64 m; the roof hunts of 11/4 killed 7 of 34 that began 33-48 m off). */
 const ENDERMAN_PICK_RANGE = 48;
 /**
@@ -1046,7 +1056,7 @@ async function fightOnce(ctx: StepContext, args: FightArgs): Promise<StepOutcome
           // the 128 cobblestone. Why it did not come, and the way on, lead (the same words as enderman_did_not_arrive).
           const below = Math.floor(bot.entity.position.y) - lastAt.y;
           if (ender && endermanCamp && landed === 0 && below >= STUCK_BELOW && endermanAngry(bot.registry, live)) {
-            return fail('limit_time', `は ${seconds} 秒来なかった（相手は足元より ${below} 下）: 高い所の屋根へは歩いて登れない。${lowSiteWords(bot, lastAt.y) || '屋根は相手と同じ高さの地面に作るか、'}別の個体を fight target=enderman で呼ぶ。この高さで屋根を作り直さない`, lastAt,
+            return fail('limit_time', `は ${seconds} 秒来なかった（相手は足元より ${below} 下）: 高い所の屋根へは歩いて登れない。${lowSiteWords(bot, lastAt.y)}別の個体を fight target=enderman で呼ぶ。この高さで屋根を作り直さない`, lastAt,
               `怒っているが ${seconds} 秒近づかない: 屋根まで歩ける道が無い（相手は足元より ${below} 下）${ANGRY_STAYS}`);
           }
           return fail('limit_time', `は ${seconds} 秒で倒れなかった`);
@@ -1071,7 +1081,7 @@ async function fightOnce(ctx: StepContext, args: FightArgs): Promise<StepOutcome
           // end1109p05: 15 such stops, all #619 6-9 below; the line was cut at 160 before its way on (「相手と同じ高さの地面に屋…」) and the head moved
           // the roof along the high ground nine times. The way on leads; why it did not come is the root cause (kept whole, CAUSE_MAX).
           const below = Math.floor(bot.entity.position.y) - lastAt.y;
-          return fail('enderman_did_not_arrive', `は選ばない（そこに居る間 ${STUCK_FORGET_MS / 60_000} 分）: ${below >= STUCK_BELOW ? `足元より ${below} 下で高い所の屋根へは歩いて登れない。${lowSiteWords(bot, lastAt.y) || '屋根は相手と同じ高さの地面に作るか、'}` : '屋根をそちら側の開けた所に作り直すか、'}別の個体を fight target=enderman で呼ぶ。(${lastAt.x},${lastAt.y},${lastAt.z})・${r1(box)}m`, lastAt,
+          return fail('enderman_did_not_arrive', `は選ばない（そこに居る間 ${STUCK_FORGET_MS / 60_000} 分）: ${below >= STUCK_BELOW ? `足元より ${below} 下で高い所の屋根へは歩いて登れない。${lowSiteWords(bot, lastAt.y)}` : '屋根をそちら側の開けた所に作り直すか、'}別の個体を fight target=enderman で呼ぶ。(${lastAt.x},${lastAt.y},${lastAt.z})・${r1(box)}m`, lastAt,
             `怒っているが ${ANGRY_STUCK_MS / 1000} 秒近づかない: 屋根まで歩ける道が無い${below >= STUCK_BELOW ? `（相手は足元より ${below} 下）${ANGRY_STAYS}` : ''}`);
         }
       } else { angryBest = Infinity; angryBestAt = now; }

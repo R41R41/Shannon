@@ -47,6 +47,9 @@ const DESCRIPTION = '調べる（読むだけ・決まった計算）。kind: pa
   + 'roofsite（radius既定16内の（見える目が 0 なら体が半径 24 まで広げて読む）、3×3完成屋根の中心・既屋根外注視位置から目が見える見込みのエンダーマン（8〜48m）が多い順に5件。必要ブロック数・距離つき。予測なので go 後に fight target=enderman が再確認）。'
   + '結果は JSON（text が先頭。危ない事実をそのまま書く）。';
 
+// run 10 (11/14, warped forest): 4 minutes on fungus caps, 0 kills; the head was never told a site stood on a tree (utils/huntEndermanCamp EndermanRoofSite).
+const TREE_TOP_WORDS = '（木の上）';
+const TREE_TOP_NOTE = '。木の上（菌の傘・幹・葉の上）は、地面のエンダーマンが登って来ず、そばに出る場所も少ないので待ちが長い: 点を下げて並べた。狩りは地面（ナイリウム・ネザーラック）に立ち、頭上 2 マスの屋根の下で';
 const cellOf = (value: { x: number; y: number; z: number }): Cell => ({ x: Math.floor(value.x), y: Math.floor(value.y), z: Math.floor(value.z) });
 const bad = (text: string) => ({ success: false, result: text, failureType: 'invalid_input' });
 
@@ -171,14 +174,15 @@ export async function runProbe(bot: any, input: ProbeInput): Promise<{ success: 
       // found sites with 4 in sight 23 m off. A blind answer at a smaller radius reads the widest one itself before saying so.
       let widened = false;
       if (blind(report) && radius < 24) { const wide = endermanRoofSites(bot, 24); if (!blind(wide)) { report = wide; widened = true; } }
-      const lines = report.sites.map(s => `(${s.cell.x},${s.cell.y},${s.cell.z}) 完成屋根から目が見える見込み ${s.seen} 体・見通し ${s.open}%${s.above >= 3 ? `・エンダーマンの立つ高さより ${s.above} 上（歩いて登れないと来ない）` : ''}・ブロック ${s.blocks}・${s.distance}m`);
+      const lines = report.sites.map(s => `(${s.cell.x},${s.cell.y},${s.cell.z}) 完成屋根から目が見える見込み ${s.seen} 体・見通し ${s.open}%${s.above >= 3 ? `・エンダーマンの立つ高さより ${s.above} 上（歩いて登れないと来ない）` : ''}・ブロック ${s.blocks}・${s.distance}m・足元 ${s.floor}${s.treeTop ? TREE_TOP_WORDS : ''}`);
       // Where the endermen are, when no site here sees them: the old words "move somewhere open or high, or wait" kept p07b waiting and probing in place.
       const way = endermenWay(bot);
       const toward = `${way}そちらへ go で歩いて（囲まれた所からは maxDig 40〜60・maxPlace 24〜30、canDig に足元の周りの石も入れる）、着いてから probe kind=roofsite で読み直す`;
       const text = !report.sites.length ? `半径 24 内に完成屋根を計画できる所を確認できない（エンダーマン ${report.endermen} 体が 64m 内に見えている）。${toward}`
         : blind(report) ? `半径 24 までの候補では完成屋根から 8〜48m に見える目を確認できない（64m 内に ${report.endermen} 体）。${toward}。今の候補: ${lines.slice(0, 3).join(' / ')}`
           : `屋根の場所の候補（${widened ? `半径 ${radius} では見える目が 0 だったので半径 24 で読んだ。` : ''}今見える目と見通しの良い順。見通しは 12・24m 先の目の高さへの線が通る割合で、開けた所ほど後から来る個体も見える。実fightで再確認）: ${lines.join(' / ')}`;
-      return answer({ v: 1, kind: 'roofsite', text, endermen: report.endermen, sites: report.sites, ...(widened ? { radius: 24 } : {}) } as any);
+      const treeNote = report.sites.some(s => s.treeTop) ? TREE_TOP_NOTE : '';
+      return answer({ v: 1, kind: 'roofsite', text: `${text}${treeNote}`, endermen: report.endermen, sites: report.sites, ...(widened ? { radius: 24 } : {}) } as any);
     }
     case 'worksite': {
       if (!input.target || typeof input.target !== 'object') return bad('worksite には target のブロック座標が要る');
