@@ -178,8 +178,9 @@ export async function runProbe(bot: any, input: ProbeInput): Promise<{ success: 
       // Where the endermen are, when no site here sees them: the old words "move somewhere open or high, or wait" kept p07b waiting and probing in place.
       const way = endermenWay(bot);
       const toward = `${way}そちらへ go で歩いて（囲まれた所からは maxDig 40〜60・maxPlace 24〜30、canDig に足元の周りの石も入れる）、着いてから probe kind=roofsite で読み直す`;
+      // A tree top that sees eyes ranks after a blind ground site (the penalty), so the blind words say it is the ground that sees none.
       const text = !report.sites.length ? `半径 24 内に完成屋根を計画できる所を確認できない（エンダーマン ${report.endermen} 体が 64m 内に見えている）。${toward}`
-        : blind(report) ? `半径 24 までの候補では完成屋根から 8〜48m に見える目を確認できない（64m 内に ${report.endermen} 体）。${toward}。今の候補: ${lines.slice(0, 3).join(' / ')}`
+        : blind(report) ? `半径 24 までの${report.sites.some(s => s.treeTop && s.seen > 0) ? '地面の' : ''}候補では完成屋根から 8〜48m に見える目を確認できない（64m 内に ${report.endermen} 体）。${toward}。今の候補: ${lines.slice(0, 3).join(' / ')}`
           : `屋根の場所の候補（${widened ? `半径 ${radius} では見える目が 0 だったので半径 24 で読んだ。` : ''}今見える目と見通しの良い順。見通しは 12・24m 先の目の高さへの線が通る割合で、開けた所ほど後から来る個体も見える。実fightで再確認）: ${lines.join(' / ')}`;
       const treeNote = report.sites.some(s => s.treeTop) ? TREE_TOP_NOTE : '';
       return answer({ v: 1, kind: 'roofsite', text: `${text}${treeNote}`, endermen: report.endermen, sites: report.sites, ...(widened ? { radius: 24 } : {}) } as any);

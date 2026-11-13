@@ -79,3 +79,17 @@ describe('the way down from an angry one below (run 10)', () => {
     expect(words).toBe('屋根は相手から離れた地面（木の上でない所）に作るか、');
   });
 });
+
+describe('the way down keeps off an angry one (review of the run-10 fix)', () => {
+  it('does not name the ground cell beside two angry ones under her cap', () => {
+    // Her cap at y 69 over the nylium; two angry ones stand right under it, beside its centre. The way down named (0,64,0) beside them before.
+    const blocks: Record<string, string> = {};
+    for (let x = -3; x <= 3; x++) for (let z = -3; z <= 3; z++) blocks[`${x},69,${z}`] = 'warped_wart_block';
+    const angry = (id: number, x: number, z: number) => ({ ...enderman(id, x, 64, z), metadata: [] as any[] });
+    const bot: any = body(blocks, [angry(4, 0.5, 1.5), angry(5, 1.5, 0.5)], new Vec3(0.5, 70, 0.5));
+    const words = lowSiteWords(bot, 64, { x: 0, y: 64, z: 1 });
+    const cell = words.match(/^相手の高さの屋根の場所 \((-?\d+),64,(-?\d+)\)/u);
+    if (cell) expect(Math.max(Math.abs(Number(cell[1]) - 0), Math.abs(Number(cell[2]) - 1))).toBeGreaterThan(3);
+    else expect(words).toBe('屋根は相手から離れた地面（木の上でない所）に作るか、');
+  });
+});
