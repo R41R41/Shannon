@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Vec3 } from 'vec3';
 import { endermanRoofSites, isTreeTopFloor } from '../../src/services/minebot/utils/huntEndermanCamp.js';
 import { lowSiteWords } from '../../src/services/minebot/utils/primitives/fight.js';
@@ -18,6 +18,10 @@ function body(blocks: Record<string, string>, entities: any[], at = new Vec3(0.5
   };
 }
 const enderman = (id: number, x: number, y: number, z: number) => ({ id, name: 'enderman', position: new Vec3(x, y, z), isValid: true, height: 2.9, width: 0.6 });
+// The sites are read nearest first only until a wall-clock budget (ROOF_SITES_BUDGET_MS, 300 ms); a full run's load spent it before the ground
+// cell was reached (11/14). The clock stands still here, so these small worlds are read whole, as they are when the body is not starved.
+beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'] }); });
+afterEach(() => { vi.useRealTimers(); });
 
 describe('roof sites on a tree top (run 10)', () => {
   it('knows the parts of a tree from the ground', () => {
