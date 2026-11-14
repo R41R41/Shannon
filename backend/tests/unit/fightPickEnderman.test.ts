@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { Vec3 } from 'vec3';
-import { endermanMissCount, endermenFarther, endermenWithoutSight, endermanStuckAway, noteStuckAngry, pickEnderman, withMissStreak } from '../../src/services/minebot/utils/primitives/fight.js';
+import { endermanMissCount, endermanTallyWords, endermenFarther, endermenWithoutSight, endermanStuckAway, forgetEndermanTally, noteStuckAngry, pickEnderman, tallyEndermanFight, withMissStreak } from '../../src/services/minebot/utils/primitives/fight.js';
 import { noteHiddenFromRoof } from '../../src/services/minebot/utils/huntEndermanCamp.js';
 import { closedWord, stoppedLine } from '../../src/services/minebot/utils/actReport.js';
 
@@ -240,5 +240,32 @@ describe('with no roof laid, fight picks the one the roof laid here would see', 
     const wall: Record<string, string> = {};
     for (let y = 64; y <= 69; y++) for (let z = -4; z <= 4; z++) wall[`6,${y},${z}`] = 'warped_stem';
     expect(pickEnderman(body(wall, [enderman(32, 12.5)]))).toBeNull();
+  });
+});
+
+describe('the hands at one enderman so far (1115b c1: #6796 waited for from the roof four times, 0 blows)', () => {
+  it('counts the hands, the seconds and the blows per individual, said from the second hand on', () => {
+    const bot = {}, t0 = 1_000_000;
+    expect(endermanTallyWords(6796, tallyEndermanFight(bot, 6796, 96_000, 0, t0))).toBe('');
+    const second = tallyEndermanFight(bot, 6796, 120_000, 0, t0 + 130_000);
+    expect(second).toEqual({ hands: 2, ms: 216_000, landed: 0 });
+    expect(endermanTallyWords(6796, second)).toBe('#6796 へは 2 回目の fight・計 216 秒・打撃 計 0。同じ個体を待ち続けても当たっていない。待ち方を変えるか別の個体を選ぶ');
+    expect(endermanTallyWords(6797, tallyEndermanFight(bot, 6797, 30_000, 0, t0 + 140_000))).toBe('');
+    const landed = tallyEndermanFight(bot, 6796, 20_000, 2, t0 + 160_000);
+    expect(endermanTallyWords(6796, landed)).toBe('#6796 へは 3 回目の fight・計 236 秒・打撃 計 2');
+  });
+  it('starts again after its death or ten minutes without a fight at it', () => {
+    const bot = {}, t0 = 1_000_000;
+    tallyEndermanFight(bot, 5, 60_000, 0, t0); tallyEndermanFight(bot, 5, 60_000, 0, t0 + 1);
+    forgetEndermanTally(bot, 5);
+    expect(tallyEndermanFight(bot, 5, 10_000, 0, t0 + 2).hands).toBe(1);
+    expect(tallyEndermanFight(bot, 5, 10_000, 0, t0 + 2 + 600_001).hands).toBe(1);
+  });
+  it('as the root of a limit_time stop it is first in the line and the rest of the stop is not cut', () => {
+    const text = 'fight 止まった limit_time: enderman #6796 は 90 秒で倒れなかった。与えた打撃 0（振り 0）・受けた体力 0・食べた 0・屋根は既にある・怒らせた・天井9/9・仮柱撤去 0・最後は 3.8m・怒っている・体: fight（反射なし）';
+    const words = endermanTallyWords(6796, { hands: 4, ms: 390_000, landed: 0 });
+    const line = stoppedLine('limit_time', text, undefined, words, '（同じ所・同じ理由で4回目）');
+    expect(line.startsWith(`${closedWord('limit_time')}（元: #6796 へは 4 回目の fight・計 390 秒・打撃 計 0。同じ個体を待ち続けても当たっていない`)).toBe(true);
+    expect(line).toContain('最後は 3.8m・怒っている・体: fight（反射なし）（同じ所・同じ理由で4回目）');
   });
 });

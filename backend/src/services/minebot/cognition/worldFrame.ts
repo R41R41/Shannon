@@ -28,7 +28,7 @@ import { foodPointsOf } from '../utils/foodPoints.js';
 import { scanAtNow, worldScanView } from '../utils/worldScanState.js';
 import { biomeFitsDimension } from '../utils/biomeNames.js';
 
-/** 1113 N1: the stops of the way back as one line (the Nether always; elsewhere from three stops), from the gate on; undefined with none. */
+/** 1113 N1: the stops of the way back as one line (the Nether always; elsewhere from three stops), from the first stop on (said as the gate only when noted one); undefined with none. */
 export function routeBackLine(bot: unknown): string | undefined {
   const memory = (bot as { placeMemory?: { routeStops?(): Array<{ x: number; y: number; z: number; dug: number; note?: string }> } } | undefined)?.placeMemory;
   const stops = memory?.routeStops?.() ?? [];
@@ -37,9 +37,10 @@ export function routeBackLine(bot: unknown): string | undefined {
   if (!dimension.includes('the_nether') && stops.length < 3) return undefined;
   const dug = stops.reduce((sum, stop) => sum + stop.dug, 0);
   const cells = stops.map(stop => `(${stop.x},${stop.y},${stop.z})`);
-  // The first stop is a gate only when the body came in by one (placeMemory notes it): the overworld's first stops before any gate, or a respawn, are not said as a gate.
+  // The first stop is a gate only when the body came in by one (placeMemory notes it on the dimension change), in either dimension: a body that began in the Nether
+  // (a trial's start) has an unnoted first stop, and saying it as a gate sent the head back to a portal that was never there (1115b c1, d0375・d0472・d0498).
   const first = stops[0]!.note;
-  const origin = first === ROUTE_RESPAWN ? '（リスポーンから）' : first === ROUTE_GATE || (!first && dimension.includes('the_nether')) ? '（ゲートから）' : '';
+  const origin = first === ROUTE_RESPAWN ? '（リスポーンから）' : first === ROUTE_GATE ? '（ゲートから）' : '';
   const line = (shown: string[]) => `来た道${origin}: ${shown.join('→')}（${stops.length} 点・往きは掘 ${dug}）`;
   // The head keeps the first ROUTE_BACK_MAX characters (routeField): twelve stops run past it and the cut took the newest stops (the ones by the body) and the counts.
   // The gate and the newest stops are kept; the oldest after the gate give way, said as …

@@ -11,10 +11,16 @@ const stopsBody = (dimension: string, stops: Array<{ x: number; y: number; z: nu
 
 describe('world.routeBack (N1)', () => {
   const stops = [{ x: 10, y: 64, z: 5, dug: 0 }, { x: 40, y: 70, z: 5, dug: 0 }, { x: 80, y: 72, z: -20, dug: 0 }];
+  const gated = [{ ...stops[0]!, note: 'ゲート' }, ...stops.slice(1)] as typeof stops;
   it('is one line from the gate on in the Nether, with the count and the digs on the way', () => {
-    expect(routeBackLine(stopsBody('minecraft:the_nether', stops))).toBe('来た道（ゲートから）: (10,64,5)→(40,70,5)→(80,72,-20)（3 点・往きは掘 0）');
-    expect(routeBackLine(stopsBody('minecraft:the_nether', [stops[0]!, { ...stops[1]!, dug: 6 }]))).toBe('来た道（ゲートから）: (10,64,5)→(40,70,5)（2 点・往きは掘 6）');
-    expect(captureWorldObservation(stopsBody('minecraft:the_nether', stops)).routeBack).toBe('来た道（ゲートから）: (10,64,5)→(40,70,5)→(80,72,-20)（3 点・往きは掘 0）');
+    expect(routeBackLine(stopsBody('minecraft:the_nether', gated))).toBe('来た道（ゲートから）: (10,64,5)→(40,70,5)→(80,72,-20)（3 点・往きは掘 0）');
+    expect(routeBackLine(stopsBody('minecraft:the_nether', [gated[0]!, { ...stops[1]!, dug: 6 }]))).toBe('来た道（ゲートから）: (10,64,5)→(40,70,5)（2 点・往きは掘 6）');
+    expect(captureWorldObservation(stopsBody('minecraft:the_nether', gated)).routeBack).toBe('来た道（ゲートから）: (10,64,5)→(40,70,5)→(80,72,-20)（3 点・往きは掘 0）');
+  });
+  it('in the Nether without the gate note (a body that began there) it is no gate: 来た道 alone (1115b c1 read the first stop as a portal)', () => {
+    expect(routeBackLine(stopsBody('minecraft:the_nether', stops))).toBe('来た道: (10,64,5)→(40,70,5)→(80,72,-20)（3 点・往きは掘 0）');
+    expect(captureWorldObservation(stopsBody('minecraft:the_nether', stops.slice(0, 1))).routeBack).toBe('来た道: (10,64,5)（1 点・往きは掘 0）');
+    expect(routeBackLine(stopsBody('minecraft:the_nether', [{ ...stops[0]!, note: 'リスポーン' } as any, ...stops.slice(1)]))).toMatch(/^来た道（リスポーンから）: /u);
   });
   it('outside the Nether it is said from three stops; with none (or two there) it is absent', () => {
     expect(routeBackLine(stopsBody('minecraft:overworld', stops))).toContain('（3 点・往きは掘 0）');
@@ -29,7 +35,7 @@ describe('world.routeBack (N1)', () => {
     expect(routeBackLine(stopsBody('minecraft:overworld', [{ ...stops[0]!, note: 'リスポーン' } as any, ...stops.slice(1)]))).toMatch(/^来た道（リスポーンから）: /u);
   });
   it('twelve far stops fit the 200 characters the head keeps: the gate, …, and the newest stops with the counts', () => {
-    const far = Array.from({ length: 12 }, (_, i) => ({ x: -1000 - i * 37, y: 64 + i, z: -2000 - i * 41, dug: 1 }));
+    const far = Array.from({ length: 12 }, (_, i) => ({ x: -1000 - i * 37, y: 64 + i, z: -2000 - i * 41, dug: 1, ...(i ? {} : { note: 'ゲート' }) }));
     const line = routeBackLine(stopsBody('minecraft:the_nether', far))!;
     expect(line.length).toBeLessThanOrEqual(200);
     expect(line.startsWith('来た道（ゲートから）: (-1000,64,-2000)→…→')).toBe(true);

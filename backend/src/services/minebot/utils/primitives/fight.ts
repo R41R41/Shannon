@@ -247,6 +247,31 @@ export function withMissStreak(bot: any, out: StepOutcome): StepOutcome {
   const why = [...tally].map(([r, n]) => `${r}×${n}`).join('・');
   return { ...out, text: `${out.text}。・#${id} は ${streak.count} 回続けて倒せていない（${why}）。次の fight target=enderman は他に狙える個体が居ればそちらを先に選ぶ。同じ個体をまた id で狙うか、別の個体か、probe kind=roofsite で屋根の場所を変えるかを決める` };
 }
+/**
+ * 1115b c1: what the fights at one enderman came to across hands, said from the second hand on, first in the line (the root's place, where the 160
+ * characters do not cut it). #6796 was waited for from the roof four times (limit_time 96・120・90・90 s, 0 blows, angry at 3.8 m) and #5496 about
+ * 480 s over eight hands, each stop told on its own ("は 90 秒で倒れなかった"), so the head moved the roof and waited again; out of the roof #6796
+ * fell in 3.5 s. The facts and that waiting has not landed a blow; how to meet it, or another one, is the head's. Forgotten at its death and
+ * TALLY_FORGET_MS after its last fight.
+ */
+const TALLY_FORGET_MS = 600_000;
+const endermanTallies = new WeakMap<object, Map<number, { hands: number; ms: number; landed: number; at: number }>>();
+export function tallyEndermanFight(bot: any, id: number, ms: number, landed: number, now = Date.now()): { hands: number; ms: number; landed: number } {
+  let all = endermanTallies.get(bot);
+  if (!all) { all = new Map(); endermanTallies.set(bot, all); }
+  for (const [key, entry] of all) if (now - entry.at > TALLY_FORGET_MS) all.delete(key);
+  const entry = all.get(id) ?? { hands: 0, ms: 0, landed: 0, at: now };
+  entry.hands += 1; entry.ms += Math.max(0, ms); entry.landed += Math.max(0, landed); entry.at = now;
+  all.set(id, entry);
+  return { hands: entry.hands, ms: entry.ms, landed: entry.landed };
+}
+export function forgetEndermanTally(bot: any, id: number): void { endermanTallies.get(bot)?.delete(id); }
+/** The tally's words from the second hand at one individual on; empty for the first. */
+export function endermanTallyWords(id: number, tally: { hands: number; ms: number; landed: number }): string {
+  if (tally.hands < 2) return '';
+  const missed = tally.landed === 0 ? '。同じ個体を待ち続けても当たっていない。待ち方を変えるか別の個体を選ぶ' : '';
+  return `#${id} へは ${tally.hands} 回目の fight・計 ${Math.round(tally.ms / 1000)} 秒・打撃 計 ${tally.landed}${missed}`;
+}
 /** The endermen fight may pick: within ENDERMAN_PICK_RANGE, alive, not one that stuck angry (above); nearest first. And the stuck ones apart. */
 function endermenToPick(bot: any): { near: any[]; stuck: Array<{ entity: any; at: Cell }> } {
   const at = bot.entity?.position;
@@ -897,6 +922,7 @@ async function fightOnce(ctx: StepContext, args: FightArgs): Promise<StepOutcome
    * corpse, which the game keeps for a second, stood within reach after the fight's mark had ended).
    */
   const killed = async (): Promise<StepOutcome> => {
+    if (ender) forgetEndermanTally(bot, target.id);
     const drops = dropsLine(bot, itemsBefore, lastAt);
     if (endermanDen) {
       const pickup = await endermanDen.collect(); sample();
@@ -909,6 +935,10 @@ async function fightOnce(ctx: StepContext, args: FightArgs): Promise<StepOutcome
     // A drowned that went (or stayed) deep in the water while it was fought: the same way out as at the start (end1109s07).
     const inWater = code === 'unreachable' ? waterShooterCell(bot, target) : null;
     if (inWater) text = `${text}。相手は深い水の中 (${inWater.x},${inWater.y},${inWater.z})。${LEAVE_WATER}`;
+    // The hands at this enderman so far (1115b): the root's place when the stop has none, else right after what stopped it (a cause there is kept whole).
+    const tallied = ender ? endermanTallyWords(target.id, tallyEndermanFight(bot, target.id, Date.now() - started, landed)) : '';
+    if (tallied && !cause) cause = tallied;
+    else if (tallied) text = `${text}（${tallied}）`;
     const out = { ...stopped(bot, code, `fight 止まった ${code}: ${label} ${text}。${counts()}・${holder(code === 'reflex' ? reflexHeld(bot) : null)}`, at, undefined, cause), progress: struck() };
     // The creature went out of the body's sight with no death seen: the aim's outcome is not seen (goal unknown, code target_lost), not a failure and not a success.
     return code === 'lost' ? { ...out, goal: 'unknown' as const, code: 'target_lost' } : out;
@@ -1287,7 +1317,8 @@ async function fightOnce(ctx: StepContext, args: FightArgs): Promise<StepOutcome
     if (error instanceof StepStopped || CUT.test(String((error as Error)?.message ?? error))) {
       // The act's stop, or a reflex's lease: the keys written after it would fail (the port refuses a body it no longer owns), so only the counts are told.
       const code = cutCode(error instanceof StepStopped ? error.why : 'reflex');
-      const cut = new HandCut(error instanceof StepStopped ? error.why : String((error as Error).message), `fight 止まった ${code}: ${label}。${counts()}・${holder(code === 'reflex' ? reflexHeld(bot) ?? 'lease' : null)}`);
+      const tallied = ender ? endermanTallyWords(target.id, tallyEndermanFight(bot, target.id, Date.now() - started, landed)) : '';
+      const cut = new HandCut(error instanceof StepStopped ? error.why : String((error as Error).message), `fight 止まった ${code}: ${label}${tallied ? `（${tallied}）` : ''}。${counts()}・${holder(code === 'reflex' ? reflexHeld(bot) ?? 'lease' : null)}`);
       (cut as { progress?: Progress }).progress = struck();
       throw cut;
     }
