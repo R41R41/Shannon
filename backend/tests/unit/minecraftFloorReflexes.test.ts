@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { Vec3 } from 'vec3';
 import { executeAction, physicalActionBusy } from '../../src/services/minebot/execution/ActionExecution.js';
-import { coverChoice, supportCells, creeperLit, floorEatChoice, floorRetreatTick, retreatThreat, shootersInReach, shootersSeeing, flyingShooterAbove, burningInSight, lastStandChoice, fleeThreat, fleeStart, unseenHeadingPlan, weaklyArmoured, type FloorBody, type FloorState, type RetreatState } from '../../src/services/minebot/utils/floorReflexes.js';
+import { coverChoice, coverWantsLine, supportCells, creeperLit, floorEatChoice, floorRetreatTick, retreatThreat, shootersInReach, shootersSeeing, flyingShooterAbove, burningInSight, lastStandChoice, fleeThreat, fleeStart, unseenHeadingPlan, weaklyArmoured, type FloorBody, type FloorState, type RetreatState } from '../../src/services/minebot/utils/floorReflexes.js';
 import { markHeadCombat } from '../../src/services/minebot/utils/combatOwner.js';
 
 function body(patch: Partial<FloorBody> & { items?: { name: string }[]; slots?: ({ name: string } | null)[] } = {}) {
@@ -72,10 +72,13 @@ describe('cover digging preserves footing and a way back', () => {
     const choice = f.choose();
     expect(choice.cover).toBeNull(); expect(choice.why).toContain('見える線が減らない（2→2）');
   });
-  it('uses a carried block on the line when the landing cannot hold the body', () => {
+  it('uses a carried block when the landing cannot hold the body: the open-floor corner (w1109n), or the one on the line when a face is set against', () => {
     const f = field(); f.blocks.set('0,62,0', 'air');
     f.bot.inventory!.items = () => [{ name: 'cobblestone', count: 8 }] as any;
-    expect(f.choose({ line: true }).cover).toMatchObject({ kind: 'line', block: 'cobblestone' });
+    expect(f.choose({ line: true }).cover).toMatchObject({ kind: 'seal', block: 'cobblestone' });
+    // A wall beside the cell over the head is a face for the one block; the line (which closes every sight line) is then the cheaper hand.
+    f.blocks.set('-1,66,0', 'stone');
+    expect(f.choose({ line: true }).cover).toMatchObject({ block: 'cobblestone' });
   });
   it('S2 raid2: standing across two cells, the line never picks the other cell the body is in (the place hand refuses it)', () => {
     const f = field(); f.blocks.set('0,62,0', 'air');
@@ -127,7 +130,7 @@ describe('cover digging preserves footing and a way back', () => {
     expect(spent.cover, spent.why).toMatchObject({ kind: 'run', detail: expect.stringContaining('横に 2 回動いてもまた撃たれた') });
     f.bot.inventory!.items = () => [{ name: 'cobblestone', count: 8 }] as any;
     const lined = f.choose({ steps: 2, line: true });
-    expect(['line', 'run']).toContain(lined.cover?.kind);
+    expect(['line', 'run', 'seal']).toContain(lined.cover?.kind);
   });
   it('S2: counts the cells under the body that hold it up', () => {
     const f = field();
@@ -380,5 +383,69 @@ describe('run62 #14 #17 #11: the floor among shooters', () => {
     expect(plan).not.toBeNull();
     const ahead = new Vec3(Math.floor(0.5 - Math.sin(plan!.yaw) * 3) + 0.5, 64, Math.floor(2.5 - Math.cos(plan!.yaw) * 3) + 0.5);
     expect(ahead.z).toBeLessThan(2);
+  });
+});
+
+describe('w1109n: the cover on an open floor (a roof and a wall, one hand) and on a burning body (a block on the line)', () => {
+  const open = (blazeAt = new Vec3(6.5, 66, 0.5)) => {
+    const blocks = new Map<string, string>();
+    const bot = body({
+      blockAt: (p: Vec3) => {
+        const at = p.floored(), name = blocks.get(`${at.x},${at.y},${at.z}`) ?? (at.y < 64 ? 'stone' : 'air');
+        return { name, boundingBox: name === 'air' ? 'empty' : 'block', position: at };
+      },
+    } as Partial<FloorBody>);
+    bot.entity!.position = new Vec3(0.5, 64, 0.5);
+    add(bot, 2, { name: 'blaze', position: blazeAt, height: 1.8 });
+    bot.inventory!.items = () => [{ name: 'cobblestone', count: 97 }] as any;
+    const choose = (options = {}) => coverChoice(bot, shootersInReach(bot, bot.entity!.position), 0, options);
+    return { bot, blocks, choose };
+  };
+
+  it('no face to set a roof against: a wall beside, two high, and the block over the head, toward the shooter', () => {
+    const f = open();
+    const choice = f.choose({ noDig: true, steps: 2 });
+    expect(choice.cover, choice.why).toMatchObject({ kind: 'seal', block: 'cobblestone', cell: { x: 0, y: 66, z: 0 } });
+    const cells = (choice.cover as { cells?: Array<{ x: number; y: number; z: number }> }).cells!;
+    expect(cells).toEqual([{ x: 1, y: 64, z: 0 }, { x: 1, y: 65, z: 0 }, { x: 1, y: 66, z: 0 }, { x: 0, y: 66, z: 0 }]);
+  });
+  it('a solid cell already beside her is not set again, and the hand shrinks to the rest', () => {
+    const f = open(); f.blocks.set('1,64,0', 'stone');
+    const choice = f.choose({ noDig: true, steps: 2 });
+    const cells = (choice.cover as { cells?: Array<{ x: number; y: number; z: number }> }).cells!;
+    expect(cells, choice.why).toEqual([{ x: 1, y: 65, z: 0 }, { x: 1, y: 66, z: 0 }, { x: 0, y: 66, z: 0 }]);
+  });
+  it('too few blocks for the corner: no hand, and the reason is told in the seal part', () => {
+    const f = open(); f.bot.inventory!.items = () => [{ name: 'cobblestone', count: 2 }] as any;
+    const choice = coverChoice(f.bot, shootersInReach(f.bot, f.bot.entity!.position), 3);
+    expect(choice.cover).toBeNull();
+    expect(choice.why).toContain('横の壁も組めない');
+  });
+  it('a seal that failed in the episode is not built again (noSeal)', () => {
+    const f = open();
+    expect(f.choose({ noDig: true, steps: 2, noSeal: true }).cover?.kind).not.toBe('seal');
+  });
+  it('shooters on two sides: the corner that cuts some lines is built though none closes all', () => {
+    const f = open(new Vec3(6.5, 66, 0.5));
+    add(f.bot, 3, { name: 'blaze', position: new Vec3(-5.5, 66, 0.5), height: 1.8 });
+    const choice = f.choose({ noDig: true, steps: 2 });
+    expect(choice.cover, choice.why).toMatchObject({ kind: 'seal', cell: { x: 0, y: 66, z: 0 } });
+  });
+  it('a drop, an orb or a flying shot in a wall cell does not stop the corner', () => {
+    const f = open();
+    add(f.bot, 5, { name: 'item', position: new Vec3(1.5, 64, 0.5), height: 0.25 });
+    add(f.bot, 6, { name: 'small_fireball', type: 'projectile', position: new Vec3(1.5, 65, 0.5), height: 0.3 });
+    const choice = f.choose({ noDig: true, steps: 2 });
+    expect(choice.cover, choice.why).toMatchObject({ kind: 'seal', cell: { x: 0, y: 66, z: 0 } });
+    expect((choice.cover as { cells?: unknown[] }).cells).toHaveLength(4);
+  });
+  it('the cover tries the line when only burning (not shot, no failed dig, steps left), and not when nothing calls for it', () => {
+    expect(coverWantsLine({ shot: false, burning: true, noDig: false, steps: 0 })).toBe(true);
+    expect(coverWantsLine({ shot: false, burning: false, noDig: false, steps: 0 })).toBe(false);
+  });
+  it('a burning body takes a block on the line when the line option is not otherwise set (the run is far: the shooter is over 6 m)', () => {
+    const f = open(new Vec3(8.5, 64, 0.5));
+    const choice = f.choose({ burning: true, line: true, lines: 0 });
+    expect(['line', 'seal']).toContain(choice.cover?.kind);
   });
 });

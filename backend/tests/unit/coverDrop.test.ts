@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { Vec3 } from 'vec3';
 import { makeSim, type Sim } from '../helpers/physicsBody.js';
-import { installFloorReflexes, runCover } from '../../src/services/minebot/utils/floorReflexes.js';
+import { coverChoice, installFloorReflexes, runCover } from '../../src/services/minebot/utils/floorReflexes.js';
 import { floorConfig } from '../../src/services/minebot/utils/floorConfig.js';
 import { centreInColumn } from '../../src/services/minebot/utils/tunnelWalk.js';
 import { installLife } from '../../src/services/minebot/utils/life.js';
@@ -199,6 +199,9 @@ describe('recorded skeleton knockback: centring and a refused dig are different 
     expect(sim.world.nameAt(0,63,0)).toBe('stone');
     sim.bot.entity.id=1; sim.bot._client=new EventEmitter();
     sim.bot.entities[7]={id:7,name:'skeleton',type:'hostile',position:new Vec3(20.5,64,.5),height:1.99,width:.6};
+    // 11/14: on this open floor, with blocks, the cover builds the corner (a side wall and a roof) before any dig; this test is about the dig.
+    expect(coverChoice(sim.bot,[{entity:sim.bot.entities[7],distance:20}],0,{line:true}).cover).toMatchObject({kind:'seal',cells:expect.any(Array)});
+    sim.items.splice(1,1);
     installFloorReflexes(sim.bot,floorConfig({MINEBOT_FCA_REFLEX_OFF:'retreat,eat'}));
     sim.bot._client.emit('damage_event',{entityId:1,sourceCauseId:8,sourceDirectId:101});
     sim.bot.emit('physicsTick');

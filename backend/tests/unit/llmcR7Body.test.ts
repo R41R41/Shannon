@@ -104,19 +104,18 @@ describe('the cover: burning in a shooter\'s line, the body cuts the line by its
     expect(bot.__dug).toEqual([]);
   });
 
-  it('no cell out of the line within two (an open floor, the blaze overhead): no dig, since going down leaves the lines open (B1: no shaft); told once', async () => {
-    // Before B1 the body dug three down and sealed itself in under the floor, with no way back up (run 31's shaft under the bridge).
+  it('w1109n: an open floor, the blaze overhead, nothing to set a roof against: no dig (going down leaves the lines open), a wall beside and the block over the head in one hand', async () => {
+    // Before B1 the body dug three down and sealed itself in under the floor, with no way back up (run 31's shaft under the bridge). Before w1109n it did nothing (cover_none, "no face").
     const clock = { at: 9_100_000 };
     const { bot, ledger } = burning(field, { mobs: { 9: blaze(9, 1.5, 72, 0.5) }, items: [COBBLE], now: () => clock.at });
     bot.heldItem = COBBLE;
     await ticksUntilQuiet(bot, clock, 10);
     expect(bot.__dug).toEqual([]);
-    expect(bot.__placed).toEqual([]);
+    expect(bot.__placed.length).toBeGreaterThanOrEqual(2);
+    expect(bot.__placed).toContain('0,66,0');
     const lines = covers(ledger);
-    expect(lines).toHaveLength(1);
-    expect(lines[0]).toMatchObject({ kind: 'cover_none', outcome: 'failed' });
-    expect(lines[0].detail).toContain('下がっても見える線が減らない');
-    expect(lines[0].detail).toContain('見えている: blaze #9 上8・');
+    expect(lines[0]).toMatchObject({ kind: 'cover', outcome: 'done' });
+    expect(lines[0].detail).toContain('開けた床で、頭の上 (0,66,0) と横の壁');
   });
 
   it('in a pit three deep, the blaze overhead: seals the hole over the head, and that cuts the line', async () => {

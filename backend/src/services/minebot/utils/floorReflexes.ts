@@ -225,7 +225,7 @@ export interface FloorState {
   /** Cooldowns, the allowance and the stuck latch of the arrow step-aside, the meal and the armour change (`floorBudget.ts`); absent when denied. */
   budget?: FloorBudget;
   /** r7, the cover: the episode (its digs, when its last hand ended), the next look, the last "no hand" note, and the health seen. */
-  cover?: { since: number; digs: number; lastEnd: number; /** r10: the blocks put on a shooter's line in this episode. */ lines?: number; /** end1108c S9: the steps of this episode. */ steps?: number; /** A confirmed dig did not lower the body: no dig again. */ digFailed?: boolean; /** The primitive refused/failed the dig: preserve its refusal for this episode. */ digRefused?: boolean; /** end1108h26: a seal of this episode failed: not tried again in it. */ sealFailed?: boolean; /** 11/24: the cells (`x,y,z`) a line block failed to be set in during this episode: not tried again. */ lineFailed?: string[] };
+  cover?: { since: number; digs: number; lastEnd: number; /** r10: the blocks put on a shooter's line in this episode. */ lines?: number; /** end1108c S9: the steps of this episode. */ steps?: number; /** A confirmed dig did not lower the body: no dig again. */ digFailed?: boolean; /** The primitive refused/failed the dig: preserve its refusal for this episode. */ digRefused?: boolean; /** end1108h26: a seal of this episode failed: not tried again in it. */ sealFailed?: boolean; /** 11/24: the cells (`x,y,z`) a line block failed to be set in during this episode: not tried again. */ lineFailed?: string[]; /** Cells a seal or corner of this episode failed to fill ("x,y,z"): not asked again. */ failedCells?: string[] };
   coverNextAt?: number;
   coverNotedAt?: number;
   healthSeen?: { last: number; fellAt: number };
@@ -305,17 +305,18 @@ export { creeperLit };
 /** What `floor` mode (exactly the 2026-10-16 production floor) takes for an enemy when it decides whether to eat or put on armour. */
 const hostileNames = new Set(['zombie', 'husk', 'drowned', 'skeleton', 'stray', 'creeper', 'spider', 'cave_spider', 'witch',
   'pillager', 'vindicator', 'piglin_brute', 'hoglin', 'zoglin', 'blaze', 'wither_skeleton', 'slime', 'magma_cube', 'phantom']);
-function others(bot: FloorBody): FloorEntity[] {
-  return Object.values(bot.entities ?? {}).filter(entity => entity && entity !== bot.entity && entity.position);
-}
-/** Whether a creature (not a dropped item or an orb) stands in a cell, by its box: a block cannot be set there. */
-function creatureIn(bot: FloorBody, cell: { x: number; y: number; z: number }): boolean {
-  return others(bot).some(entity => {
-    if (entity.name === 'item' || entity.name === 'experience_orb') return false;
+/** A creature whose box overlaps the cell: the place hand does not set a block in it. */
+function creatureIn(bot: FloorBody, cell: { x: number; y: number; z: number }): FloorEntity | undefined {
+  return others(bot).find(entity => {
     const p = entity.position; if (!p) return false;
+    // As the place hand reads it (primitives/place.ts): a drop, an orb or a flying shot is not in the way of a block.
+    if (entity.name === 'item' || entity.name === 'experience_orb' || (entity as { type?: string }).type === 'projectile') return false;
     const half = ((entity as { width?: number }).width ?? 0.6) / 2, height = (entity as { height?: number }).height ?? 1.8;
     return Math.abs(p.x - (cell.x + 0.5)) < 0.5 + half && Math.abs(p.z - (cell.z + 0.5)) < 0.5 + half && p.y < cell.y + 1 && p.y + height > cell.y;
   });
+}
+function others(bot: FloorBody): FloorEntity[] {
+  return Object.values(bot.entities ?? {}).filter(entity => entity && entity !== bot.entity && entity.position);
 }
 /**
  * Whether an entity is a threat to the body: the legacy system's one answer (`isThreatEntity`, hostileMobHints.ts), not a list of
@@ -1614,6 +1615,9 @@ const COVER_MAX_DIGS = 3;
 /** "No hand to make" is told at most this often. */
 const COVER_NOTE_GAP_MS = 5000;
 const COVER_TIMEOUT_MS: Record<Cover['kind'], number> = { step: 3000, seal: 3000, line: 3000, dig: 5000, run: 3500 };
+/** The open-floor corner sets up to 4 blocks in one hand (about 1 s each), so it has more than the one-block seal. */
+const COVER_CORNER_TIMEOUT_MS = 6000;
+const coverTimeout = (cover: Cover): number => cover.kind === 'seal' && cover.cells && cover.cells.length > 1 ? COVER_CORNER_TIMEOUT_MS : COVER_TIMEOUT_MS[cover.kind];
 const COVER_DETAIL_MAX = 160;
 /**
  * S2 (2026-11-04, lab c1 blaze_raid): burning among three blazes 0.5 to 5 m off, the cover dug the floor; a fireball threw the body 1.3 cells off
@@ -1658,12 +1662,15 @@ const COVER_MAX_LINES = 4;
  * not the hand: a block on the line, a block over the head, a run away (whatever the distance) or a dig.
  */
 const COVER_MAX_STEPS = 2;
+/** Whether the cover tries a block on the shooters' line: shot at, burning, a dig that did not lower the body, or the steps spent. */
+export const coverWantsLine = (o: { shot: boolean; burning: boolean; noDig: boolean; steps: number }): boolean => o.shot || o.burning || o.noDig || o.steps >= COVER_MAX_STEPS;
 const COVER_STEP_DIRS: ReadonlyArray<readonly [number, number]> = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]];
 
 export interface CoverShooter { entity: FloorEntity; distance: number }
 export type Cover =
   | { kind: 'step'; to: { x: number; y: number; z: number }; detail: string }
-  | { kind: 'seal'; cell: { x: number; y: number; z: number }; block: string; detail: string }
+  /** `cells` (the open-floor corner): the side wall's blocks first, `cell` (over the head) last, all set by this one hand. */
+  | { kind: 'seal'; cell: { x: number; y: number; z: number }; block: string; detail: string; cells?: Array<{ x: number; y: number; z: number }> }
   /** r10: a block in a cell on the shooters' line, a cell or two from the body (shot at from afar). */
   | { kind: 'line'; cell: { x: number; y: number; z: number }; block: string; detail: string }
   | { kind: 'dig'; cell: { x: number; y: number; z: number }; detail: string }
@@ -1748,6 +1755,50 @@ export function recentShots(bot: FloorBody, state: FloorState, feet: Vec3, t: nu
 }
 
 /**
+ * w1109n (11/14, blaze spawner, open floor): cover_none eleven times, nine of them "nothing round the cell over the head to set a block against";
+ * she held about 97 cobblestone and put one block level with her feet six times (a blaze fires from two up), never a roof. A person builds the
+ * corner: a wall beside her, two high, and a block over her head set against its top. The cells here are those of one side column that are not
+ * solid (the foot one only when it is open, so the head-height block has something under it), then the cell over the head, in the order they can
+ * be set. One hand (`place` takes the cells in order), 4 blocks at most; the cover's own caps (steps, digs, lines) do not count it, and a failed
+ * one is not tried again in the episode (sealFailed), so it cannot spin. The side is the nearest shooter's (its long axis first), then the others.
+ */
+function cornerCells(bot: FloorBody, read: ReturnType<typeof bodyReader>, feet: { x: number; y: number; z: number }, over: { x: number; y: number; z: number },
+  watching: CoverShooter[], have: number, avoid: ReadonlySet<string>, before: number, left: (cells: Array<{ x: number; y: number; z: number }>) => number): { cells: Array<{ x: number; y: number; z: number }> | null; why: string } {
+  const pos = bot.entity?.position;
+  const aim = watching[0]?.entity.position;
+  const dx = aim && pos ? aim.x - pos.x : 0, dz = aim && pos ? aim.z - pos.z : 0;
+  const ax: [number, number] = [Math.sign(dx) || 1, 0], az: [number, number] = [0, Math.sign(dz) || 1];
+  const toward: Array<[number, number]> = Math.abs(dx) >= Math.abs(dz) ? [ax, az] : [az, ax];
+  for (const dir of [[1, 0], [-1, 0], [0, 1], [0, -1]] as Array<[number, number]>) if (!toward.some(([a, b]) => a === dir[0] && b === dir[1])) toward.push(dir);
+  const occupied = (cell: { x: number; y: number; z: number }) => !!creatureIn(bot, cell) || avoid.has(`${cell.x},${cell.y},${cell.z}`);
+  let why = '';
+  // Shooters on different sides: no one wall closes every line. The corner that leaves the fewest open is kept when it leaves fewer than now.
+  let best: Array<{ x: number; y: number; z: number }> | null = null, bestLeft = before;
+  for (const [ox, oz] of toward) {
+    const sx = feet.x + ox, sz = feet.z + oz;
+    // Not a cell the body's box (0.6 wide) fills: the place hand refuses those.
+    if (pos && Math.abs(pos.x - (sx + 0.5)) < 0.8 && Math.abs(pos.z - (sz + 0.5)) < 0.8) { why ||= '横のマスに体がかかっている'; continue; }
+    const placed = new Set<string>();
+    const cells: Array<{ x: number; y: number; z: number }> = [];
+    const solidNow = (x: number, y: number, z: number) => placed.has(`${x},${y},${z}`) || read(x, y, z)?.solid === true;
+    let ok = true;
+    for (const cell of [{ x: sx, y: feet.y, z: sz }, { x: sx, y: feet.y + 1, z: sz }, { x: sx, y: feet.y + 2, z: sz }, over]) {
+      const here = read(cell.x, cell.y, cell.z);
+      if (here?.solid === true && cell !== over) continue;
+      if (!here || !enterable(here) || isFluid(here.name) || occupied(cell)) { why ||= `横 ${cellWords(cell)} が ${here?.name ?? '未ロード'}（置けない）`; ok = false; break; }
+      if (![[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]].some(([a, b, c]) => solidNow(cell.x + a, cell.y + b, cell.z + c))) { why ||= `横 ${cellWords(cell)} に当てる面が無い`; ok = false; break; }
+      cells.push(cell); placed.add(`${cell.x},${cell.y},${cell.z}`);
+    }
+    if (!ok) continue;
+    if (cells.length > have) { why ||= `置くブロックが ${have} 個しかない（${cells.length} 個要る）`; continue; }
+    const rest = left(cells);
+    if (rest === 0) return { cells, why: '' };
+    if (rest < bestLeft) { best = cells; bestLeft = rest; } else why ||= '屋根と横を塞いでも見える';
+  }
+  if (best) return { cells: best, why: '' };
+  return { cells: null, why: why || '屋根と横の壁を組める向きが無い' };
+}
+/**
  * The cover's hand now (`(a)` a step, `(b)` a block over the head, `(b')` r10, when shot at: a block on the shooters' line, `(c)` a step
  * down), or null with the facts of why none: the cells round it all seen or not to be stood in, the hole not sealable, the cell under the
  * feet not to be dug. `digs` is how many the episode has made. With `options.line` (the body is being shot at from afar), a block on the
@@ -1755,7 +1806,7 @@ export function recentShots(bot: FloorBody, state: FloorState, feet: Vec3, t: nu
  */
 /** Under this health, with two shooters or more on the body, the cover lays its block over the head before it steps (the roof ends every line; a step leaves some). */
 const CROSSFIRE_ROOF_HP = 8;
-export function coverChoice(bot: FloorBody, shooters: CoverShooter[], digs = 0, options: { line?: boolean; lines?: number; burning?: boolean; noDig?: boolean; digRefused?: boolean; steps?: number; noSeal?: boolean; /** 11/24: cells a line block already failed in (`x,y,z`). */ lineFailed?: readonly string[];
+export function coverChoice(bot: FloorBody, shooters: CoverShooter[], digs = 0, options: { line?: boolean; lines?: number; burning?: boolean; noDig?: boolean; digRefused?: boolean; steps?: number; noSeal?: boolean; avoid?: ReadonlySet<string>; /** 11/24: cells a line block already failed in (`x,y,z`). */ lineFailed?: readonly string[];
   clouds?: ReadonlyArray<{ centre: { x: number; y: number; z: number }; radius: number }> } = {}): { cover: Cover | null; why: string } {
   const feet = feetCell(bot as never);
   if (!feet || !shooters.length) return { cover: null, why: '射手がいない' };
@@ -1765,6 +1816,8 @@ export function coverChoice(bot: FloorBody, shooters: CoverShooter[], digs = 0, 
   if (!options.clouds) { try { zones = lyingCloudZones(bot); } catch { zones = []; } }
   const cloudAt = (cell: { x: number; y: number; z: number }) => zones.length ? cloudZoneAtCell(zones, cell.x, cell.y, cell.z) : null;
   const stepsSpent = (options.steps ?? 0) >= COVER_MAX_STEPS;
+  // Cells a block was not set in earlier in this episode (a failed seal, line or corner): not asked again.
+  const avoid = options.avoid ?? new Set<string>();
   const read = bodyReader(bot as never);
   const closed = solidReader(bot);
   // The nearest first: the line a step must leave is most likely theirs (and the test stops at the first that sees).
@@ -1815,18 +1868,15 @@ export function coverChoice(bot: FloorBody, shooters: CoverShooter[], digs = 0, 
   });
   const overOpen = !!overBlock && !overBlock.solid && overBlock.name !== 'lava' && overBlock.name !== 'water';
   let sealWhy = '';
+  let openCorner = false;
   // end1108h26 (11/8): a wither skeleton stood in the cell over the pit; the seal failed about 20 times in a row while it struck down into
   // the pit and the body died. A cell with someone in it is not sealed, and a seal that failed is not tried again in the episode.
-  const inOver = others(bot).find(entity => {
-    const p = entity.position; if (!p) return false;
-    const half = ((entity as { width?: number }).width ?? 0.6) / 2, height = (entity as { height?: number }).height ?? 1.8;
-    return Math.abs(p.x - (over.x + 0.5)) < 0.5 + half && Math.abs(p.z - (over.z + 0.5)) < 0.5 + half && p.y < over.y + 1 && p.y + height > over.y;
-  });
+  const inOver = creatureIn(bot, over);
   if (options.noSeal) sealWhy = 'この間に頭の上を塞げなかった（もう塞がない）';
   else if (inOver) sealWhy = `頭の上 ${cellWords(over)} に ${inOver.name ?? '何か'} がいる`;
   else if (!block) sealWhy = '置くブロックを持っていない';
   else if (!overOpen) sealWhy = `頭の上 ${cellWords(over)} が ${overBlock?.name ?? '未ロード'}`;
-  else if (!against) sealWhy = `頭の上 ${cellWords(over)} の周りに当てる面が無い`;
+  else if (!against) { openCorner = true; sealWhy = `頭の上 ${cellWords(over)} の周りに当てる面が無い`; }
   else {
     const sealed = (x: number, y: number, z: number) => (x === over.x && y === over.y && z === over.z) || closed(x, y, z);
     if (unseen(feet, sealed)) return { cover: { kind: 'seal', cell: over, block: block.name, detail: `頭の上 ${cellWords(over)} を ${block.name} で塞いだ` }, why: '' };
@@ -1846,6 +1896,24 @@ export function coverChoice(bot: FloorBody, shooters: CoverShooter[], digs = 0, 
       partial = found;
       if (!found) lineWhy = '線上の 1 マスでは見える線が減らない（当てる面が無いか、すでに塞がっている）';
     }
+  }
+  // (b'') Open floor (w1109n): nothing beside or above the cell over the head to set a block against. After the one block on the line (cheaper, and
+  // taken whenever it closes every line), the corner: a wall beside and the block over the head, one hand.
+  if (openCorner && block) {
+    const openLines = (solidAt: typeof closed) => watching.reduce((sum, { entity }) => {
+      try { return sum + openSightLines(bot as any, entity as any, centreOf(feet), solidAt); } catch { return sum + 1; }
+    }, 0);
+    const sealedWith = (cells: Array<{ x: number; y: number; z: number }>) => {
+      const solidAt = (x: number, y: number, z: number) => cells.some(c => c.x === x && c.y === y && c.z === z) || closed(x, y, z);
+      return unseen(feet, solidAt) ? 0 : Math.max(1, openLines(solidAt));
+    };
+    const corner = cornerCells(bot, read, feet, over, watching, (block as { count?: number }).count ?? 1, avoid, openLines(closed), sealedWith);
+    if (corner.cells) {
+      const wall = corner.cells.filter(c => c !== over);
+      return { cover: { kind: 'seal', cell: over, cells: corner.cells, block: block.name,
+        detail: `開けた床で、頭の上 ${cellWords(over)} と横の壁 ${wall.map(cellWords).join('・')} を ${block.name} で塞いだ` }, why: '' };
+    }
+    sealWhy = `頭の上 ${cellWords(over)} の周りに当てる面が無く、横の壁も組めない（${corner.why}）`;
   }
   // (r) S2: burning with a shooter that near (it hovers over a pit and looks in), or a dig of the episode that did not lower the body: away
   // along the flee's safe heading (no lava, no drop), before any dig.
@@ -2021,7 +2089,7 @@ export interface CoverResult {
   dig?: 'not_started' | 'failed' | 'did_not_drop' | 'dropped';
 }
 
-export async function runCover(bot: FloorBody, port: FloorBody, cover: Cover, timeoutMs = COVER_TIMEOUT_MS[cover.kind], tickMs = 50, ambush?: CoverAmbush): Promise<CoverResult> {
+export async function runCover(bot: FloorBody, port: FloorBody, cover: Cover, timeoutMs = coverTimeout(cover), tickMs = 50, ambush?: CoverAmbush): Promise<CoverResult> {
   if (cover.kind === 'run') return runCoverRun(bot, port, cover, tickMs);
   const base = feetCell(bot as never) ?? { x: 0, y: 0, z: 0 };
   const ctx = { bot: port, stop: new AbortController().signal, deadline: Date.now() + timeoutMs, facing: 'north' as const, base };
@@ -2032,7 +2100,7 @@ export async function runCover(bot: FloorBody, port: FloorBody, cover: Cover, ti
   }
   if (cover.kind === 'seal' || cover.kind === 'line') {
     const { place } = await import('./primitives/place.js');
-    const outcome = await place(ctx as never, { block: cover.block, at: [cover.cell] });
+    const outcome = await place(ctx as never, { block: cover.block, at: cover.kind === 'seal' && cover.cells ? cover.cells : [cover.cell] });
     if (!outcome.ok || !ambush) return { success: outcome.ok, result: outcome.text };
     // B2: behind the block, facing it (the shield's front), until the skeleton comes within AMBUSH_NEAR_M, goes, or sees the body again, at most ambush.ms.
     const ends = Date.now() + ambush.ms;
@@ -3075,7 +3143,7 @@ export function installFloorReflexes(bot: FloorBody, config: FloorConfig = floor
     try {
       const steps = episode?.steps ?? 0;
       choice = ambushCover ? { cover: ambushCover, why: '' } : coverChoice(bot, shooters, Math.max(episode?.digs ?? 0, recentEscapeDigs(state, t)),
-        { ...(shot || noDig || steps >= COVER_MAX_STEPS ? { line: true, lines: episode?.lines ?? 0 } : {}), burning, noDig, digRefused, steps, noSeal: episode?.sealFailed === true, lineFailed: episode?.lineFailed });
+        { ...(coverWantsLine({ shot: !!shot, burning, noDig, steps }) ? { line: true, lines: episode?.lines ?? 0 } : {}), burning, noDig, digRefused, steps, noSeal: episode?.sealFailed === true, lineFailed: episode?.lineFailed, avoid: new Set(episode?.failedCells ?? []) });
     } catch { return false; }
     const lead = burning ? '燃えて射手から見えている:' : shot ? `${shooterWords(body.position, seeing)} に${SHOT_WINDOW_MS / 1000}秒で${shot.hits}回撃たれた:` : '体力が減り続け射手から見えている:';
     if (!choice.cover) {
@@ -3096,14 +3164,17 @@ export function installFloorReflexes(bot: FloorBody, config: FloorConfig = floor
     const handle = ledger.begin('cover', `${lead} ${cover.detail}`, COVER_DETAIL_MAX);
     if (ambush) (state.coverAmbushed ??= new Map()).set(ambush.id, t);
     if (state.coverAmbushed && state.coverAmbushed.size > 32) for (const [id, at] of state.coverAmbushed) if (t - at > AMBUSH_AGAIN_MS) state.coverAmbushed.delete(id);
-    void take('floor-cover', FLOOR_FLEE_PRIORITY, COVER_TIMEOUT_MS[cover.kind] + (ambush ? ambush.ms : 0) + 500,
-      () => runCover(bot, createMotorPort(bot), cover, COVER_TIMEOUT_MS[cover.kind], options.fleeTickMs, ambush))
+    void take('floor-cover', FLOOR_FLEE_PRIORITY, coverTimeout(cover) + (ambush ? ambush.ms : 0) + 500,
+      () => runCover(bot, createMotorPort(bot), cover, coverTimeout(cover), options.fleeTickMs, ambush))
       .then(result => {
         if ((result as CoverResult | undefined)?.dig === 'did_not_drop') run.digFailed = true;
         if ((result as CoverResult | undefined)?.dig === 'failed') run.digRefused = true;
         if (cover.kind === 'seal' && !(result as { success?: boolean } | undefined)?.success) run.sealFailed = true;
         if (cover.kind === 'line' && !(result as { success?: boolean } | undefined)?.success && (result as { failureType?: string } | undefined)?.failureType !== 'interrupted') {
           (run.lineFailed ??= []).push(`${cover.cell.x},${cover.cell.y},${cover.cell.z}`);
+        }
+        if (cover.kind === 'seal' && !(result as { success?: boolean } | undefined)?.success) {
+          for (const cell of cover.cells ?? [cover.cell]) (run.failedCells ??= []).push(`${cell.x},${cell.y},${cell.z}`);
         }
         // What it did, and whether the line is cut now (read after the hand: the shooters move too).
         const after = bot.entity?.position;

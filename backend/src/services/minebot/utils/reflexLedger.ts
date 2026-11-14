@@ -36,7 +36,8 @@ export interface ReflexHandle { seq: number; kind: ReflexKind; detail: string; h
 export const LEDGER_SIZE = 16;
 export const RECENT_WINDOW_MS = 180_000;
 export const RECENT_MAX = 5;
-export const SUMMARY_MAX_CHARS = 500;
+/** 11/14: 500 cut the cover's reason (up to 160 characters) to 12 when two or three came together, and the head never read why no hand was possible. */
+export const SUMMARY_MAX_CHARS = 800;
 export const NOTE_MAX_CHARS = 200;
 const MERGE_WINDOW_MS = 3000;
 const DETAIL_MAX = 40;
@@ -151,15 +152,20 @@ export class ReflexLedger {
     return clip(text, NOTE_MAX_CHARS);
   }
 
-  /** `state.world.reflexes`: undefined when there is nothing to say, and never more than 500 characters. */
+  /**
+   * `state.world.reflexes`: undefined when there is nothing to say, and never more than SUMMARY_MAX_CHARS. A reflex that failed or was cut says so
+   * after its detail, as the receipt note does (11/14: a corner that failed half-way read "…を塞いだ" beside "no roof"). Over the bound, the counts
+   * go first (the recent entries are what a decision reads), then the oldest entries, and only then are the details cut.
+   */
   summary(): { recent: Array<{ ageSec: number; kind: ReflexKind; detail: string }>; counts: Partial<Record<ReflexKind, number>> } | undefined {
     const at = this.now();
     const recent = this.entries.filter(entry => at - entry.at <= RECENT_WINDOW_MS).slice(-RECENT_MAX)
       .map(entry => ({ ageSec: Math.max(0, Math.round((at - entry.at) / 1000)), kind: entry.kind,
-        detail: entry.n > 1 ? `${entry.detail}×${entry.n}` : entry.detail }));
+        detail: `${entry.detail}${entry.n > 1 ? `×${entry.n}` : ''}${entry.outcome === 'done' ? '' : entry.outcome === 'cut' ? '（途中で中断）' : '（失敗）'}` }));
     if (!recent.length) return undefined;
-    const counts = { ...this.totals };
+    let counts: Partial<Record<ReflexKind, number>> = { ...this.totals };
     const build = () => ({ recent: [...recent].reverse(), counts });
+    if (JSON.stringify(build()).length > SUMMARY_MAX_CHARS) counts = {};
     while (JSON.stringify(build()).length > SUMMARY_MAX_CHARS && recent.length > 1) recent.shift();
     let shown = build();
     if (JSON.stringify(shown).length > SUMMARY_MAX_CHARS) shown = { recent: shown.recent.map(item => ({ ...item, detail: clip(item.detail, 12) })), counts: {} };

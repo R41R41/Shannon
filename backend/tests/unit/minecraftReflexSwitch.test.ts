@@ -160,6 +160,21 @@ describe('reflex ledger', () => {
     expect(JSON.stringify(ledger.summary()).length).toBeLessThanOrEqual(SUMMARY_MAX_CHARS);
     expect(ledger.summary()!.recent.length).toBeGreaterThan(0);
   });
+  it('keeps three cover reasons whole and says which failed (11/14 w1109n)', () => {
+    const time = clock(), ledger = new ReflexLedger({}, time.now);
+    for (let i = 0; i < 30; i++) ledger.note((['eat', 'armor', 'shield', 'retreat', 'flee', 'budget'] as const)[i % 6], `前${i}`);
+    const why = '燃えて射手から見えている: 動ける手が無い（頭の上 (1,66,2) の周りに当てる面が無く、横の壁も組めない（横 (2,64,2) が lava（置けない））。走らない）。'.padEnd(150, '…');
+    // As the cover writes them: begun with room for 160 characters (`COVER_DETAIL_MAX`).
+    const cover = (kind: 'cover' | 'cover_none', detail: string) => ledger.end(ledger.begin(kind, detail, 160), 'failed');
+    cover('cover_none', why); time.advance(1000);
+    cover('cover', '燃えて射手から見えている: 開けた床で、頭の上 (1,66,2) と横の壁 (0,64,2)・(0,65,2)・(0,66,2) を cobblestone で塞いだ'); time.advance(1000);
+    cover('cover_none', why);
+    const summary = ledger.summary()!;
+    expect(JSON.stringify(summary).length).toBeLessThanOrEqual(SUMMARY_MAX_CHARS);
+    expect(summary.recent.slice(0, 3).map(item => item.kind)).toEqual(['cover_none', 'cover', 'cover_none']);
+    expect(summary.recent[0].detail).toBe(`${why}（失敗）`);
+    expect(summary.recent[1].detail.endsWith('を cobblestone で塞いだ（失敗）')).toBe(true);
+  });
   it('counts a plugin counter by its rises: one entry per rise, none for a level or a tick without one', () => {
     const time = clock();
     const bot: any = { shieldBlock: { raised: 3 }, fireballDeflect: { strikes: 0 }, knockBrace: { braced: 0 }, lavaReflex: { engagements: 0 }, breathingReflex: { engagements: 0 } };
