@@ -72,6 +72,33 @@ export function armourSlotOf(name: string): string | null {
   if (/_boots$/u.test(name)) return 'feet';
   return null;
 }
+/** What is left of an item's durability and its most, or null for an item that does not wear. */
+function wearOf(item: any): { left: number; max: number } | null {
+  const max = Number(item?.maxDurability);
+  if (!Number.isFinite(max) || max <= 0) return null;
+  return { left: Math.max(0, max - Number(item.durabilityUsed ?? 0)), max };
+}
+const wearText = (item: any): string => { const wear = wearOf(item); return wear ? `耐久 ${wear.left}/${wear.max}` : ''; };
+const wearWords = (item: any): string => { const text = wearText(item); return text ? `（${text}）` : ''; };
+/** The pack's copy of `name` with the most durability left (the first on a tie), leaving out the stack in `exceptSlot` (the held one, which the pack also lists). */
+function mostLeftOf(bot: any, name: string, exceptSlot?: number): any {
+  let best: any = null;
+  for (const item of bot.inventory?.items?.() ?? []) {
+    if (item.name !== name || (exceptSlot !== undefined && item.slot === exceptSlot)) continue;
+    if (!best || (wearOf(item)?.left ?? 0) > (wearOf(best)?.left ?? 0)) best = item;
+  }
+  return best;
+}
+/**
+ * 11/15 w1109r: the equip said "already" for the shield in hand at 106 then 50 left while a spare made for it (336 left) sat in the pack. A piece
+ * in place is swapped for the pack's best of its name when that has clearly more left: a tenth of the most, or a fifth of what the better one has.
+ */
+export function worthSwapping(now: any, spare: any): boolean {
+  const a = wearOf(now), b = wearOf(spare);
+  if (!a || !b) return false;
+  const gain = b.left - a.left;
+  return gain > 0 && (gain >= a.max * 0.1 || gain >= b.left * 0.2);
+}
 export async function equip(ctx: StepContext, args: { item: string; slot?: string }): Promise<StepOutcome> {
   const bot = ctx.bot;
   const slot = SLOTS[args.slot ?? armourSlotOf(args.item) ?? 'hand'];
@@ -79,13 +106,23 @@ export async function equip(ctx: StepContext, args: { item: string; slot?: strin
   // Continue contracts (1): the item is already where it was to be put (in the hand, or in the armour or off-hand slot asked): the aim held when the hand began.
   // This is asked before the pack is searched: a piece that is worn is not in the pack (the auto-wear habit puts a piece on within a second of its being picked up,
   // and the planner's equip then found "not held" for gold boots that were on its feet).
+  // w1109r: unless the pack holds one of the same name with clearly more durability left; then that one is put in its place.
   const nowThere = slot === 'hand' ? bot.heldItem : bot.inventory?.slots?.[EQUIP_SLOT_INDEX[slot] ?? -1];
-  if (nowThere?.name === args.item) return { ok: true, goal: 'already', code: 'already_equipped', text: `${args.item} は既に${slot === 'hand' ? '手に持っている' : ` ${slot} に着けている`}（既に済）` };
-  const item = findItem(bot, args.item);
+  const placed = slot === 'hand' ? '手に持っている' : ` ${slot} に着けている`;
+  const spare = nowThere?.name === args.item ? mostLeftOf(bot, args.item, slot === 'hand' ? nowThere?.slot : undefined) : null;
+  if (nowThere?.name === args.item && !(spare && worthSwapping(nowThere, spare))) return { ok: true, goal: 'already', code: 'already_equipped', text: `${args.item} は既に${placed}${wearWords(nowThere)}（既に済）` };
+  // The result says the wear after the words it always had ("X を手に持った" stays whole for whoever reads it).
+  const after = (now: any): string => { const parts = [wearText(now), spare ? `${wearText(nowThere)} から持ち替え` : ''].filter(Boolean); return parts.length ? `（${parts.join('、')}）` : ''; };
+  const item = spare ?? findItem(bot, args.item);
   if (!item) return stopped(bot, 'missing_item', `${args.item} を持っていない`);
+  // A swap for a piece of the same name reads back by its wear (the name was there before).
+  const isIt = (there: any): boolean => there?.name === args.item && (!spare || Number(there.durabilityUsed ?? 0) === Number(item.durabilityUsed ?? 0));
   if (slot === 'hand') {
     const held = await guard(ctx, equipToHandVerified(bot, item), 5000);
-    return held?.value.held ? { ok: true, text: `${args.item} を手に持った` } : stopped(bot, 'equip_failed', `${args.item} を手に持てなかった（${held?.value.detail ?? '時間切れ'}）`);
+    if (held?.value.held && spare && !(await waitUntil(ctx, () => isIt(bot.heldItem), 1500, 50))) {
+      return stopped(bot, 'equip_failed', `${args.item}${wearWords(item)} に持ち替えたはずだが、手は ${bot.heldItem?.name ?? '空'}${wearWords(bot.heldItem)} のまま`);
+    }
+    return held?.value.held ? { ok: true, text: `${args.item} を手に持った${after(bot.heldItem ?? item)}` } : stopped(bot, 'equip_failed', `${args.item} を手に持てなかった（${held?.value.detail ?? '時間切れ'}）`);
   }
   try { await guard(ctx, Promise.resolve(bot.equip(item, slot)), 3000); }
   catch (error) {
@@ -94,10 +131,11 @@ export async function equip(ctx: StepContext, args: { item: string; slot?: strin
   }
   // Read back from the window (a piece of gold armour is what makes the piglins trade instead of fight, and a click the server did not take shows nowhere else).
   const index = EQUIP_SLOT_INDEX[slot];
-  if (index !== undefined && !(await waitUntil(ctx, () => bot.inventory?.slots?.[index]?.name === args.item, 1500, 50))) {
-    return stopped(bot, 'equip_failed', `${args.item} を ${slot} に着けたはずだが、そこは ${bot.inventory?.slots?.[index]?.name ?? '空'} のまま`);
+  if (index !== undefined && !(await waitUntil(ctx, () => isIt(bot.inventory?.slots?.[index]), 1500, 50))) {
+    const there = bot.inventory?.slots?.[index];
+    return stopped(bot, 'equip_failed', `${args.item}${wearWords(item)} を ${slot} に着けたはずだが、そこは ${there?.name ?? '空'}${wearWords(there)} のまま`);
   }
-  return { ok: true, text: `${args.item} を ${slot} に着けた` };
+  return { ok: true, text: `${args.item} を ${slot} に着けた${after(index !== undefined ? bot.inventory?.slots?.[index] ?? item : item)}` };
 }
 
 const ALWAYS_EDIBLE = new Set(['golden_apple', 'enchanted_golden_apple', 'chorus_fruit', 'potion', 'milk_bucket', 'honey_bottle']);

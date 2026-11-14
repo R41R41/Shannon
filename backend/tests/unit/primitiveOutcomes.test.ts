@@ -116,6 +116,39 @@ describe('eat, equip and drop (r43-reflex-ate-first)', () => {
     expect(await equip(ctx(bot), { item: 'golden_boots' })).toMatchObject({ ok: true, goal: 'already', code: 'already_equipped' });
     expect(await equip(ctx(bot), { item: 'golden_leggings' })).toMatchObject({ ok: false, reason: 'missing_item' });
   });
+  it('w1109r: a worn-down shield in the off hand is swapped for the spare of the same name with clearly more left, and the result says the wear', async () => {
+    const spare = { name: 'shield', count: 1, type: 11, slot: 12, maxDurability: 336, durabilityUsed: 0 };
+    const bot = body([spare]);
+    bot.inventory.slots[45] = { name: 'shield', type: 11, slot: 45, maxDurability: 336, durabilityUsed: 286 };
+    const equipped: any[] = [];
+    bot.equip = async (item: any, where: string) => { equipped.push([item.slot, where]); bot.inventory.slots[45] = { ...item, slot: 45 }; };
+    const outcome = await equip(ctx(bot), { item: 'shield', slot: 'off-hand' });
+    expect(outcome.ok).toBe(true);
+    expect(outcome.goal).toBeUndefined();
+    expect(equipped).toEqual([[12, 'off-hand']]);
+    expect(outcome.text).toBe('shield を off-hand に着けた（耐久 336/336、耐久 50/336 から持ち替え）');
+  });
+  it('w1109r: the held one is not its own spare (the pack lists the hotbar), and a spare only a little better leaves it "already" with its wear', async () => {
+    const held = { name: 'shield', count: 1, type: 11, slot: 36, maxDurability: 336, durabilityUsed: 30 };
+    const bot = body([held, { name: 'shield', count: 1, type: 11, slot: 14, maxDurability: 336, durabilityUsed: 10 }]);
+    bot.heldItem = held;
+    bot.equip = async () => { throw new Error('no swap expected'); };
+    const outcome = await equip(ctx(bot), { item: 'shield' });
+    expect(outcome).toMatchObject({ ok: true, goal: 'already', code: 'already_equipped' });
+    expect(outcome.text).toBe('shield は既に手に持っている（耐久 306/336）（既に済）');
+  });
+  it("w1109r: a worn-down tool in the hand is swapped for the pack's best of its name", async () => {
+    const held = { name: 'iron_sword', count: 1, type: 9, slot: 36, maxDurability: 250, durabilityUsed: 230 };
+    const worse = { name: 'iron_sword', count: 1, type: 9, slot: 13, maxDurability: 250, durabilityUsed: 200 };
+    const best = { name: 'iron_sword', count: 1, type: 9, slot: 14, maxDurability: 250, durabilityUsed: 5 };
+    const bot = body([held, worse, best]);
+    bot.heldItem = held;
+    bot.equip = async (item: any) => { bot.heldItem = item; };
+    const outcome = await equip(ctx(bot), { item: 'iron_sword' });
+    expect(outcome.ok).toBe(true);
+    expect(bot.heldItem).toBe(best);
+    expect(outcome.text).toBe('iron_sword を手に持った（耐久 245/250、耐久 20/250 から持ち替え）');
+  });
   it('drop says the items thrown, counted from the pack', async () => {
     const stacks = [{ name: 'dirt', count: 5, type: 3 }];
     const bot = body(stacks);
