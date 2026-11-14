@@ -439,11 +439,13 @@ describe('w1109n: the cover on an open floor (a roof and a wall, one hand) and o
     expect(choice.cover, choice.why).toMatchObject({ kind: 'seal', cell: { x: 0, y: 66, z: 0 } });
     expect((choice.cover as { cells?: unknown[] }).cells).toHaveLength(4);
   });
-  it('the cover tries the line when only burning (not shot, no failed dig, steps left), and not when nothing calls for it', () => {
-    expect(coverWantsLine({ shot: false, burning: true, noDig: false, steps: 0 })).toBe(true);
-    expect(coverWantsLine({ shot: false, burning: false, noDig: false, steps: 0 })).toBe(false);
+  it('11/15 c1: burning alone does not try the line (it walled the window by the spawner); shot, a failed dig or the steps spent do', () => {
+    expect(coverWantsLine({ shot: false, noDig: false, steps: 0 })).toBe(false);
+    expect(coverWantsLine({ shot: true, noDig: false, steps: 0 })).toBe(true);
+    expect(coverWantsLine({ shot: false, noDig: true, steps: 0 })).toBe(true);
+    expect(coverWantsLine({ shot: false, noDig: false, steps: 2 })).toBe(true);
   });
-  it('a burning body takes a block on the line when the line option is not otherwise set (the run is far: the shooter is over 6 m)', () => {
+  it('a burning body with the line option set (shot as well) takes a block on the line or the corner (the run is far: the shooter is over 6 m)', () => {
     const f = open(new Vec3(8.5, 64, 0.5));
     const choice = f.choose({ burning: true, line: true, lines: 0 });
     expect(['line', 'seal']).toContain(choice.cover?.kind);

@@ -1662,8 +1662,14 @@ const COVER_MAX_LINES = 4;
  * not the hand: a block on the line, a block over the head, a run away (whatever the distance) or a dig.
  */
 const COVER_MAX_STEPS = 2;
-/** Whether the cover tries a block on the shooters' line: shot at, burning, a dig that did not lower the body, or the steps spent. */
-export const coverWantsLine = (o: { shot: boolean; burning: boolean; noDig: boolean; steps: number }): boolean => o.shot || o.burning || o.noDig || o.steps >= COVER_MAX_STEPS;
+/** 11/15 w1109n: burning at this health or under, the cover goes before the blow back at a blaze in contact (see the floor tick). */
+const COVER_FIRST_HEALTH = 12;
+/**
+ * Whether the cover tries a block on the shooters' line: shot at, a dig that did not lower the body, or the steps spent.
+ * Burning alone does not (9332755d tried it; in 11/15 c1 the body walled its own window by the blaze spawner and four or five attacks then met
+ * cobblestone in between).
+ */
+export const coverWantsLine = (o: { shot: boolean; noDig: boolean; steps: number }): boolean => o.shot || o.noDig || o.steps >= COVER_MAX_STEPS;
 const COVER_STEP_DIRS: ReadonlyArray<readonly [number, number]> = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]];
 
 export interface CoverShooter { entity: FloorEntity; distance: number }
@@ -3143,7 +3149,7 @@ export function installFloorReflexes(bot: FloorBody, config: FloorConfig = floor
     try {
       const steps = episode?.steps ?? 0;
       choice = ambushCover ? { cover: ambushCover, why: '' } : coverChoice(bot, shooters, Math.max(episode?.digs ?? 0, recentEscapeDigs(state, t)),
-        { ...(coverWantsLine({ shot: !!shot, burning, noDig, steps }) ? { line: true, lines: episode?.lines ?? 0 } : {}), burning, noDig, digRefused, steps, noSeal: episode?.sealFailed === true, lineFailed: episode?.lineFailed, avoid: new Set(episode?.failedCells ?? []) });
+        { ...(coverWantsLine({ shot: !!shot, noDig, steps }) ? { line: true, lines: episode?.lines ?? 0 } : {}), burning, noDig, digRefused, steps, noSeal: episode?.sealFailed === true, lineFailed: episode?.lineFailed, avoid: new Set(episode?.failedCells ?? []) });
     } catch { return false; }
     const lead = burning ? '燃えて射手から見えている:' : shot ? `${shooterWords(body.position, seeing)} に${SHOT_WINDOW_MS / 1000}秒で${shot.hits}回撃たれた:` : '体力が減り続け射手から見えている:';
     if (!choice.cover) {
@@ -3601,6 +3607,12 @@ export function installFloorReflexes(bot: FloorBody, config: FloorConfig = floor
     // r7: burning in a shooter's line, the cover first (before the low-health flee and the last stand, which read the threats in reach).
     // run62 #9: 頭の戦いの間も動く（豚との fight の印が cover を止め、スケルトンの矢で死んだ）。頭が戦う種類は coverTick の fought が外す。
     // end1108h21: a blaze at contact strikes by hand; the cover's seals do nothing against it. The melee hand (a blow back) goes first then.
+    // 11/15 w1109n: but a burning body at COVER_FIRST_HEALTH or under dies of the fire while it trades blows (blazes 1.4 to 2.1 m off, six
+    // seconds of blows and no cover, 11.3 to 3.3, burned dead). Then the cover is tried first (a run from the fire, a wall, a roof); with no
+    // cover hand the blow back follows as before.
+    let burningLow = false;
+    try { burningLow = (bot.health ?? 20) <= COVER_FIRST_HEALTH && isBurning(bot as never); } catch { burningLow = false; }
+    if (burningLow && coverTick()) return;
     if (!isHeadCombatRunning(bot) && contactShooterNear(bot) && meleeTick()) return;
     if (coverTick()) return;
     // Owner decision 11/10: inside the engagement rule the body strikes first, at any health, before the flee and the guarded hands below.

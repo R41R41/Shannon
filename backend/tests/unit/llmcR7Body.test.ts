@@ -522,3 +522,31 @@ describe.skipIf(!L)('the scan gives the loop back inside its summary too, and sa
     expect(bot.worldScanCost.longestSliceWords).toBeTruthy();
   }, 60_000);
 });
+
+describe('11/15 w1109n: burning at low health beside a blaze, the cover goes before the blow back', () => {
+  const SWORD = { name: 'iron_sword', type: 20, count: 1 }, SHIELD = { name: 'shield', type: 21, count: 1 };
+  const armed = (health: number) => {
+    const clock = { at: 9_500_000 };
+    const { bot, ledger } = burning(corridor, { health, items: [SWORD, COBBLE], mobs: { 9: blaze(9, 2.5, 64, 0.5) }, now: () => clock.at });
+    bot.heldItem = SWORD; bot.inventory.slots[45] = SHIELD;
+    // Struck just now: the first tick reads a fall in health (the blow back answers a body being hit).
+    bot.floorReflexes.healthSeen = { last: health + 3, fellAt: -Infinity };
+    return { bot, ledger, clock };
+  };
+  const first = (ledger: ReturnType<typeof ensureReflexLedger>) => ledger.entriesSince(-1)[0];
+
+  it('health 11, a blaze 2 m off: the first hand is the cover (the step into the alcove)', async () => {
+    const { bot, ledger } = armed(11);
+    tick(bot);
+    await vi.waitFor(() => expect(ledger.entriesSince(-1).length).toBeGreaterThan(0), { timeout: 4000, interval: 5 });
+    expect(first(ledger).kind).toBe('cover');
+    expect(bot.attack).not.toHaveBeenCalled();
+  });
+
+  it('health 18, the same blaze: the blow back first, as before (end1108h21)', async () => {
+    const { bot, ledger } = armed(18);
+    tick(bot);
+    await vi.waitFor(() => expect(ledger.entriesSince(-1).length).toBeGreaterThan(0), { timeout: 4000, interval: 5 });
+    expect(first(ledger).kind).not.toBe('cover');
+  });
+});
