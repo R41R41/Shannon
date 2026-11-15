@@ -2,7 +2,8 @@ import { EventEmitter } from 'node:events';
 import { describe, expect, it, vi } from 'vitest';
 import { Vec3 } from 'vec3';
 import {
-  describeLastDeath, DIGEST_CHARACTERS, DRAGON_PLACES, emptyPlaceMemory, MAX_PLACES, observedDeaths, parsePlaceMemory, placesDigest, recordDeath, rememberPlace,
+  DEATHS_CHARACTERS, describeLastDeath, DIGEST_CHARACTERS, DRAGON_PLACES, emptyPlaceMemory, MAX_PLACES, observedDeaths, parsePlaceMemory, placesDigest, rankLost, recordDeath,
+  rememberPlace,
 } from '../../src/modules/minecraftLearning/places.js';
 import { installPlaceMemory } from '../../src/services/minebot/utils/placeMemory.js';
 import { captureWorldObservation } from '../../src/services/minebot/cognition/worldFrame.js';
@@ -98,6 +99,29 @@ describe('a death kept as one record (run 15 died four times and never went back
       cause: 'Shannon was shot by Wither Skeleton using Bow of Unbelievable Length', nearMs: 0,
       lost: ['netherite_pickaxe', 'diamond_chestplate', 'golden_carrot', 'blaze_rod', 'ender_pearl', 'obsidian'].map((name, n) => ({ name, count: n + 1 })) });
     const line = describeLastDeath(state, 60_000, { dimension: 'the_nether', position: { x: 0, y: 64, z: 0 } })!;
+    expect(line.length).toBeLessThanOrEqual(200);
+    expect(line.endsWith('→拾いに戻れる')).toBe(true);
+  });
+
+  it('tells the rods, pearls, diamonds and armour first, and what the rest holds of note (11/15c: c1 was told carrot, chicken, crafting_table, diamond_pickaxe ほか25種)', () => {
+    const state = emptyPlaceMemory();
+    const c1 = [['carrot', 1], ['chicken', 1], ['crafting_table', 1], ['diamond_pickaxe', 1], ['blaze_rod', 5], ['iron_helmet', 1], ['iron_chestplate', 1],
+      ['iron_leggings', 1], ['iron_boots', 1], ['cobblestone', 40], ['ender_pearl', 2], ['bread', 3], ['white_bed', 7], ['arrow', 20]] as const;
+    recordDeath(state, { at: 0, dimension: 'overworld', position: { x: 0, y: 64, z: 0 }, nearMs: 0, lost: [{ name: 'bread', count: 2 }] });
+    recordDeath(state, { at: 60_000, dimension: 'the_nether', position: { x: 149, y: 74, z: 75 }, cause: 'Shannon was burned to a crisp whilst fighting Blaze', nearMs: 0,
+      lost: rankLost(c1.map(([name, count]) => ({ name, count }))) });
+    expect(state.deaths!.at(-1)!.lost.map(item => item.name)).toEqual(['blaze_rod', 'ender_pearl', 'diamond_pickaxe', 'iron_boots', 'iron_chestplate', 'iron_helmet',
+      'iron_leggings', 'arrow', 'white_bed', 'carrot', 'chicken', 'crafting_table', 'bread', 'cobblestone']);
+    const deaths = observedDeaths(state, 2 * 60_000);
+    expect(deaths.at(-1)!.lostItems).toEqual(['blaze_rod×5', 'ender_pearl×2', 'diamond_pickaxe×1', 'iron_boots×1', 'ほか10種（うち iron_chestplate×1, iron_helmet×1 など）']);
+    // An older death keeps the short form; the whole stays within what a decision's summary keeps.
+    expect(deaths[0]!.lostItems).toEqual(['bread×2']);
+    expect(JSON.stringify(deaths).length).toBeLessThanOrEqual(DEATHS_CHARACTERS);
+    // The head reads the counts of the named entries (minecraftDeathReturn's dropped and countIn): the rods are among them.
+    const counted = deaths.at(-1)!.lostItems.flatMap(item => { const found = /^([a-z_]+)×(\d+)$/u.exec(item); return found ? [[found[1], Number(found[2])]] : []; });
+    expect(counted).toContainEqual(['blaze_rod', 5]);
+    const line = describeLastDeath(state, 2 * 60_000, { dimension: 'overworld', position: { x: 0, y: 64, z: 0 } })!;
+    expect(line).toContain('落とした物: blaze_rod×5, ender_pearl×2, diamond_pickaxe×1, iron_boots×1 ほか10種');
     expect(line.length).toBeLessThanOrEqual(200);
     expect(line.endsWith('→拾いに戻れる')).toBe(true);
   });
@@ -198,6 +222,29 @@ describe('the body notes its deaths, its base, its portals and its chests as the
     ]);
   });
 
+  it('pairs them when the body comes out standing inside the other end, as the game sets it down, both ways (11/15c: no ↔ in any trial)', () => {
+    const { bot, blocks, ticks } = body();
+    blocks.set(new Vec3(10, 64, 10).toString(), { name: 'nether_portal' });
+    blocks.set(new Vec3(1, 70, 1).toString(), { name: 'nether_portal' });
+    ticks(80);
+    bot.game.dimension = 'the_nether'; bot.entity.position = new Vec3(1.5, 70, 1.5); bot.emit('spawn');
+    ticks(80);
+    const pairs = () => bot.placeMemory.state.places.filter((place: any) => place.kind === 'nether_portal').map((place: any) => [place.dimension, place.note]);
+    expect(pairs()).toEqual([[overworld, '↔nether(1,70,1)'], ['the_nether', '↔overworld(10,64,10)']]);
+    // And back: out of the Nether end, set down inside the overworld one.
+    bot.game.dimension = overworld; bot.entity.position = new Vec3(10.5, 64, 10.5); bot.emit('spawn');
+    ticks(20);
+    expect(pairs()).toEqual([[overworld, '↔nether(1,70,1)'], ['the_nether', '↔overworld(10,64,10)']]);
+    // Stood in a portal, died, woke up elsewhere in a portal: not a pair.
+    const other = body();
+    other.blocks.set(new Vec3(10, 64, 10).toString(), { name: 'nether_portal' });
+    other.blocks.set(new Vec3(1, 70, 1).toString(), { name: 'nether_portal' });
+    other.ticks(10);
+    other.bot.health = 0; other.bot.emit('death');
+    other.bot.health = 20; other.bot.game.dimension = 'the_nether'; other.bot.entity.position = new Vec3(1.5, 70, 1.5); other.bot.emit('spawn'); other.ticks(20);
+    expect(other.bot.placeMemory.state.places.filter((place: any) => place.kind === 'nether_portal' && place.note)).toEqual([]);
+  });
+
   it('does not pair a portal with a respawn after dying beside it', () => {
     const { bot, blocks, ticks } = body();
     blocks.set(new Vec3(10, 64, 10).toString(), { name: 'nether_portal' });
@@ -233,7 +280,7 @@ describe('the body notes its deaths, its base, its portals and its chests as the
     expect(JSON.stringify(deaths).length).toBeLessThanOrEqual(580);
     expect(deaths.length).toBeGreaterThan(0);
     expect(deaths.at(-1)).toEqual({ at: new Date(now - 60_000).toISOString(), position: { x: 3, y: 70, z: -3 }, dimension: 'the_nether',
-      cause: 'Shannon was burnt to a crisp whilst fighting Blaze and a ver', lostItems: ['netherite_sword×1', 'diamond_helmet×2', 'blaze_rod×3', 'ender_pearl×4', 'ほか2種'] });
+      cause: 'Shannon was burnt to a crisp whilst fighting Blaze and a ver', lostItems: ['ender_pearl×4', 'blaze_rod×3', 'obsidian×5', 'diamond_helmet×2', 'ほか2種（うち netherite_sword×1）'] });
     // The one two days old is not among them.
     expect(deaths.every(death => death.dimension === 'the_nether')).toBe(true);
   });

@@ -39,7 +39,7 @@ export interface DeathRecord {
   position: PlacePosition;
   /** The server's death message, as said in the chat ("Shannon was slain by Zombie"). */
   cause?: string;
-  /** What was carried and worn just before, most first; empty when nothing was lost (keepInventory). */
+  /** What was carried and worn just before (told in the order of `rankLost`); empty when nothing was lost (keepInventory). */
   lost: Array<{ name: string; count: number }>;
   /** How long the body has been near enough for the dropped items to age (they last 5 minutes of that). */
   nearMs: number;
@@ -208,6 +208,40 @@ export function recordDeath(state: PlaceMemoryState, death: DeathRecord): DeathR
   return death;
 }
 
+/**
+ * What a death's drops are told by, first to last (11/15c: c1 burned at the blaze spawner with blaze_rod×5 and its iron armour, and the
+ * head was told carrot×1, chicken×1, crafting_table×1, diamond_pickaxe×1 ほか25種, the four it carried fewest of; its way back counted no rod
+ * lost, and r dropped seven rods it never heard of). What takes longest to make again and what the road on needs come first: the rods, their
+ * powder, the pearls and the eyes; then the diamonds, netherite, iron armour and obsidian; then the bow, arrows, shield, beds, iron tools and
+ * ingots, flint and steel, gold armour and buckets. Within those, the most first; everything else after them, the fewest first (the one
+ * pickaxe before the stack of stone, as before).
+ */
+const LOST_RANKS: readonly RegExp[] = [
+  /^(?:blaze_rod|blaze_powder|ender_pearl|ender_eye)$/u,
+  /^(?:diamond|netherite)(?:_[a-z_]+)?$|^netherite_scrap$|^ancient_debris$|^iron_(?:helmet|chestplate|leggings|boots)$|^obsidian$/u,
+  /^(?:bow|crossbow|arrow|spectral_arrow|shield|flint_and_steel|fire_charge|[a-z_]+_bed|iron_(?:pickaxe|sword|axe|shovel|ingot|block)|raw_iron|golden_(?:helmet|chestplate|leggings|boots)|gold_ingot|(?:water|lava)_bucket|bucket)$/u,
+];
+const lostRank = (name: string): number => { const rank = LOST_RANKS.findIndex(pattern => pattern.test(name)); return rank < 0 ? LOST_RANKS.length : rank; };
+/** A death's drops in the order they are told (see LOST_RANKS). */
+export function rankLost<T extends { name: string; count: number }>(lost: readonly T[]): T[] {
+  return [...lost].sort((a, b) => {
+    const rank = lostRank(a.name) - lostRank(b.name);
+    if (rank) return rank;
+    const most = lostRank(a.name) < LOST_RANKS.length ? b.count - a.count : a.count - b.count;
+    return most || a.name.localeCompare(b.name);
+  });
+}
+/**
+ * The drops as told: `shown` names (`name×n`), then 「ほかN種」 for the rest. With `detail` that last says the first two of the rest that
+ * LOST_RANKS puts ahead (「ほか25種（うち iron_boots×1, diamond_sword×1 など）」): what was cut for room is not what matters lost.
+ */
+export function lostItemsText(lost: ReadonlyArray<{ name: string; count: number }>, shown: number, detail = false): string[] {
+  const ranked = rankLost(lost), rest = ranked.slice(shown);
+  const named = rest.filter(item => lostRank(item.name) < LOST_RANKS.length);
+  const among = detail && named.length ? `（うち ${named.slice(0, 2).map(item => `${item.name}×${item.count}`).join(', ')}${named.length > 2 ? ' など' : ''}）` : '';
+  return [...ranked.slice(0, shown).map(item => `${item.name}×${item.count}`), ...(rest.length ? [`ほか${rest.length}種${among}`] : [])];
+}
+
 /** Dropped items last this long while their chunk is loaded (6000 ticks). */
 export const DROP_LIFETIME_MS = 5 * 60_000;
 
@@ -227,21 +261,21 @@ export function describeLastDeath(state: PlaceMemoryState, now: number, here?: {
   const where = `${death.dimension.replace(/^minecraft:/, '')} (${death.position.x},${death.position.y},${death.position.z})`
     + (here && here.dimension === death.dimension
       ? ` ${Math.round(distance(here.position, death.position))}m ${compassDirection(here.position, death.position)}` : '');
-  const line = (shown: number, cause: number) => {
-    const items = death.lost.slice(0, shown).map(item => `${item.name}×${item.count}`).join(', ')
-      + (death.lost.length > shown ? `${shown ? ' ' : ''}ほか${death.lost.length - shown}種` : '');
+  const line = (shown: number, cause: number, detail: boolean) => {
+    const told = lostItemsText(death.lost, shown, detail);
+    const items = death.lost.length > shown ? `${told.slice(0, -1).join(', ')}${shown ? ' ' : ''}${told.at(-1)}` : told.join(', ');
     const what = death.lost.length === 0 ? '何も落としていない'
       : death.cleared ? `落とした物（${items}）は、戻った時にはもう無かった`
       : left === 0 || !waiting ? `落とした物（${items}）は消えた見込み`
       : `落とした物: ${items}。消えるまで最長約${Math.ceil(left / 60_000)}分（近くにいる間だけ減る）→拾いに戻れる`;
     return `${minutes}分前 ${where}${death.cause && cause ? `「${death.cause.slice(0, cause)}」` : ''} ${what}`;
   };
-  // What to do comes last and must not be cut (a decision's summary keeps 200): fewer item names, then a shorter cause.
-  for (const [shown, cause] of [[4, 50], [3, 40], [2, 30], [1, 24], [0, 24], [0, 0]]) {
-    const text = line(shown, cause);
+  // What to do comes last and must not be cut (a decision's summary keeps 200): what the rest holds, then fewer item names, then a shorter cause.
+  for (const [shown, cause, detail] of [[4, 50, true], [4, 50, false], [3, 40, false], [2, 30, false], [1, 24, false], [0, 24, false], [0, 0, false]] as const) {
+    const text = line(shown, cause, detail);
     if (text.length <= 200) return text;
   }
-  return line(0, 0).slice(0, 200);
+  return line(0, 0, false).slice(0, 200);
 }
 
 export interface ObservedDeath { at: string; position: PlacePosition; dimension: string; cause?: string; lostItems: string[] }
@@ -254,9 +288,10 @@ export const DEATHS_CHARACTERS = 580;
  */
 export function observedDeaths(state: PlaceMemoryState, now: number): ObservedDeath[] {
   const recent = (state.deaths ?? []).filter(death => now - death.at <= 24 * 60 * 60_000);
-  const shaped = recent.map(death => ({ at: new Date(death.at).toISOString(), position: { ...death.position },
+  // Four names in the order of rankLost (the rods, pearls and eyes always among them), and for the newest what the rest holds of note.
+  const shaped = recent.map((death, index) => ({ at: new Date(death.at).toISOString(), position: { ...death.position },
     dimension: death.dimension.replace(/^minecraft:/, ''), ...(death.cause ? { cause: death.cause.slice(0, 60) } : {}),
-    lostItems: [...death.lost.slice(0, 4).map(item => `${item.name}×${item.count}`), ...(death.lost.length > 4 ? [`ほか${death.lost.length - 4}種`] : [])] }));
+    lostItems: lostItemsText(death.lost, 4, index === recent.length - 1) }));
   while (shaped.length && JSON.stringify(shaped).length > DEATHS_CHARACTERS) shaped.shift();
   return shaped;
 }

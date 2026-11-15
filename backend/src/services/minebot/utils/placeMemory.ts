@@ -6,7 +6,7 @@ import {
   biomesAround, describeBiomes, noteBiome,
   describeLastDeath, describeSeenReach, DRAGON_PLACES, DROP_LIFETIME_MS, emptyPlaceMemory, forgetPlaces, indexPlaces, makeRoom, mapSummary, markSeen, mergeRadius, observedDeaths, parsePlaceMemory,
   type ObservedDeath,
-  placesDigest, recallPlaces, recordDeath, rememberPlace, seenReach, type PlaceKeep, type PlaceMemoryState, type RecalledPlace, type Sighting,
+  placesDigest, rankLost, recallPlaces, recordDeath, rememberPlace, seenReach, type PlaceKeep, type PlaceMemoryState, type RecalledPlace, type Sighting,
 } from '../../../modules/minecraftLearning/places.js';
 import { biomeFitsDimension } from './biomeNames.js';
 
@@ -855,8 +855,8 @@ export function installPlaceMemory(bot: MemoryBot, options: { file?: string } = 
       const item = slots[slot];
       if (item?.name && Number(item.count) > 0) counts.set(item.name, (counts.get(item.name) ?? 0) + Number(item.count));
     }
-    // Fewest first: the one pickaxe and the armour before the stack of stone.
-    carried = [...counts].map(([name, count]) => ({ name, count })).sort((a, b) => a.count - b.count || a.name.localeCompare(b.name));
+    // The rods, pearls and eyes, the diamonds and the armour first, then the rest fewest first (rankLost: the order a death's drops are told in).
+    carried = rankLost([...counts].map(([name, count]) => ({ name, count })));
   };
   let deathMessage: { text: string; at: number } | null = null;
   let deathAwaitingRespawn = false;
@@ -1021,7 +1021,12 @@ export function installPlaceMemory(bot: MemoryBot, options: { file?: string } = 
         memory.routeStop(bot.entity.position.floored(), 0, routeOriginNote);
       }
       if (tick % 5 === 0 && bot.entity?.position && bot.blockAt?.(bot.entity.position.floored())?.name === 'nether_portal') {
-        lastPortal = { dimension: dimension(), position: bot.entity.position.floored(), at: Date.now() };
+        // The game sets a body that came through down inside the other end: that end is paired here, before it becomes the portal last stood in
+        // (11/15c: the pairing a few ticks after the spawn found lastPortal already this end, and no ↔ was noted in any trial; r never knew its
+        // overworld gate). The check after the spawn stays for an arrival outside a portal.
+        const where = dimension();
+        if (lastPortal && lastPortal.dimension !== where && Date.now() - lastPortal.at <= PORTAL_PAIR_MS) pairPortal();
+        lastPortal = { dimension: where, position: bot.entity.position.floored(), at: Date.now() };
       }
       if (tick % 20 === 0) { takeStock(); ageDrops(); }
       if (tick % VILLAGE_SAMPLE_TICKS === 0) {
