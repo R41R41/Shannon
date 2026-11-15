@@ -113,15 +113,26 @@ describe('a death kept as one record (run 15 died four times and never went back
     expect(state.deaths!.at(-1)!.lost.map(item => item.name)).toEqual(['blaze_rod', 'ender_pearl', 'diamond_pickaxe', 'iron_boots', 'iron_chestplate', 'iron_helmet',
       'iron_leggings', 'arrow', 'white_bed', 'carrot', 'chicken', 'crafting_table', 'bread', 'cobblestone']);
     const deaths = observedDeaths(state, 2 * 60_000);
-    expect(deaths.at(-1)!.lostItems).toEqual(['blaze_rod×5', 'ender_pearl×2', 'diamond_pickaxe×1', 'iron_boots×1', 'ほか10種（うち iron_chestplate×1, iron_helmet×1 など）']);
+    expect(deaths.at(-1)!.lostItems).toEqual(['blaze_rod×5', 'ender_pearl×2', 'diamond_pickaxe×1', 'iron_boots×1', 'ほか10種']);
+    expect(deaths.at(-1)!.alsoCut).toEqual(['iron_chestplate×1', 'iron_helmet×1']);
+    // Every entry is in a form the head reads (minecraftDeathReturn's ITEM and MORE): a note beside 「ほかN種」 hid the kinds cut from it (11/15e).
+    expect(deaths.at(-1)!.lostItems.every(item => /^([a-z_]+)×(\d+)$/u.test(item) || /^ほか(\d+)種$/u.test(item))).toBe(true);
     // An older death keeps the short form; the whole stays within what a decision's summary keeps.
     expect(deaths[0]!.lostItems).toEqual(['bread×2']);
+    expect(deaths[0]!.alsoCut).toBeUndefined();
     expect(JSON.stringify(deaths).length).toBeLessThanOrEqual(DEATHS_CHARACTERS);
     // The head reads the counts of the named entries (minecraftDeathReturn's dropped and countIn): the rods are among them.
     const counted = deaths.at(-1)!.lostItems.flatMap(item => { const found = /^([a-z_]+)×(\d+)$/u.exec(item); return found ? [[found[1], Number(found[2])]] : []; });
     expect(counted).toContainEqual(['blaze_rod', 5]);
     const line = describeLastDeath(state, 2 * 60_000, { dimension: 'overworld', position: { x: 0, y: 64, z: 0 } })!;
     expect(line).toContain('落とした物: blaze_rod×5, ender_pearl×2, diamond_pickaxe×1, iron_boots×1 ほか10種');
+    // With room (no cause), the line says what the rest holds of note by name only: the head's reading of this part when world.deaths says
+    // nothing (minecraftDeathReturn's dropped) counts none of the note's names twice.
+    const roomy = emptyPlaceMemory();
+    recordDeath(roomy, { at: 60_000, dimension: 'the_nether', position: { x: 149, y: 74, z: 75 }, nearMs: 0, lost: c1.map(([name, count]) => ({ name, count })) });
+    const told = describeLastDeath(roomy, 2 * 60_000, { dimension: 'overworld', position: { x: 0, y: 64, z: 0 } })!;
+    expect(told).toContain('落とした物: blaze_rod×5, ender_pearl×2, diamond_pickaxe×1, iron_boots×1 ほか10種（うち iron_chestplate・iron_helmet など）。');
+    expect(/落とした物: ([^。]*)。/u.exec(told)![1]!.match(/[a-z_]+×\d+|ほか\d+種/gu)).toEqual(['blaze_rod×5', 'ender_pearl×2', 'diamond_pickaxe×1', 'iron_boots×1', 'ほか10種']);
     expect(line.length).toBeLessThanOrEqual(200);
     expect(line.endsWith('→拾いに戻れる')).toBe(true);
   });
@@ -280,7 +291,7 @@ describe('the body notes its deaths, its base, its portals and its chests as the
     expect(JSON.stringify(deaths).length).toBeLessThanOrEqual(580);
     expect(deaths.length).toBeGreaterThan(0);
     expect(deaths.at(-1)).toEqual({ at: new Date(now - 60_000).toISOString(), position: { x: 3, y: 70, z: -3 }, dimension: 'the_nether',
-      cause: 'Shannon was burnt to a crisp whilst fighting Blaze and a ver', lostItems: ['ender_pearl×4', 'blaze_rod×3', 'obsidian×5', 'diamond_helmet×2', 'ほか2種（うち netherite_sword×1）'] });
+      cause: 'Shannon was burnt to a crisp whilst fighting Blaze and a ver', lostItems: ['ender_pearl×4', 'blaze_rod×3', 'obsidian×5', 'diamond_helmet×2', 'ほか2種'], alsoCut: ['netherite_sword×1'] });
     // The one two days old is not among them.
     expect(deaths.every(death => death.dimension === 'the_nether')).toBe(true);
   });
