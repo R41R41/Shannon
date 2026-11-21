@@ -66,7 +66,7 @@ import { EventLoopDelayLogger } from './dcVoiceMetrics.js';
 import { createDiscordSpeechPlayer } from './discordSpeechPlayer.js';
 import { createGameSubtitle } from './gameSubtitle.js';
 import { createSpeechRecorder } from './speechRecorder.js';
-import { superviseDisconnect } from './voiceReconnect.js';
+import { superviseDisconnectOnce } from './voiceReconnect.js';
 import { getSpeechFillerStore, NO_FILLERS } from './speechFillerStore.js';
 import { formatVoiceCastReply, getVoiceTimingStats, isVoiceCastOwner } from './voiceCast.js';
 import type { TurnItem } from './turnQueue.js';
@@ -75,7 +75,8 @@ import { getVoiceMouth } from './voiceMouth.js';
 /** The Minecraft name of a speaker whose Discord name is in the body's table; undefined for anybody else (no guessing from the Discord name). */
 export function minecraftNameOf(displayName: string, table: Record<string, string> = MINEBOT_CONFIG.DISCORD_TO_MINECRAFT_NAMES): string | undefined {
   const name = displayName.trim();
-  return table[name] ?? table[name.toLowerCase()];
+  const own = (key: string) => (Object.hasOwn(table, key) ? table[key] : undefined);
+  return own(name) ?? own(name.toLowerCase());
 }
 
 export interface VoiceManagerHelpers {
@@ -699,7 +700,7 @@ export class VoiceManager implements VoiceGateway {
   private watchVoiceConnection(connection: VoiceConnection, guildId: string, label: string): void {
     connection.on(VoiceConnectionStatus.Disconnected, () => {
       logger.info(`${label} disconnected`, 'yellow');
-      void superviseDisconnect({
+      void superviseDisconnectOnce({
         connection,
         entersState: entersState as never,
         isIntentional: () => this.voiceConnections.get(guildId) !== connection,

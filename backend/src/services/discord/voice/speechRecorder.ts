@@ -2,8 +2,8 @@
  * dc-voice: Shannon's own voice as files, apart from the mixed Discord audio.
  *
  * One WAV per playback session (a reply, a mouth line), 24 kHz mono s16le, holding only what was really played (a cut
- * session ends where it was cut). The file name carries the wall-clock start in UTC to the millisecond, so a video
- * editor can place each file by its name against any recording that has a known start; `index.jsonl` in the same
+ * session ends where it was cut). The file name carries the wall-clock start in UTC to the millisecond, so each file can be matched
+ * by its name against any other record that has a known start; `index.jsonl` in the same
  * folder has one line per file (start, end, kind, how it ended, the words) for the same purpose.
  *
  * Why one file per session and not one long track: silence between lines is not stored (a 2-hour call with her talking
@@ -36,7 +36,7 @@ export function pcm48kStereoTo24kMono(pcm: Buffer): Buffer {
   return out;
 }
 
-/** `2026-11-29T05-12-33.412Z`: sortable, no characters Windows refuses. */
+/** `2026-01-15T05-12-33.412Z`: sortable, no characters Windows refuses. */
 export function recordingStamp(epochMs: number): string {
   return new Date(epochMs).toISOString().replace(/:/g, '-');
 }

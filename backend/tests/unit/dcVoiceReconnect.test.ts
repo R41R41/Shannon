@@ -1,6 +1,6 @@
 import { VoiceConnectionDisconnectReason, VoiceConnectionStatus } from '@discordjs/voice';
 import { describe, expect, it, vi } from 'vitest';
-import { superviseDisconnect } from '../../src/services/discord/voice/voiceReconnect.js';
+import { superviseDisconnect, superviseDisconnectOnce } from '../../src/services/discord/voice/voiceReconnect.js';
 
 /** A connection that only has what the supervisor reads. `entersState` is scripted by status. */
 function fake(initial: { status: string; reason?: unknown; closeCode?: number } = { status: VoiceConnectionStatus.Disconnected }) {
@@ -78,5 +78,30 @@ describe('superviseDisconnect', () => {
     const deps = base(connection, { isIntentional: () => intentional, sleep: async () => { intentional = true; } });
     expect(await superviseDisconnect(deps)).toBe('left');
     expect(connection.rejoin).not.toHaveBeenCalled();
+  });
+});
+
+describe('superviseDisconnectOnce', () => {
+  it('ignores a second Disconnected on a connection that is already supervised, so rejoin attempts are not doubled', async () => {
+    const connection = fake({ status: VoiceConnectionStatus.Disconnected, reason: VoiceConnectionDisconnectReason.AdapterUnavailable });
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const deps = base(connection, { sleep: () => gate, maxAttempts: 1, entersState: (async (_c: never, status: string, ms: number) => {
+      if (status === VoiceConnectionStatus.Ready && ms === 20_000) return connection;
+      throw new Error('timeout');
+    }) as never });
+    const first = superviseDisconnectOnce(deps);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(await superviseDisconnectOnce(deps)).toBeUndefined();
+    release();
+    expect(await first).toBe('rejoined');
+    expect(connection.rejoin).toHaveBeenCalledTimes(1);
+  });
+
+  it('supervises again after the first run has finished', async () => {
+    const connection = fake({ status: VoiceConnectionStatus.Disconnected });
+    const deps = base(connection, { isIntentional: () => true });
+    expect(await superviseDisconnectOnce(deps)).toBe('left');
+    expect(await superviseDisconnectOnce(deps)).toBe('left');
   });
 });
