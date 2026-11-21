@@ -39,6 +39,8 @@ export interface DcVoiceTurnEnv {
   followsShannonTurn(startedAt: number): boolean;
   /** How long before an utterance began she last finished speaking (ms; 0: speaking), undefined when not lately: the head's follow-up window. */
   shannonSpokeMsAgo?(startedAt: number): number | undefined;
+  /** The speaker's Minecraft name by Discord name, when known (so the head can tell who in the world is talking). */
+  speakerMinecraftName?(displayName: string): string | undefined;
   participants(): string[];
   heard(excludeUserId: string): HeardEntry[];
   situation(): string | undefined;
@@ -109,6 +111,7 @@ export async function runDcVoiceTurn(env: DcVoiceTurnEnv, item: TurnItem): Promi
     env.postText(`🎤 ${item.name}: ${item.text}`);
   };
   const spokeAgo = env.shannonSpokeMsAgo?.(item.startedAt);
+  const minecraftName = env.speakerMinecraftName?.(item.name);
   const request: VoiceTurnRequest = {
     requestId,
     conversationId: env.conversationId,
@@ -116,6 +119,7 @@ export async function runDcVoiceTurn(env: DcVoiceTurnEnv, item: TurnItem): Promi
     ...(env.title?.()?.trim() ? { conversationTitle: env.title?.()?.trim() } : {}),
     sourceUserId: item.userId,
     sourceDisplayName: item.name,
+    ...(minecraftName ? { speakerMinecraftName: minecraftName } : {}),
     userMessage: item.text,
     observedAt: new Date(item.endAt).toISOString(),
     participants: [...new Set([...env.participants(), item.userId])].slice(0, 50),

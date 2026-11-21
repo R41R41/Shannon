@@ -37,6 +37,8 @@ export interface VoiceTurnRequest {
   conversationTitle?: string;
   sourceUserId: string;
   sourceDisplayName: string;
+  /** The speaker's Minecraft name, when the body knows it (its table of Discord names). Absent for anybody not in the table. */
+  speakerMinecraftName?: string;
   userMessage: string;
   /** ISO time the utterance ended */
   observedAt: string;
@@ -546,6 +548,7 @@ function turnBody(request: VoiceTurnRequest) {
     voiceChannelId: request.voiceChannelId,
     sourceUserId: request.sourceUserId,
     sourceDisplayName: request.sourceDisplayName.slice(0, 80),
+    ...(request.speakerMinecraftName ? { speakerMinecraftName: request.speakerMinecraftName.slice(0, 80) } : {}),
     userMessage: request.userMessage.slice(0, 1000),
     observedAt: request.observedAt,
     participants: request.participants.slice(0, 50),
@@ -570,7 +573,8 @@ export function converseVoiceBody(request: VoiceTurnRequest): ConverseTurn {
     version: 1, requestId: body.requestId, observedAt: body.observedAt, modality: 'voice',
     where: { platform: 'discord', conversationId: body.conversationId, conversationKind: 'channel', voiceChannelId: body.voiceChannelId,
       ...(title ? { title } : {}) },
-    who: { userId: body.sourceUserId, displayName: body.sourceDisplayName },
+    who: { userId: body.sourceUserId, displayName: body.sourceDisplayName,
+      ...(body.speakerMinecraftName ? { speakerMinecraftName: body.speakerMinecraftName } : {}) },
     presence: {
       participants: body.participants, heard: body.heard, followsShannonTurn: body.followsShannonTurn, speakingNow: body.speakingNow,
       ...(body.shannonSpokeMsAgo === undefined ? {} : { shannonSpokeMsAgo: body.shannonSpokeMsAgo }),

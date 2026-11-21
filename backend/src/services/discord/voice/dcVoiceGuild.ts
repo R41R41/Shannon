@@ -50,6 +50,8 @@ export interface DcVoiceGuildDeps {
   legacy: (item: TurnItem) => Promise<void>;
   /** Post to the VC's text channel. */
   postText: (text: string) => void;
+  /** The Minecraft name of a speaker (by Discord name), when known; it goes to the head with each turn. */
+  minecraftName?: (displayName: string) => string | undefined;
   /** The mouth, or null when it is switched off. */
   mouth: { attach(host: MouthHost): () => void; getSituation(): string | undefined } | null;
   backchannel: boolean;
@@ -275,6 +277,7 @@ export class DcVoiceGuildSession implements MouthHost {
       speakingNow: () => this.deps.player.speaking() !== null,
       followsShannonTurn: (startedAt: number) => this.followsShannonTurn(startedAt),
       shannonSpokeMsAgo: (startedAt: number) => this.shannonSpokeMsAgo(startedAt),
+      speakerMinecraftName: (name: string) => this.deps.minecraftName?.(name),
       participants: () => this.deps.humanIds(),
       heard: (userId: string) => this.queue.heard(userId),
       situation: () => this.deps.mouth?.getSituation(),

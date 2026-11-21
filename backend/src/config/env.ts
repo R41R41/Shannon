@@ -292,6 +292,12 @@ export const config = {
      * Does not need SHANNON_DC_VOICE: the legacy path's fillers are switched by it too.
      */
     filler: dcVoiceSwitch('SHANNON_DC_VOICE_FILLER', false),
+    /**
+     * A folder for Shannon's own voice only (what she says in the VC: one WAV per utterance and an index.jsonl). Empty = nothing is written.
+     * The size limit is a number, not a switch: once the folder holds this many MB, no more is written.
+     */
+    recordDir: optional('SHANNON_DC_VOICE_RECORD_DIR', '').trim(),
+    recordMaxMb: Math.max(1, parseInt(optional('SHANNON_DC_VOICE_RECORD_MAX_MB', '500'), 10) || 500),
   },
 
   groq: {

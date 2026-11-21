@@ -112,6 +112,19 @@ describe('runDcVoiceTurn: through the head', () => {
     expect(nameless.client.turn.mock.calls[0]![0]).not.toHaveProperty('conversationTitle');
   });
 
+  it('tells the head the Minecraft name of the speaker when the body knows it, and says nothing about it otherwise', async () => {
+    const silent: VoiceTurnLine = { type: 'done', reply: '', silent: true, reason: 'table_talk' };
+    const known = setup({ turn: scriptedTurn({ respond: false, filler: null }, [silent]), env: { speakerMinecraftName: name => (name === 'ライ' ? 'Rai1241' : undefined) } });
+    await runDcVoiceTurn(known.env, known.item);
+    expect(known.client.turn.mock.calls[0]![0]).toMatchObject({ sourceDisplayName: 'ライ', speakerMinecraftName: 'Rai1241' });
+    const unknown = setup({ turn: scriptedTurn({ respond: false, filler: null }, [silent]), env: { speakerMinecraftName: () => undefined } });
+    await runDcVoiceTurn(unknown.env, unknown.item);
+    expect(unknown.client.turn.mock.calls[0]![0]).not.toHaveProperty('speakerMinecraftName');
+    const without = setup({ turn: scriptedTurn({ respond: false, filler: null }, [silent]) });
+    await runDcVoiceTurn(without.env, without.item);
+    expect(without.client.turn.mock.calls[0]![0]).not.toHaveProperty('speakerMinecraftName');
+  });
+
   it('does not play a filler it has no audio for', async () => {
     const t = setup({ fillers: false, turn: scriptedTurn({ respond: true, filler: { id: 'un', text: 'うん。' } }, [sentence(0, 'はい。'), done('はい。')]) });
     await runDcVoiceTurn(t.env, t.item);

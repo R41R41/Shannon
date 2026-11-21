@@ -29,9 +29,27 @@ export interface PlayerPort {
   onError(listener: (error: Error) => void): () => void;
 }
 
+/** What a playback session actually put out, once it is over (only given to `onSessionEnd`). */
+export interface SessionAudio {
+  kind: PlaybackKind;
+  reason: PlaybackReport['reason'];
+  /** Epoch ms of the first audio (the session's start on the clock). */
+  startedAt: number;
+  endedAt: number;
+  playedMs: number;
+  /** What was said (see `PlaybackReport.spokenText`). */
+  spokenText: string;
+  /** The played part only: 48 kHz stereo s16le (a cut session ends where it was cut). */
+  pcm: Buffer;
+}
+
 export interface SpeechPlayerDeps {
   port: PlayerPort;
   createResource: (stream: Readable) => ResourceLike;
+  /** Called once for every segment (every kind of session) at the moment its audio starts. A throw is swallowed. */
+  onSegment?: (kind: PlaybackKind, start: SegmentStart) => void;
+  /** When given, each session keeps what it wrote and hands the played part over once it is over. */
+  onSessionEnd?: (audio: SessionAudio) => void;
   now?: () => number;
   /** How often the playback position is checked (segment starts, watchdog). Default 10 ms. */
   pollMs?: number;
@@ -160,6 +178,8 @@ export class PlaybackSession {
   private allWrittenDeadline: number | null = null;
   private sourceEnded = false;
   private carry: Buffer | null = null;
+  private recorded: Buffer[] | null = null;
+  private recordedBytes = 0;
   private timer: NodeJS.Timeout | null = null;
   private resolveDone!: (report: PlaybackReport) => void;
   private readonly donePromise: Promise<PlaybackReport>;
@@ -173,6 +193,7 @@ export class PlaybackSession {
     private readonly speakingChanged: (speaking: boolean) => void,
   ) {
     this.donePromise = new Promise(resolve => { this.resolveDone = resolve; });
+    if (deps.onSessionEnd) this.recorded = [];
   }
 
   get isOver(): boolean { return this.over; }
@@ -288,6 +309,7 @@ export class PlaybackSession {
           this.source!.write(part);
           this.bytesToSource += part.length;
           segment.writtenBytes += part.length;
+          if (this.recorded) { this.recorded.push(part); this.recordedBytes += part.length; }
         }
         segment.parts = [];
       }
@@ -334,8 +356,12 @@ export class PlaybackSession {
         this.started = at;
         this.speakingChanged(true);
       }
+      const start: SegmentStart = { index: segment.index, kind: segment.kind, text: segment.text, at };
       try {
-        this.hooks.onSegmentStart?.({ index: segment.index, kind: segment.kind, text: segment.text, at });
+        this.hooks.onSegmentStart?.(start);
+      } catch { /* hooks must not break playback */ }
+      try {
+        this.deps.onSegment?.(this.kind, start);
       } catch { /* hooks must not break playback */ }
     }
     if (this.allWrittenDeadline !== null && this.now() > this.allWrittenDeadline) this.complete('completed');
@@ -387,7 +413,30 @@ export class PlaybackSession {
     }
     source?.destroy();
     if (this.started !== null) this.speakingChanged(false);
+    this.handOverAudio(report, completed);
     this.resolveDone(report);
     return report;
+  }
+
+  /** The played part of what was written goes to `onSessionEnd` (a cut session is cut at the played position, whole frames only). */
+  private handOverAudio(report: PlaybackReport, completed: boolean): void {
+    const recorded = this.recorded;
+    this.recorded = null;
+    if (!recorded || !this.deps.onSessionEnd || report.startedAt === null || this.recordedBytes === 0) return;
+    const playedBytes = completed
+      ? this.recordedBytes
+      : Math.min(this.recordedBytes, Math.floor(report.playedMs * BYTES_PER_MS_48K_STEREO / 4) * 4);
+    if (playedBytes <= 0) return;
+    try {
+      this.deps.onSessionEnd({
+        kind: this.kind,
+        reason: report.reason,
+        startedAt: report.startedAt,
+        endedAt: report.endedAt,
+        playedMs: report.playedMs,
+        spokenText: report.spokenText,
+        pcm: Buffer.concat(recorded).subarray(0, playedBytes),
+      });
+    } catch { /* a recorder must not break playback */ }
   }
 }

@@ -29,6 +29,7 @@ import {
   VoiceConnectionStatus,
   createAudioPlayer,
   createAudioResource,
+  entersState,
   getVoiceConnection,
   joinVoiceChannel,
 } from '@discordjs/voice';
@@ -56,15 +57,25 @@ import { dispatchMinebotVoiceChat } from '../../runtime/minebotInboundRegistry.j
 import { registerVoiceGateway, type VoiceGateway } from '../../runtime/voiceGateway.js';
 import { config } from '../../../config/env.js';
 import { notifyUiModVoiceTranscript } from '../../minebot/integration/uiModVoice.js';
+import { CONFIG as MINEBOT_CONFIG } from '../../minebot/config/MinebotConfig.js';
 import { VoicepeakClient } from '../../voicepeak/client.js';
 import { getConfiguredShannonCoreVoiceClient } from '../../integration/configuredShannonCoreVoiceClient.js';
 import { createDcVoiceStt, type DcVoiceStt } from '../../llm/voice/dcVoiceStt.js';
 import { DcVoiceGuildSession, type DcVoiceGuildDeps } from './dcVoiceGuild.js';
 import { EventLoopDelayLogger } from './dcVoiceMetrics.js';
 import { createDiscordSpeechPlayer } from './discordSpeechPlayer.js';
+import { createGameSubtitle } from './gameSubtitle.js';
+import { createSpeechRecorder } from './speechRecorder.js';
+import { superviseDisconnect } from './voiceReconnect.js';
 import { getSpeechFillerStore, NO_FILLERS } from './speechFillerStore.js';
 import type { TurnItem } from './turnQueue.js';
 import { getVoiceMouth } from './voiceMouth.js';
+
+/** The Minecraft name of a speaker whose Discord name is in the body's table; undefined for anybody else (no guessing from the Discord name). */
+export function minecraftNameOf(displayName: string, table: Record<string, string> = MINEBOT_CONFIG.DISCORD_TO_MINECRAFT_NAMES): string | undefined {
+  const name = displayName.trim();
+  return table[name] ?? table[name.toLowerCase()];
+}
 
 export interface VoiceManagerHelpers {
   getUserNickname: (user: User, guildId?: string) => string;
@@ -104,6 +115,7 @@ export class VoiceManager implements VoiceGateway {
   // dc-voice (SHANNON_DC_VOICE=on): per-guild conversation through the head. Absent => the legacy path below.
   private dcSessions: Map<string, DcVoiceGuildSession> = new Map();
   private dcGeneration: Map<string, number> = new Map();
+  private legacyReceivers = new WeakSet<object>();
 
   private static readonly VOICE_TEXT_CHANNELS_PATH = path.resolve(
     fileURLToPath(import.meta.url),
@@ -326,15 +338,7 @@ export class VoiceManager implements VoiceGateway {
         this.setupVoiceReceiver(connection, guildId, interaction.channelId);
       });
 
-      connection.on(VoiceConnectionStatus.Disconnected, () => {
-        logger.info('[Discord Voice] Disconnected', 'yellow');
-        this.cleanupVoiceConnection(guildId);
-      });
-
-      connection.on(VoiceConnectionStatus.Destroyed, () => {
-        logger.info('[Discord Voice] Connection destroyed', 'yellow');
-        this.cleanupVoiceConnection(guildId);
-      });
+      this.watchVoiceConnection(connection, guildId, '[Discord Voice]');
 
       const row = this.buildVoiceButtonRow({ isActive: false });
 
@@ -390,13 +394,7 @@ export class VoiceManager implements VoiceGateway {
         if (config.dcVoice.enabled) this.setupVoiceReceiver(connection, guildId, textChannelId);
       });
 
-      connection.on(VoiceConnectionStatus.Disconnected, () => {
-        this.cleanupVoiceConnection(guildId);
-      });
-
-      connection.on(VoiceConnectionStatus.Destroyed, () => {
-        this.cleanupVoiceConnection(guildId);
-      });
+      this.watchVoiceConnection(connection, guildId, '[Discord Voice]');
 
       return { ok: true };
     } catch (error) {
@@ -649,19 +647,37 @@ export class VoiceManager implements VoiceGateway {
           this.setupVoiceReceiver(connection, guild.id, textChannelId);
         });
 
-        connection.on(VoiceConnectionStatus.Disconnected, () => {
-          logger.info('[Discord Voice] Auto-rejoin disconnected', 'yellow');
-          this.cleanupVoiceConnection(guild.id);
-        });
-
-        connection.on(VoiceConnectionStatus.Destroyed, () => {
-          logger.info('[Discord Voice] Auto-rejoin destroyed', 'yellow');
-          this.cleanupVoiceConnection(guild.id);
-        });
+        this.watchVoiceConnection(connection, guild.id, '[Discord Voice] Auto-rejoin');
       } catch (err) {
         logger.error(`[Discord Voice] Auto-rejoin error (${guild.name}):`, err);
       }
     }
+  }
+
+  /**
+   * A dropped connection is rejoined (voiceReconnect.ts) instead of being left dead. A leave the bot made itself (the connection is no
+   * longer the registered one) or a connection that is lost for good is cleaned up, as before. Reaching Ready again runs the join's own
+   * Ready listener, which rebuilds the receiver and the head-served session.
+   */
+  private watchVoiceConnection(connection: VoiceConnection, guildId: string, label: string): void {
+    connection.on(VoiceConnectionStatus.Disconnected, () => {
+      logger.info(`${label} disconnected`, 'yellow');
+      void superviseDisconnect({
+        connection,
+        entersState: entersState as never,
+        isIntentional: () => this.voiceConnections.get(guildId) !== connection,
+        onDown: () => this.disposeDcVoice(guildId),
+        giveUp: () => {
+          if (connection.state.status !== VoiceConnectionStatus.Destroyed) connection.destroy();
+          if (this.voiceConnections.get(guildId) === connection) this.cleanupVoiceConnection(guildId);
+        },
+        log: (line) => logger.info(line, 'yellow'),
+      }).catch((error) => logger.warn(`${label} reconnect failed: ${error instanceof Error ? error.message : String(error)}`));
+    });
+    connection.on(VoiceConnectionStatus.Destroyed, () => {
+      logger.info(`${label} connection destroyed`, 'yellow');
+      if (this.voiceConnections.get(guildId) === connection) this.cleanupVoiceConnection(guildId);
+    });
   }
 
   // ── Cleanup ───────────────────────────────────────────────────────────
@@ -765,6 +781,10 @@ export class VoiceManager implements VoiceGateway {
 
     // dc-voice: when the head serves this VC, the per-person receiver (dcVoiceGuild) takes the input instead.
     void this.startDcVoice(connection, guildId, textChannelId);
+
+    // Ready comes again after a rejoin: the listener below goes on a receiver once.
+    if (this.legacyReceivers.has(receiver)) return;
+    this.legacyReceivers.add(receiver);
 
     receiver.speaking.on('start', (userId) => {
       if (this.dcHandlesInput(guildId)) return;
@@ -874,6 +894,9 @@ export class VoiceManager implements VoiceGateway {
       const openMic = config.dcVoice.openMic;
       const dcStt: DcVoiceStt = createDcVoiceStt({ client }); // the head transcribes (Groq); an older head (404) falls back to Whisper in the body
       const voicepeak = VoicepeakClient.getInstance();
+      const recorder = createSpeechRecorder(config.dcVoice.recordDir
+        ? { dir: config.dcVoice.recordDir, maxBytes: config.dcVoice.recordMaxMb * 1024 * 1024, log: (line) => logger.warn(line) }
+        : null);
       const session = new DcVoiceGuildSession({
         guildId,
         textChannelId,
@@ -899,7 +922,12 @@ export class VoiceManager implements VoiceGateway {
         },
         shouldListen: (userId) => this.getVoiceMode(guildId) !== 'minebot'
           && (openMic || this.activeVoiceUsers.get(guildId) === userId),
-        player: createDiscordSpeechPlayer(audioPlayer),
+        player: createDiscordSpeechPlayer(audioPlayer, {
+          // What she says is also a line in the game (the UI mod's chat) and, when a folder is set, a file of her voice alone.
+          onSegment: createGameSubtitle({ baseUrl: () => MINEBOT_CONFIG.UI_MOD_BASE_URL }),
+          ...(recorder ? { onSessionEnd: (audio) => recorder.handle(audio) } : {}),
+        }),
+        minecraftName: (displayName) => minecraftNameOf(displayName),
         client,
         fillers: config.dcVoice.filler ? getSpeechFillerStore() : NO_FILLERS,
         stt: dcStt,

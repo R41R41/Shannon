@@ -1,12 +1,17 @@
 import { StreamType, createAudioResource, type AudioPlayer, type AudioResource } from '@discordjs/voice';
-import { SpeechPlayer } from './speechPlayer.js';
+import { SpeechPlayer, type SpeechPlayerDeps } from './speechPlayer.js';
 
 /**
  * The guild's AudioPlayer behind `SpeechPlayer`. Raw 48 kHz stereo s16le goes through `StreamType.Raw`, which needs
  * @discordjs/opus or opusscript to encode (both are dependencies); there is no ffmpeg step.
  */
-export function createDiscordSpeechPlayer(audioPlayer: AudioPlayer): SpeechPlayer {
+/**
+ * `taps` are the two ways to follow what she says without being in the playback path: `onSegment` (each sentence as it starts: the game
+ * subtitle) and `onSessionEnd` (the played audio of a finished session: the voice-only recording).
+ */
+export function createDiscordSpeechPlayer(audioPlayer: AudioPlayer, taps: Pick<SpeechPlayerDeps, 'onSegment' | 'onSessionEnd'> = {}): SpeechPlayer {
   return new SpeechPlayer({
+    ...taps,
     port: {
       play: (resource) => { audioPlayer.play(resource as AudioResource); },
       stop: (force) => { audioPlayer.stop(force); },

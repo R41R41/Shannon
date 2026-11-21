@@ -22,6 +22,7 @@ const hoisted = vi.hoisted(() => ({
 
 vi.mock('../../src/config/env.js', () => ({ config: hoisted.config }));
 vi.mock('../../src/services/minebot/integration/uiModVoice.js', () => ({ notifyUiModVoiceTranscript: hoisted.notifyUiMod }));
+vi.mock('../../src/services/minebot/config/MinebotConfig.js', () => ({ CONFIG: { UI_MOD_BASE_URL: '', DISCORD_TO_MINECRAFT_NAMES: {} } }));
 vi.mock('@discordjs/voice', async importOriginal => ({
   ...(await importOriginal<typeof import('@discordjs/voice')>()),
   joinVoiceChannel: () => hoisted.joined.connection,
