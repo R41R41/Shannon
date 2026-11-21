@@ -298,6 +298,16 @@ export const config = {
      */
     recordDir: optional('SHANNON_DC_VOICE_RECORD_DIR', '').trim(),
     recordMaxMb: Math.max(1, parseInt(optional('SHANNON_DC_VOICE_RECORD_MAX_MB', '500'), 10) || 500),
+    /**
+     * Talking over her reply (numbers, not switches; see bargeIn.ts). A voice this long (ms, after the first 0.5 s of her speech) makes her
+     * quieter; her loudness while quieter (percent); the longest she stays quieter waiting for what was said to be transcribed (ms).
+     * Words that were transcribed stop her whether or not the voice was long enough.
+     */
+    bargeIn: {
+      duckVoiceMs: Math.max(100, parseInt(optional('SHANNON_DC_VOICE_BARGE_DUCK_MS', '800'), 10) || 800),
+      duckGain: Math.min(100, Math.max(0, Number.parseInt(optional('SHANNON_DC_VOICE_BARGE_DUCK_PERCENT', '30'), 10) || 30)) / 100,
+      settleMaxMs: Math.max(1_000, parseInt(optional('SHANNON_DC_VOICE_BARGE_SETTLE_MAX_MS', '8000'), 10) || 8_000),
+    },
   },
 
   groq: {

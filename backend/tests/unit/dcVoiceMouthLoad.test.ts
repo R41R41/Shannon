@@ -72,8 +72,11 @@ describe('three people at once against a reply', () => {
     const listeners = new Set<(speaking: boolean, kind: PlaybackKind) => void>();
     let speaking: { kind: PlaybackKind; since: number } | null = null;
     const stops: string[] = [];
+    const gains: number[] = [];
     const player = {
       speaking: () => speaking,
+      current: () => (speaking ? { segmentTexts: () => ['ながい返事。'] } : null),
+      duck: (gain: number) => { gains.push(gain); },
       stop: (reason: string) => {
         if (!speaking) return null;
         stops.push(reason);
@@ -84,12 +87,12 @@ describe('three people at once against a reply', () => {
       onSpeakingChange: (listener: (speaking: boolean, kind: PlaybackKind) => void) => { listeners.add(listener); return () => listeners.delete(listener); },
     };
     return {
-      player: player as unknown as SpeechPlayer, stops,
+      player: player as unknown as SpeechPlayer, stops, gains,
       startReply: () => { speaking = { kind: 'reply', since: Date.now() }; for (const listener of [...listeners]) listener(true, 'reply'); },
     };
   }
 
-  it('cuts her once, not once per person, when all three talk over her', async () => {
+  it('makes her quieter once, not once per person, when all three talk over her; words from one of them stop her once', async () => {
     const tracker = new SpeakerTracker();
     const p = playerStub();
     const events: string[] = [];
@@ -100,26 +103,29 @@ describe('three people at once against a reply', () => {
     tracker.start('b'); await tick(50);
     tracker.start('c');
     await tick(1_500);
+    expect(p.stops).toEqual([]);
+    expect(p.gains).toEqual([0.3, 0.3, 0.3]); // each of the three made her quieter (one expiry timer for all)
+    const now = Date.now();
+    expect(monitor.settle({ userId: 'b', closedAt: now, startedAt: now - 1_500, endAt: now - 200, text: 'ちょっと待って' })).toBe('stopped');
     expect(p.stops).toEqual(['barge_in']);
-    expect(events).toHaveLength(1);
+    expect(events).toEqual(['b']);
     monitor.dispose();
   });
 
-  it('a reply that begins while the three are already talking is cut after the grace, and only once', async () => {
+  it('a reply that begins while the three are already talking makes her quieter after the grace, and nothing keeps firing', async () => {
     const tracker = new SpeakerTracker();
     const p = playerStub();
-    const events: string[] = [];
-    const monitor = new BargeInMonitor({ tracker, player: p.player, shouldListen: () => true, onBargeIn: ({ userId }) => events.push(userId) });
+    const monitor = new BargeInMonitor({ tracker, player: p.player, shouldListen: () => true });
     ['a', 'b', 'c'].forEach(id => tracker.start(id));
     await tick(2_000);
     p.startReply();
-    await tick(800);
-    expect(p.stops).toHaveLength(0); // still inside the first 0.5 s + 0.4 s
+    await tick(1_200);
+    expect(p.gains).toHaveLength(0); // still inside the first 0.5 s + 0.8 s
     await tick(300);
-    expect(p.stops).toEqual(['barge_in']);
-    expect(events).toHaveLength(1);
-    await tick(5_000);
-    expect(p.stops).toHaveLength(1); // nothing is left to cut: no timers keep firing
+    expect(p.gains).toHaveLength(3);
+    await tick(20_000);
+    expect(p.stops).toHaveLength(0);
+    expect(p.gains.slice(3)).toEqual([1]); // the transcript never came: she is loud again after the longest wait, once
     monitor.dispose();
   });
 

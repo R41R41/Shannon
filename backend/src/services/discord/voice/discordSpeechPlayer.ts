@@ -4,6 +4,7 @@ import { SpeechPlayer, type SpeechPlayerDeps } from './speechPlayer.js';
 /**
  * The guild's AudioPlayer behind `SpeechPlayer`. Raw 48 kHz stereo s16le goes through `StreamType.Raw`, which needs
  * @discordjs/opus or opusscript to encode (both are dependencies); there is no ffmpeg step.
+ * `inlineVolume` puts a volume stage in front of the encoder so a reply can be made quieter while it plays (`SpeechPlayer.duck`).
  */
 /**
  * `taps` are the two ways to follow what she says without being in the playback path: `onSegment` (each sentence as it starts: the game
@@ -25,6 +26,6 @@ export function createDiscordSpeechPlayer(audioPlayer: AudioPlayer, taps: Pick<S
         return () => { audioPlayer.off('error', listener); };
       },
     },
-    createResource: (stream) => createAudioResource(stream, { inputType: StreamType.Raw }),
+    createResource: (stream) => createAudioResource(stream, { inputType: StreamType.Raw, inlineVolume: true }),
   });
 }

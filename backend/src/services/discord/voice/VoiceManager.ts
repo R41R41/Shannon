@@ -976,6 +976,7 @@ export class VoiceManager implements VoiceGateway {
         postText: (text) => { void this.postTranscriptMessage(textChannelId, text); },
         mouth: config.dcVoice.mouth ? getVoiceMouth() : null,
         backchannel: config.dcVoice.backchannel,
+        bargeIn: config.dcVoice.bargeIn,
         loopMonitor: VoiceManager.dcLoopMonitor,
         log: (line) => logger.info(line, 'cyan'),
         warn: (line) => logger.warn(line),

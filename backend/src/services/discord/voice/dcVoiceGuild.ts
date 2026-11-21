@@ -10,9 +10,9 @@
  * No discord.js here: the Discord pieces (receiver, AudioPlayer, member lookups) arrive through `DcVoiceGuildDeps`,
  * which is what lets the whole thing run against fakes in tests.
  */
-import { makeWav, pcm48kStereoTo16kMono } from './pcm.js';
+import { makeWav, pcm48kStereoTo16kMono, pcmLevelDb48kStereo } from './pcm.js';
 import { BackchannelMonitor } from './backchannel.js';
-import { BargeInMonitor } from './bargeIn.js';
+import { BargeInMonitor, type BargeInSettings } from './bargeIn.js';
 import { SpeakerTracker } from './speakerTracker.js';
 import { voiceSentence } from './sentenceVoice.js';
 import { getVoiceTimingStats } from './voiceCast.js';
@@ -56,6 +56,8 @@ export interface DcVoiceGuildDeps {
   /** The mouth, or null when it is switched off. */
   mouth: { attach(host: MouthHost): () => void; getSituation(): string | undefined } | null;
   backchannel: boolean;
+  /** How readily a voice over her reply makes her quieter (the numbers; see `BargeInMonitor`). */
+  bargeIn?: BargeInSettings;
   loopMonitor?: EventLoopDelayLogger;
   log: (line: string) => void;
   warn: (line: string) => void;
@@ -81,6 +83,7 @@ export class DcVoiceGuildSession implements MouthHost {
   private readonly spans: SpeechSpan[] = [];
   private lastConversationAt = 0;
   private disposed = false;
+  private barge: BargeInMonitor | null = null;
   private readonly cleanups: Array<() => void> = [];
   private readonly background = new Set<Promise<unknown>>();
 
@@ -108,7 +111,10 @@ export class DcVoiceGuildSession implements MouthHost {
       isIgnored: deps.isBot,
       shouldCollect: deps.shouldListen,
       onUtterance: (utterance) => this.track(this.handleUtterance(utterance)),
-      onDiscard: (info) => deps.log(`[DcVoice] discard user=${info.userId} reason=${info.reason} ms=${Math.round(info.durationMs)}`),
+      onDiscard: (info) => {
+        deps.log(`[DcVoice] discard user=${info.userId} reason=${info.reason} ms=${Math.round(info.durationMs)}`);
+        this.barge?.settle({ userId: info.userId, closedAt: this.now() });
+      },
       now: this.now,
       log: deps.warn,
     });
@@ -128,11 +134,13 @@ export class DcVoiceGuildSession implements MouthHost {
         if (kind !== 'backchannel') this.lastConversationAt = now;
       }
     }));
-    const barge = new BargeInMonitor({
+    const barge = this.barge = new BargeInMonitor({
+      ...this.deps.bargeIn,
       tracker: this.tracker,
       player: this.deps.player,
       shouldListen: this.deps.shouldListen,
       now: this.now,
+      log: this.deps.log,
       onBargeIn: ({ userId, report }) => this.deps.log(
         `[DcVoice] barge-in user=${userId} playedMs=${report.playedMs} spokenChars=${report.spokenText.length}`,
       ),
@@ -231,9 +239,15 @@ export class DcVoiceGuildSession implements MouthHost {
       const result = await this.deps.stt(wav, { durationMs: utterance.durationMs, speakerId: utterance.userId });
       if (this.disposed) return;
       if (result.status !== 'ok') {
-        this.deps.log(`[DcVoice] stt user=${utterance.userId} status=${result.status} ms=${result.sttMs}`);
+        this.deps.log(`[DcVoice] stt user=${utterance.userId} status=${result.status} ms=${result.sttMs} utt=${Math.round(utterance.durationMs)} level=${pcmLevelDb48kStereo(utterance.pcm)}`);
+        this.barge?.settle({ userId: utterance.userId, closedAt: utterance.closedAt });
         return;
       }
+      // Her own voice coming back through the person's speakers is not a turn: it is not answered (and does not reach the head).
+      const settled = this.barge?.settle({
+        userId: utterance.userId, closedAt: utterance.closedAt, startedAt: utterance.startedAt, endAt: utterance.endAt, text: result.text,
+      });
+      if (settled === 'echo') return;
       // The `🎤 name: text` post is not made here: runDcVoiceTurn makes it once she has decided to answer (an utterance she does not answer stays out of the channel).
       const name = this.deps.displayName(utterance.userId);
       this.lastConversationAt = this.now();

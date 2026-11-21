@@ -28,6 +28,8 @@ function makeSession(options: {
   headDown?: boolean;
   /** The head holds mouth polls open until the test answers or the request is aborted. */
   holdPolls?: boolean;
+  /** More tags for the fake STT (tag -> text). */
+  sttTexts?: Record<number, string>;
 } = {}) {
   const receiver = new FakeReceiver();
   const audio = new FakeAudio();
@@ -61,7 +63,7 @@ function makeSession(options: {
   const posts: string[] = [];
   const logs: string[] = [];
   const legacy = vi.fn(async (_item: TurnItem) => undefined);
-  const stt = fakeStt({ 1: 'こんにちは', 2: 'ねえ', 3: 'ちょっと', 4: 'さっきの話だけど' });
+  const stt = fakeStt({ 1: 'こんにちは', 2: 'ねえ', 3: 'ちょっと', 4: 'さっきの話だけど', ...options.sttTexts });
   const session = new DcVoiceGuildSession({
     guildId: 'g1',
     textChannelId: 't1',
@@ -272,7 +274,8 @@ describe('DcVoiceGuildSession: the mouth and the conversation never overlap', ()
 });
 
 describe('DcVoiceGuildSession: barge-in', () => {
-  it('stops the reply when a person talks over it for 0.4 s, tells the head, and then hears that person normally', async () => {
+  /** She is 1.5 s into a 3 s sentence of a reply to u1 (the audio is advanced by hand). */
+  async function replyUnderWay(options: Parameters<typeof makeSession>[0] = {}) {
     const t = makeSession({
       manualAudio: true,
       speech: { ms: () => 3_000 },
@@ -280,30 +283,104 @@ describe('DcVoiceGuildSession: barge-in', () => {
         こんにちは: respond([say(0, 'ながい文。'), say(1, 'つづき。'), finished('ながい文。つづき。')]),
         さっきの話だけど: respond([say(0, 'うん、聞くよ。'), finished('うん、聞くよ。')]),
       },
+      ...options,
     });
     t.speak('u1', 1);
     await waitFor(() => t.audio.current !== null && t.audio.current.stream.readableLength > 1_600 * 192, 3_000, 'the reply audio');
-    t.audio.advance(1_500); // 1.5 s of the 3 s sentence have gone out
+    t.audio.advance(1_500);
     await waitFor(() => t.player.speaking() !== null, 1_000, 'speaking');
     await sleep(600); // past the 0.5 s grace
-    const cutAt = Date.now();
+    return t;
+  }
+
+  /** `u2` talks over her for about `ms` (packets arrive over time, as they do from Discord); `finish` says whether they then fall silent. */
+  async function talkOver(t: Awaited<ReturnType<typeof replyUnderWay>>, tag: number, ms: number, finish = true) {
     t.receiver.speak('u2');
+    for (let spent = 0; spent < ms; spent += 100) {
+      t.receiver.feed('u2', 5, tag);
+      await sleep(100);
+    }
+    if (!finish) return;
+    t.receiver.quiet('u2');
+    t.receiver.end('u2');
+  }
+
+  it('a long voice makes her quieter at once, and the words it turns out to be stop her; the head is told; that person is then heard normally', async () => {
+    const t = await replyUnderWay();
+    const resource = t.audio.current!;
+    await talkOver(t, 4, 1_100, false);
+    expect(resource.gain).toBe(0.3); // 0.8 s of voice: she gave way, but she is still talking
+    expect(t.sessions[0]!.isOver).toBe(false);
+    t.receiver.quiet('u2');
+    t.receiver.end('u2'); // the utterance is over: it is transcribed as words that overlapped her speech
     await waitFor(() => t.sessions[0]!.isOver, 2_000, 'the cut');
-    expect(Date.now() - cutAt).toBeGreaterThanOrEqual(380);
-    expect(Date.now() - cutAt).toBeLessThan(700);
     const report = await t.sessions[0]!.whenDone();
     expect(report.reason).toBe('barge_in');
     expect(report.spokenText).toBe('なが');
     await t.session.idle();
     expect(t.client.said).toHaveBeenCalledTimes(1);
     expect(t.client.said.mock.calls[0]![0]).toMatchObject({ source: 'reply', interrupted: true, spokenText: 'なが' });
-
-    // that person goes on talking, and is heard like anybody else
-    t.receiver.feed('u2', 40, 4);
-    t.receiver.quiet('u2');
-    t.receiver.end('u2');
     await waitFor(() => t.requests.length === 2, 3_000, 'the interrupting person\'s turn');
     expect(t.requests[1]).toMatchObject({ sourceUserId: 'u2', userMessage: 'さっきの話だけど', followsShannonTurn: true });
+  });
+
+  it('a noise (the transcript is empty) over her reply makes her quieter and then loud again; she is not cut and says it all', async () => {
+    const t = await replyUnderWay();
+    const resource = t.audio.current!;
+    await talkOver(t, 9, 1_100); // tag 9 has no text: the fake STT says "empty", like a transcript of a game's sound
+    await waitFor(() => resource.gains.length >= 2, 2_000, 'loud again');
+    expect(resource.gains).toEqual([0.3, 1]);
+    expect(t.sessions[0]!.isOver).toBe(false);
+    expect(t.logs.some(line => line.includes('barge-in loud again') && line.includes('why=noise'))).toBe(true);
+    t.audio.advance(10_000); // she goes on to the end of what the head said
+    await sleep(60);
+    t.audio.starve();
+    const report = await t.sessions[0]!.whenDone();
+    expect(report.reason).toBe('completed');
+    await t.session.idle();
+    expect(t.client.said).not.toHaveBeenCalled();
+    expect(t.requests).toHaveLength(1);
+  });
+
+  it('a blip under 0.5 s (too short to be collected, too short to be a voice run) does not make her quieter', async () => {
+    const t = await replyUnderWay();
+    const resource = t.audio.current!;
+    await talkOver(t, 9, 400);
+    await sleep(200);
+    expect(resource.gains).toEqual([]);
+    expect(t.sessions[0]!.isOver).toBe(false);
+    t.session.dispose();
+  });
+
+  it('short words that never made her quieter still stop her ("ストップ" is 0.6 s)', async () => {
+    const t = await replyUnderWay();
+    const resource = t.audio.current!;
+    await talkOver(t, 3, 600);
+    await waitFor(() => t.sessions[0]!.isOver, 2_000, 'the cut');
+    expect(resource.gains).toEqual([]);
+    expect((await t.sessions[0]!.whenDone()).reason).toBe('barge_in');
+    await t.session.idle();
+  });
+
+  it('her own voice coming back (the words are what she is saying) does not stop her, is not answered, and she gets her loudness back', async () => {
+    const t = await replyUnderWay({ sttTexts: { 5: 'ながい文、つづき' } });
+    const resource = t.audio.current!;
+    await talkOver(t, 5, 1_100);
+    await waitFor(() => resource.gains.length >= 2, 2_000, 'loud again');
+    expect(resource.gains).toEqual([0.3, 1]);
+    expect(t.sessions[0]!.isOver).toBe(false);
+    await t.session.idle();
+    expect(t.requests).toHaveLength(1); // no turn for the echo
+    expect(t.logs.some(line => line.includes('barge-in echo'))).toBe(true);
+    t.session.dispose();
+  });
+
+  it('logs how long and how loud an utterance was when its transcript is not words, so a noise can be told from a voice later', async () => {
+    const t = makeSession({ scenarios: {} });
+    t.speak('u1', 9, 40);
+    await waitFor(() => t.logs.some(line => line.includes('stt user=u1 status=empty')), 2_000, 'the stt line');
+    expect(t.logs.find(line => line.includes('stt user=u1 status=empty'))).toMatch(/utt=800 level=-\d+/);
+    t.session.dispose();
   });
 
   it('does not treat a quick "un" in the first half second as an interruption', async () => {
