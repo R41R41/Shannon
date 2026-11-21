@@ -30,6 +30,7 @@ function setup(options: { speech?: SpeechPlan; fillers?: boolean; turn?: ReturnT
   const { speech, stats } = fakeSpeech(options.speech);
   const turn = typeof options.turn === 'function' ? options.turn : vi.fn(async () => options.turn as never);
   const client = fakeVoiceClient({ turn: turn as never, speech });
+  /** What was shown to the game as heard (`name: text`). The turn has no way to post to a Discord text channel. */
   const posts: string[] = [];
   const logs: string[] = [];
   const warns: string[] = [];
@@ -53,7 +54,7 @@ function setup(options: { speech?: SpeechPlan; fillers?: boolean; turn?: ReturnT
     situation: () => undefined,
     voicepeakWav,
     legacy,
-    postText: (text) => { posts.push(text); },
+    showHeard: ({ name, text }) => { posts.push(`${name}: ${text}`); },
     log: (line) => logs.push(line),
     warn: (line) => warns.push(line),
     drainMs: 300,
@@ -64,7 +65,7 @@ function setup(options: { speech?: SpeechPlan; fillers?: boolean; turn?: ReturnT
 }
 
 describe('runDcVoiceTurn: through the head', () => {
-  it('plays the filler at once, then every sentence in order as one stream, and posts the reply text', async () => {
+  it('plays the filler at once, then every sentence in order as one stream, and shows what was heard once', async () => {
     const turn = scriptedTurn(
       { respond: true, reason: 'named', filler: { id: 'un', text: 'うん。' } },
       [sentence(0, '一文目。'), { wait: 5 }, sentence(1, '二文目。', '[softly] 二文目。'), done('一文目。二文目。')],
@@ -82,7 +83,7 @@ describe('runDcVoiceTurn: through the head', () => {
     expect(report.spokenText).toBe('うん。一文目。二文目。');
     expect(t.played().map(([value]) => value)).toEqual([5, 1, 2]); // filler, sentence one, sentence two: no interleaving
     expect(t.stats.calls.map(call => call.text)).toEqual(['一文目。', '[softly] 二文目。']);
-    expect(t.posts).toEqual(['🎤 ライ: こんにちは', '🔊 シャノン: 一文目。二文目。']); // what she heard is shown once she answers, before her reply
+    expect(t.posts).toEqual(['ライ: こんにちは']); // what she heard is shown once she answers; her reply is not posted anywhere (the speech player's subtitle shows it in the game)
     expect(t.legacy).not.toHaveBeenCalled();
     expect(t.logs).toHaveLength(1);
     expect(t.logs[0]).toMatch(/^\[DcVoice\] turn id=\S+ user=7 endpointMs=610 sttMs=300 decisionMs=100 fillerStartMs=\d+ firstSentenceMs=\d+ firstAudioMs=\d+ totalMs=\d+ path=head respond=true inChars=5 outChars=8/);
@@ -163,7 +164,7 @@ describe('runDcVoiceTurn: through the head', () => {
     expect(result.responded).toBe(true);
     expect(t.legacy).not.toHaveBeenCalled();
     expect((await t.sessions[0]!.whenDone()).spokenText).toBe('うん。言えた分。');
-    expect(t.posts).toEqual(['🎤 ライ: こんにちは', '🔊 シャノン: 言えた分。']); // the transcript stays posted when the reply breaks off
+    expect(t.posts).toEqual(['ライ: こんにちは']); // what was heard stays shown when the reply breaks off
     expect(t.logs[0]).toContain('note=error:MODEL_UNAVAILABLE');
   });
 
@@ -189,7 +190,7 @@ describe('runDcVoiceTurn: falling back to the old path', () => {
     expect(t.legacy).toHaveBeenCalledTimes(1);
     expect(t.legacy.mock.calls[0]![0]).toMatchObject({ userId: '7', text: 'こんにちは' });
     expect(t.sessions).toHaveLength(0);
-    expect(t.posts).toEqual(['🎤 ライ: こんにちは']); // the old path always answers: the transcript is posted as it takes over
+    expect(t.posts).toEqual(['ライ: こんにちは']); // the old path always answers: what was heard is shown as it takes over
     expect(t.logs[0]).toMatch(/path=legacy respond=true/);
   });
 
@@ -280,9 +281,7 @@ describe('runDcVoiceTurn: being cut off', () => {
     expect(String(said.spokenText).length).toBeLessThan('うん。あいうえおかきくけこ。'.length);
     // the full intended reply travels with it, including sentences that arrived after the cut
     expect(said.text).toBe('あいうえおかきくけこ。まだ言ってない。これも言わない。');
-    expect(t.posts[0]).toBe('🎤 ライ: こんにちは');
-    expect(t.posts[1]).toMatch(/^🔊 シャノン: あ/);
-    expect(t.posts[1]).not.toContain('まだ言ってない');
+    expect(t.posts).toEqual(['ライ: こんにちは']); // a reply cut off is not posted either
     expect(t.logs[0]).toContain('note=interrupted:barge_in');
     expect(t.legacy).not.toHaveBeenCalled();
   });

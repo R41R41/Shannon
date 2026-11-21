@@ -8,9 +8,10 @@
  * decision ends the turn quietly: what was already said stays said, the old path is NOT used to say it again.
  * A person talking over the reply (barge-in) stops playback; the head is told with `said` (interrupted + spokenText).
  *
- * The channel shows `🎤 name: text` only for an utterance she answers: it is posted once, the moment the head's decision says
- * respond (or, when the head cannot be reached, as the old path takes the utterance), before anything of the reply is posted.
- * A `respond: false` decision, a rate limit and an abort post nothing (what she did not answer stays only in the queue's "heard").
+ * The call's talk is not posted to the Discord text channel (it would fill the channel with the conversation). What she heard
+ * is shown in the game once, the moment the head's decision says respond (or, when the head cannot be reached, as the old path
+ * takes the utterance), through `showHeard`; what she says reaches the game as the speech player's own subtitle lines.
+ * A `respond: false` decision, a rate limit and an abort show nothing (what she did not answer stays only in the queue's "heard").
  */
 import { randomUUID } from 'node:crypto';
 import type {
@@ -51,8 +52,8 @@ export interface DcVoiceTurnEnv {
   voicepeakWav(text: string): Promise<Buffer>;
   /** The old path (invokeGraph -> VOICEPEAK) for this utterance; resolves when its playback is over. */
   legacy(item: TurnItem): Promise<void>;
-  /** Post to the VC's text channel (`🎤` for what was heard and answered, `🔊` for the reply). */
-  postText(text: string): void;
+  /** Show what was heard and is answered, to the people in the game (not to a Discord text channel). */
+  showHeard(heard: { name: string; text: string }): void;
   now?: () => number;
   /** Metric line sink. */
   log?: (line: string) => void;
@@ -117,11 +118,11 @@ export async function runDcVoiceTurn(env: DcVoiceTurnEnv, item: TurnItem): Promi
     env.log?.(formatTurnLog(metrics));
   };
   let heardPosted = false;
-  /** What she heard, once, when it is known she answers. The old path reads the channel's latest messages, so this comes first there too. */
+  /** What she heard, once, when it is known she answers. */
   const postHeard = () => {
     if (heardPosted) return;
     heardPosted = true;
-    env.postText(`🎤 ${item.name}: ${item.text}`);
+    env.showHeard({ name: item.name, text: item.text });
   };
   const spokeAgo = env.shannonSpokeMsAgo?.(item.startedAt);
   const minecraftName = env.speakerMinecraftName?.(item.name);
@@ -313,7 +314,6 @@ export async function runDcVoiceTurn(env: DcVoiceTurnEnv, item: TurnItem): Promi
     if (interrupted) metrics.note = `interrupted:${report.reason}`;
     else if (state.error) metrics.note = `error:${state.error.error}`;
     if (!sentences.length && fillerQueued && spokenSomething) metrics.path = 'filler_only';
-    if (metrics.outChars > 0) env.postText(`🔊 シャノン: ${interrupted ? spokenSentences : sentences.join('')}`);
     if (!interrupted) {
       env.signal?.removeEventListener('abort', onTurnAbort);
       cleanup();

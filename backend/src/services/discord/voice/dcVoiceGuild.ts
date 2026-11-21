@@ -49,8 +49,8 @@ export interface DcVoiceGuildDeps {
   voicepeakWav: (text: string) => Promise<Buffer>;
   /** The old path for one utterance; resolves when its playback is over. */
   legacy: (item: TurnItem) => Promise<void>;
-  /** Post to the VC's text channel. */
-  postText: (text: string) => void;
+  /** Show what was heard and answered in the game (the Discord text channel does not get the call's talk). */
+  showHeard: (heard: { name: string; text: string }) => void;
   /** The Minecraft name of a speaker (by Discord name), when known; it goes to the head with each turn. */
   minecraftName?: (displayName: string) => string | undefined;
   /** The mouth, or null when it is switched off. */
@@ -287,7 +287,7 @@ export class DcVoiceGuildSession implements MouthHost {
       situation: () => this.deps.mouth?.getSituation(),
       voicepeakWav: this.deps.voicepeakWav,
       legacy: this.deps.legacy,
-      postText: this.deps.postText,
+      showHeard: this.deps.showHeard,
       now: this.now,
       log: this.deps.log,
       warn: this.deps.warn,
