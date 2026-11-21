@@ -44,7 +44,7 @@ export interface DcVoiceTurnEnv {
   /** How long before an utterance began she last finished speaking (ms; 0: speaking), undefined when not lately: the head's follow-up window. */
   shannonSpokeMsAgo?(startedAt: number): number | undefined;
   /** The speaker's Minecraft name by Discord name, when known (so the head can tell who in the world is talking). */
-  speakerMinecraftName?(displayName: string): string | undefined;
+  speakerMinecraftName?(displayName: string, userId?: string): string | undefined;
   participants(): string[];
   heard(excludeUserId: string): HeardEntry[];
   situation(): string | undefined;
@@ -54,6 +54,8 @@ export interface DcVoiceTurnEnv {
   legacy(item: TurnItem): Promise<void>;
   /** Show what was heard and is answered, to the people in the game (not to a Discord text channel). */
   showHeard(heard: { name: string; text: string }): void;
+  /** What was heard and not answered, for the speaker's own screen (the head decided against answering, or a rate limit). */
+  showUnanswered?(heard: { userId: string; name: string; text: string }, reason: 'not_addressed' | 'rate_limited'): void;
   now?: () => number;
   /** Metric line sink. */
   log?: (line: string) => void;
@@ -125,7 +127,7 @@ export async function runDcVoiceTurn(env: DcVoiceTurnEnv, item: TurnItem): Promi
     env.showHeard({ name: item.name, text: item.text });
   };
   const spokeAgo = env.shannonSpokeMsAgo?.(item.startedAt);
-  const minecraftName = env.speakerMinecraftName?.(item.name);
+  const minecraftName = env.speakerMinecraftName?.(item.name, item.userId);
   const request: VoiceTurnRequest = {
     requestId,
     conversationId: env.conversationId,
@@ -139,6 +141,7 @@ export async function runDcVoiceTurn(env: DcVoiceTurnEnv, item: TurnItem): Promi
     participants: [...new Set([...env.participants(), item.userId])].slice(0, 50),
     heard: env.heard(item.userId).map(toHeardItem),
     followsShannonTurn: env.followsShannonTurn(item.startedAt),
+    ...(item.directed ? { directed: true } : {}),
     speakingNow: env.speakingNow(),
     ...(spokeAgo === undefined ? {} : { shannonSpokeMsAgo: spokeAgo }),
     ...(env.situation() ? { situation: env.situation() } : {}),
@@ -198,6 +201,7 @@ export async function runDcVoiceTurn(env: DcVoiceTurnEnv, item: TurnItem): Promi
 
   if (open.status === 'rate_limited') {
     metrics.note = 'rate_limited';
+    env.showUnanswered?.({ userId: item.userId, name: item.name, text: item.text }, 'rate_limited');
     await settleEarlyPlayback();
     env.signal?.removeEventListener('abort', onTurnAbort);
     metrics.totalMs = now() - item.endAt;
@@ -247,6 +251,7 @@ export async function runDcVoiceTurn(env: DcVoiceTurnEnv, item: TurnItem): Promi
     await Promise.race([consumeSilently(), sleep(2_000)]);
     open.cancel();
     cleanup();
+    env.showUnanswered?.({ userId: item.userId, name: item.name, text: item.text }, 'not_addressed');
     await settleEarlyPlayback();
     env.signal?.removeEventListener('abort', onTurnAbort);
     metrics.totalMs = now() - item.endAt;

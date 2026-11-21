@@ -3,7 +3,8 @@
  *
  * One independent collection per speaking person (several people at once never mix). A collection ends after
  * `afterSilenceMs` (600 ms) of silence (the receiver's `AfterSilence`), or is cut at `maxMs` (30 s). Anything
- * shorter than `minMs` (0.5 s) of speech is thrown away. The collector also feeds the SpeakerTracker with every
+ * shorter than `minMs` (0.5 s) of speech is thrown away. A stream marked `pcm16kMono` (the mod's) carries 16 kHz mono chunks: they are joined, not decoded,
+ * and its end is the speaker's own (a `cancelled` one is thrown away). The collector also feeds the SpeakerTracker with every
  * non-ignored speaker's start/end.
  */
 import type { SpeakerTracker } from './speakerTracker.js';
@@ -22,12 +23,26 @@ export interface StreamLike {
   on(event: 'end' | 'close', listener: () => void): unknown;
   on(event: 'error', listener: (error: Error) => void): unknown;
   destroy(error?: Error): unknown;
+  /** The mod's stream: its chunks are already 16 kHz mono s16le (20 ms each), so the collector joins them and does not decode. */
+  pcm16kMono?: boolean;
+  /** The person pressed the talk key for this utterance (the head answers without being named). */
+  directed?: boolean;
+  /** The speaker took it back: the utterance is thrown away. */
+  cancelled?: boolean;
+  /** Loudness the speaker's side measured (u16 on the s16 scale); used to tell two mics that heard the same voice apart. */
+  rms?: number;
 }
 
 export interface Utterance {
   userId: string;
-  /** 48 kHz stereo s16le. */
+  /** 48 kHz stereo s16le (empty when the audio came as pcm16kMono). */
   pcm: Buffer;
+  /** 16 kHz mono s16le, when the audio came from the mod (no decode, no downmix). */
+  pcm16kMono?: Buffer;
+  /** The person pressed the talk key for it. */
+  directed?: boolean;
+  /** The loudness the speaker's side measured, when it did. */
+  rms?: number;
   /** Epoch ms of the first packet. */
   startedAt: number;
   /** Epoch ms of the last packet (latency baseline). */
@@ -54,7 +69,7 @@ export interface UtteranceCollectorOptions {
   /** Whether to transcribe this person (open mic: everyone; PTT: the PTT person). */
   shouldCollect: (userId: string) => boolean;
   onUtterance: (utterance: Utterance) => void;
-  onDiscard?: (info: { userId: string; durationMs: number; reason: 'short' | 'empty' }) => void;
+  onDiscard?: (info: { userId: string; durationMs: number; reason: 'short' | 'empty' | 'cancelled' }) => void;
   afterSilenceMs?: number;
   minMs?: number;
   maxMs?: number;
@@ -72,6 +87,8 @@ interface Collection {
 }
 
 const PACKET_MS = 20;
+/** 16 kHz mono s16le. */
+const BYTES_PER_MS_16K_MONO = 32;
 
 export class UtteranceCollector {
   private readonly active = new Map<string, Collection>();
@@ -164,23 +181,30 @@ export class UtteranceCollector {
       try { collection.stream.destroy(); } catch { /* already gone */ }
     }
     const { userId } = collection;
-    if (collection.packets.length === 0) {
+    const stream = collection.stream;
+    if (stream.cancelled) {
+      this.options.onDiscard?.({ userId, durationMs: 0, reason: 'cancelled' });
+    } else if (collection.packets.length === 0) {
       this.options.onDiscard?.({ userId, durationMs: 0, reason: 'empty' });
     } else {
       const closedAt = this.now();
+      const mono = stream.pcm16kMono === true;
       let pcm: Buffer;
       try {
-        pcm = this.options.decode(collection.packets);
+        pcm = mono ? Buffer.concat(collection.packets) : this.options.decode(collection.packets);
       } catch {
         pcm = Buffer.alloc(0);
       }
-      const durationMs = pcmMs48kStereo(pcm.length);
+      const durationMs = mono ? pcm.length / BYTES_PER_MS_16K_MONO : pcmMs48kStereo(pcm.length);
       if (durationMs < this.minMs) {
         this.options.onDiscard?.({ userId, durationMs, reason: 'short' });
       } else if (!this.disposed) {
         this.options.onUtterance({
           userId,
-          pcm,
+          pcm: mono ? Buffer.alloc(0) : pcm,
+          ...(mono ? { pcm16kMono: pcm } : {}),
+          ...(stream.directed === true ? { directed: true } : {}),
+          ...(typeof stream.rms === 'number' ? { rms: stream.rms } : {}),
           startedAt: collection.startedAt,
           endAt: collection.lastPacketAt,
           closedAt,

@@ -1,0 +1,253 @@
+/**
+ * mod-voice: one voice room's ears and mouth, with or without a Discord call.
+ *
+ * The room's receiver is the Discord one and the mod's put together (`CompositeReceiver`), its player is the Discord AudioPlayer and the mod's
+ * listeners at once (`FanOutPlayer`). The conversation session (`DcVoiceGuildSession`) is built on those two and does not know which side a
+ * person is on. Discord comes and goes (`attachDiscord`, `detachDiscord`) while the room and its conversation stay; a mod person is admitted
+ * when the mod says HELLO and released at BYE. This class also decides who hears her where:
+ *   - a person at the mod who is in the Discord call with working ears hears her in Discord, not twice;
+ *   - everybody else at the mod (not in the call, or deaf in it) hears her through the mod;
+ *   - nobody to hear: the mouth is not attached, so a line is turned away rather than voiced for nobody.
+ * An empty room (no call, nobody at the mod) is closed after `idleCloseMs`.
+ */
+import type { ModPerson, ModVoiceHub } from './modVoiceHub.js';
+import { HeardReason, type ModState } from './modVoiceProtocol.js';
+import { ModReceiver } from './modVoiceReceiver.js';
+import type { ModVoiceLimits } from './modVoiceLimits.js';
+import { CompositeReceiver } from './compositeReceiver.js';
+import { FanOutPlayer, type DiscordLeg, type ModAudioOut, type ModSinkOptions } from './fanOutPlayer.js';
+import { SpeechPlayer, type SpeechPlayerDeps } from './speechPlayer.js';
+import type { VoicePeople } from './voicePeople.js';
+import type { ReceiverLike } from './utteranceCollector.js';
+
+export interface DiscordAttach {
+  receiver: ReceiverLike;
+  /** The Discord voice channel's id. */
+  voiceChannelId: string;
+  leg: DiscordLeg;
+  /** The people (not bots) in the Discord call. */
+  humanIds: () => string[];
+  /** In the call and neither self- nor server-deafened. */
+  hasLiveEars: (id: string) => boolean;
+}
+
+export interface ModVoiceRoomOptions {
+  hub: ModVoiceHub;
+  limits: ModVoiceLimits;
+  people: VoicePeople;
+  guildId: string;
+  /** `discord:<guild>:<text channel>`, the conversation this room serves (for logs). */
+  conversationId: string;
+  /** The tap for the game subtitle and the recorder (`SpeechPlayer`'s). */
+  taps?: Pick<SpeechPlayerDeps, 'onSegment' | 'onSessionEnd'>;
+  /** A display name for a Minecraft name (the body's table), for a mod person who is not on Discord. */
+  displayNameOf?: (minecraftName: string) => string;
+  /** The room has had nobody for `idleCloseMs`: whoever owns it closes it. */
+  onIdle?: () => void;
+  idleCloseMs?: number;
+  sink?: ModSinkOptions;
+  log?: (line: string) => void;
+  warn?: (line: string) => void;
+}
+
+/** The session side of the room that this talks to (a `DcVoiceGuildSession`). */
+interface SessionLike { setAudience(present: boolean): void }
+
+export class ModVoiceRoom {
+  readonly modReceiver: ModReceiver;
+  readonly receiver: CompositeReceiver;
+  readonly fan: FanOutPlayer;
+  readonly player: SpeechPlayer;
+  private discord: DiscordAttach | null = null;
+  private session: SessionLike | null = null;
+  /** uuid -> id of the mod people this room has taken. */
+  private readonly members = new Map<string, string>();
+  private idleTimer: NodeJS.Timeout | null = null;
+  private disposed = false;
+  private readonly offs: Array<() => void> = [];
+
+  constructor(private readonly options: ModVoiceRoomOptions) {
+    const { hub } = options;
+    this.modReceiver = new ModReceiver({
+      hub,
+      owns: (uuid) => this.members.has(uuid),
+      limits: options.limits,
+      onLimited: (person, reason) => {
+        options.warn?.(`[ModVoice] ${person.name} held by a limit (${reason})`);
+        if (reason === 'rest') hub.sendHeard(person.uuid, false, HeardReason.RateLimited, '');
+      },
+      log: options.log,
+    });
+    this.receiver = new CompositeReceiver({ mod: this.modReceiver, isModActive: (id) => this.isModActive(id) });
+    const out: ModAudioOut = {
+      listeners: () => this.hearingIds(),
+      start: (playId, gain, ids) => hub.sendPlayStart(playId, gain, ids.map(id => this.uuidOf(id)).filter((uuid): uuid is string => uuid !== undefined)),
+      audio: (playId, seq, pcm) => hub.sendPlayAudio(playId, seq, pcm),
+      end: (playId) => hub.sendPlayEnd(playId),
+      flush: (playId) => hub.sendPlayFlush(playId),
+    };
+    this.fan = new FanOutPlayer({ mod: out, discordHumans: () => this.discord?.humanIds().length ?? 0, sink: options.sink });
+    this.player = new SpeechPlayer({ port: this.fan.port, createResource: this.fan.createResource, ...(options.taps ?? {}) });
+    this.offs.push(this.player.onSpeakingChange((speaking) => {
+      const state: ModState = speaking ? 3 : 0;
+      for (const id of this.hearingIds()) this.sendState(id, state);
+    }));
+    this.offs.push(hub.on('bye', (person) => this.release(person.uuid)));
+    this.offs.push(hub.on('mode', () => this.updateAudience()));
+    this.offs.push(hub.on('lat', (person, seq, ms) => options.log?.(`[ModVoice] lat ${person.name} seq=${seq} endToFirstSoundMs=${ms}`)));
+    this.armIdleTimer();
+  }
+
+  get guildId(): string { return this.options.guildId; }
+
+  get conversationId(): string { return this.options.conversationId; }
+
+  /** What the head is told as the voice channel: the Discord call's while it is attached, else one for the mod's own room (the head does not read it). */
+  voiceChannelId(): string { return this.discord?.voiceChannelId ?? `mod:${this.options.guildId}`; }
+
+  /** The conversation session built on this room's receiver and player. */
+  bindSession(session: SessionLike): void {
+    this.session = session;
+    session.setAudience(this.hasAudience());
+  }
+
+  // ── Discord side ──────────────────────────────────────────────────────────
+
+  attachDiscord(attach: DiscordAttach): void {
+    if (this.disposed) return;
+    this.discord = attach;
+    this.receiver.attachDiscord(attach.receiver);
+    this.fan.attachDiscord(attach.leg);
+    this.clearIdleTimer();
+    this.updateAudience();
+  }
+
+  detachDiscord(): void {
+    if (!this.discord) return;
+    this.receiver.detachDiscord();
+    this.fan.detachDiscord();
+    this.discord = null;
+    this.updateAudience();
+    this.armIdleTimer();
+  }
+
+  hasDiscord(): boolean { return this.discord !== null; }
+
+  // ── mod people ────────────────────────────────────────────────────────────
+
+  /** Takes a person who said HELLO into this room (their id is set here). */
+  admit(person: ModPerson): void {
+    if (this.disposed) return;
+    person.id = this.options.people.identify(person.uuid, person.name);
+    this.members.set(person.uuid, person.id);
+    this.clearIdleTimer();
+    this.updateAudience();
+  }
+
+  release(uuid: string): void {
+    if (!this.members.delete(uuid)) return;
+    this.updateAudience();
+    this.armIdleTimer();
+  }
+
+  owns(uuid: string): boolean { return this.members.has(uuid); }
+
+  hasModPeople(): boolean { return this.members.size > 0; }
+
+  /** The mod's own name for this id (a Minecraft name), when it is a mod person of this room. */
+  minecraftNameOf(id: string): string | undefined {
+    const uuid = this.uuidOf(id);
+    return uuid ? this.options.hub.person(uuid)?.name : undefined;
+  }
+
+  /** What to call a mod person who is not on Discord (the head sees this as the display name). */
+  modDisplayName(id: string): string | undefined {
+    const name = this.minecraftNameOf(id);
+    return name === undefined ? undefined : this.options.displayNameOf?.(name) ?? name;
+  }
+
+  /** The person speaks through the mod: connected, mode not off, mic open. */
+  isModActive(id: string): boolean {
+    const uuid = this.uuidOf(id);
+    return uuid !== undefined && this.options.hub.modActive(id);
+  }
+
+  /** Everybody in the room: the Discord call's people and the mod's (mode not off), each once. */
+  humanIds(): string[] {
+    const ids = new Set<string>(this.discord?.humanIds() ?? []);
+    for (const [uuid, id] of this.members) {
+      const person = this.options.hub.person(uuid);
+      if (person && person.mode !== 0) ids.add(id);
+    }
+    return [...ids];
+  }
+
+  /** Who hears her through the mod if she speaks now. */
+  hearingIds(): string[] {
+    const ids: string[] = [];
+    for (const [uuid, id] of this.members) {
+      const person = this.options.hub.person(uuid);
+      if (!person || person.mode === 0) continue;
+      if (this.discord?.hasLiveEars(id)) continue; // she is heard in the call
+      ids.push(id);
+    }
+    return ids;
+  }
+
+  hasAudience(): boolean { return this.discord !== null || this.hearingIds().length > 0; }
+
+  // ── what goes back to a person ────────────────────────────────────────────
+
+  turnState(userId: string, state: 'listening' | 'thinking' | 'idle'): void {
+    this.sendState(userId, state === 'listening' ? 1 : state === 'thinking' ? 2 : 0);
+  }
+
+  unanswered(heard: { userId: string; text: string }, reason: 'not_addressed' | 'dropped' | 'rate_limited'): void {
+    const uuid = this.uuidOf(heard.userId);
+    if (!uuid) return;
+    const code = reason === 'not_addressed' ? HeardReason.NotAddressed : reason === 'dropped' ? HeardReason.Dropped : HeardReason.RateLimited;
+    this.options.hub.sendHeard(uuid, false, code, heard.text);
+  }
+
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.clearIdleTimer();
+    for (const off of this.offs.splice(0)) off();
+    this.receiver.dispose();
+    this.modReceiver.dispose();
+    this.fan.dispose();
+    this.members.clear();
+    this.discord = null;
+    this.session = null;
+  }
+
+  // ── internals ─────────────────────────────────────────────────────────────
+
+  private uuidOf(id: string): string | undefined {
+    for (const [uuid, memberId] of this.members) if (memberId === id) return uuid;
+    return undefined;
+  }
+
+  private sendState(id: string, state: ModState): void {
+    const uuid = this.uuidOf(id);
+    if (uuid) this.options.hub.sendState(uuid, state);
+  }
+
+  private updateAudience(): void {
+    this.session?.setAudience(this.hasAudience());
+  }
+
+  private armIdleTimer(): void {
+    if (this.disposed || this.discord || this.members.size > 0 || this.idleTimer || !this.options.onIdle) return;
+    this.idleTimer = setTimeout(() => {
+      this.idleTimer = null;
+      if (!this.discord && this.members.size === 0) this.options.onIdle?.();
+    }, this.options.idleCloseMs ?? 10 * 60_000);
+    this.idleTimer.unref?.();
+  }
+
+  private clearIdleTimer(): void {
+    if (this.idleTimer) { clearTimeout(this.idleTimer); this.idleTimer = null; }
+  }
+}

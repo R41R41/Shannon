@@ -15,6 +15,7 @@ import { BackchannelMonitor } from './backchannel.js';
 import { BargeInMonitor } from './bargeIn.js';
 import { SpeakerTracker } from './speakerTracker.js';
 import { voiceSentence } from './sentenceVoice.js';
+import { RoomDedup, rmsOfPcm16 } from './roomDedup.js';
 import { getVoiceTimingStats } from './voiceCast.js';
 import { TurnQueue, type HeardEntry, type TurnItem } from './turnQueue.js';
 import { UtteranceCollector, type ReceiverLike, type Utterance } from './utteranceCollector.js';
@@ -30,6 +31,8 @@ export interface DcVoiceGuildDeps {
   guildId: string;
   textChannelId: string;
   voiceChannelId: string;
+  /** The voice channel id to tell the head now, when it can change (the room goes on while the Discord call comes and goes); else `voiceChannelId`. */
+  currentVoiceChannelId?: () => string;
   /** The text channel's own name, for the head to title a conversation nobody bound (one head). */
   title?: () => string | undefined;
   receiver: ReceiverLike;
@@ -51,8 +54,12 @@ export interface DcVoiceGuildDeps {
   legacy: (item: TurnItem) => Promise<void>;
   /** Show what was heard and answered in the game (the Discord text channel does not get the call's talk). */
   showHeard: (heard: { name: string; text: string }) => void;
-  /** The Minecraft name of a speaker (by Discord name), when known; it goes to the head with each turn. */
-  minecraftName?: (displayName: string) => string | undefined;
+  /** What was heard and not answered (the head decided against it, the turn was dropped while waiting, a rate limit): for the speaker's own screen. */
+  showUnanswered?: (heard: { userId: string; name: string; text: string }, reason: 'not_addressed' | 'dropped' | 'rate_limited') => void;
+  /** Where this person's utterance stands: being transcribed, being thought over by the head, or done. */
+  onTurnState?: (userId: string, state: 'listening' | 'thinking' | 'idle') => void;
+  /** The Minecraft name of a speaker (by Discord name; by id for a person at the mod), when known; it goes to the head with each turn. */
+  minecraftName?: (displayName: string, userId?: string) => string | undefined;
   /** The mouth, or null when it is switched off. */
   mouth: { attach(host: MouthHost): () => void; getSituation(): string | undefined } | null;
   backchannel: boolean;
@@ -83,6 +90,9 @@ export class DcVoiceGuildSession implements MouthHost {
   private disposed = false;
   private readonly cleanups: Array<() => void> = [];
   private readonly background = new Set<Promise<unknown>>();
+  private readonly dedup: RoomDedup;
+  private detachMouth: (() => void) | null = null;
+  private audience = true;
 
   constructor(private readonly deps: DcVoiceGuildDeps) {
     this.guildId = deps.guildId;
@@ -90,15 +100,24 @@ export class DcVoiceGuildSession implements MouthHost {
     this.client = deps.client;
     this.now = deps.now ?? Date.now;
     this.tracker = new SpeakerTracker({ now: this.now });
+    this.dedup = new RoomDedup({ now: this.now });
     this.queue = new TurnQueue({
       now: this.now,
       run: async (item) => {
-        const result = await runDcVoiceTurn(this.turnEnv(), item);
-        this.lastConversationAt = this.now();
-        this.track(result.settled);
-        return { responded: result.responded };
+        deps.onTurnState?.(item.userId, 'thinking');
+        try {
+          const result = await runDcVoiceTurn(this.turnEnv(), item);
+          this.lastConversationAt = this.now();
+          this.track(result.settled);
+          return { responded: result.responded };
+        } finally {
+          deps.onTurnState?.(item.userId, 'idle');
+        }
       },
-      onDrop: (item, reason) => deps.warn(`[DcVoice] turn dropped (${reason}) user=${item.userId} chars=${item.text.length}`),
+      onDrop: (item, reason) => {
+        deps.warn(`[DcVoice] turn dropped (${reason}) user=${item.userId} chars=${item.text.length}`);
+        deps.showUnanswered?.({ userId: item.userId, name: item.name, text: item.text }, 'dropped');
+      },
     });
     this.collector = new UtteranceCollector({
       receiver: deps.receiver,
@@ -152,7 +171,10 @@ export class DcVoiceGuildSession implements MouthHost {
       });
       this.cleanups.push(() => backchannel.dispose());
     }
-    if (this.deps.mouth) this.cleanups.push(this.deps.mouth.attach(this));
+    if (this.deps.mouth) {
+      if (this.audience) this.detachMouth = this.deps.mouth.attach(this);
+      this.cleanups.push(() => { const detach = this.detachMouth; this.detachMouth = null; detach?.(); });
+    }
     if (this.deps.loopMonitor) this.cleanups.push(this.deps.loopMonitor.acquire());
   }
 
@@ -166,6 +188,24 @@ export class DcVoiceGuildSession implements MouthHost {
     this.collector.dispose();
     this.queue.dispose();
     this.deps.player.dispose();
+  }
+
+  /**
+   * Whether anybody can hear her (the Discord call is attached, or somebody listens through the mod). While nobody can, the mouth is not
+   * attached, so its lines are turned away as `not_in_voice` and nothing is voiced for nobody. A room that always has its call (the Discord
+   * path) never calls this.
+   */
+  setAudience(present: boolean): void {
+    if (this.audience === present) return;
+    this.audience = present;
+    if (!this.deps.mouth || this.disposed) return;
+    if (present && !this.detachMouth) {
+      this.detachMouth = this.deps.mouth.attach(this);
+    } else if (!present && this.detachMouth) {
+      const detach = this.detachMouth;
+      this.detachMouth = null;
+      detach();
+    }
   }
 
   /** Resolves when all work started so far (STT, turns, drains) has settled. Tests. */
@@ -226,17 +266,30 @@ export class DcVoiceGuildSession implements MouthHost {
   private async handleUtterance(utterance: Utterance): Promise<void> {
     if (this.disposed) return;
     const release = this.queue.reserve();
+    this.deps.onTurnState?.(utterance.userId, 'listening');
+    let queued = false;
+    let entry: ReturnType<RoomDedup['register']> | null = null;
     try {
-      const wav = makeWav(pcm48kStereoTo16kMono(utterance.pcm), 16_000, 1);
+      const mono = utterance.pcm16kMono ?? pcm48kStereoTo16kMono(utterance.pcm);
+      const wav = makeWav(mono, 16_000, 1);
+      entry = this.dedup.register(utterance.userId, utterance.startedAt, utterance.rms ?? rmsOfPcm16(mono));
       const result = await this.deps.stt(wav, { durationMs: utterance.durationMs, speakerId: utterance.userId });
       if (this.disposed) return;
       if (result.status !== 'ok') {
+        await this.dedup.settle(entry, null);
         this.deps.log(`[DcVoice] stt user=${utterance.userId} status=${result.status} ms=${result.sttMs}`);
         return;
       }
+      // Another mic that heard the same voice (the louder one stays).
+      if (await this.dedup.settle(entry, result.text) === 'drop') {
+        this.deps.log(`[DcVoice] same voice heard twice: dropped user=${utterance.userId} chars=${result.text.length}`);
+        return;
+      }
+      if (this.disposed) return;
       // The `🎤 name: text` post is not made here: runDcVoiceTurn makes it once she has decided to answer (an utterance she does not answer stays out of the channel).
       const name = this.deps.displayName(utterance.userId);
       this.lastConversationAt = this.now();
+      queued = true;
       this.queue.submit({
         userId: utterance.userId,
         name,
@@ -246,9 +299,13 @@ export class DcVoiceGuildSession implements MouthHost {
         sttMs: result.sttMs,
         utteranceMs: utterance.durationMs,
         endpointMs: utterance.endpointMs,
+        ...(utterance.directed ? { directed: true } : {}),
       });
     } finally {
+      if (entry && entry.text === null) void this.dedup.settle(entry, null); // left early (an error): the others do not wait for it
       release();
+      // A turn that was queued reports its own end (the queue's run); the rest are done here.
+      if (!queued) this.deps.onTurnState?.(utterance.userId, 'idle');
     }
   }
 
@@ -273,7 +330,7 @@ export class DcVoiceGuildSession implements MouthHost {
   private turnEnv() {
     return {
       conversationId: this.conversationId,
-      voiceChannelId: this.deps.voiceChannelId,
+      voiceChannelId: this.deps.currentVoiceChannelId?.() ?? this.deps.voiceChannelId,
       title: () => this.deps.title?.(),
       client: this.deps.client,
       fillers: this.deps.fillers,
@@ -281,7 +338,8 @@ export class DcVoiceGuildSession implements MouthHost {
       speakingNow: () => this.deps.player.speaking() !== null,
       followsShannonTurn: (startedAt: number) => this.followsShannonTurn(startedAt),
       shannonSpokeMsAgo: (startedAt: number) => this.shannonSpokeMsAgo(startedAt),
-      speakerMinecraftName: (name: string) => this.deps.minecraftName?.(name),
+      speakerMinecraftName: (name: string, userId?: string) => this.deps.minecraftName?.(name, userId),
+      showUnanswered: this.deps.showUnanswered,
       participants: () => this.deps.humanIds(),
       heard: (userId: string) => this.queue.heard(userId),
       situation: () => this.deps.mouth?.getSituation(),

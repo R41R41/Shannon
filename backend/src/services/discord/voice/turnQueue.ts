@@ -25,6 +25,8 @@ export interface TurnItem {
   endpointMs: number;
   /** How many utterances were merged into this item. */
   parts: number;
+  /** The speaker pressed the talk key for it (any merged part did): the head answers without being named. */
+  directed?: boolean;
 }
 
 export interface HeardEntry {
@@ -120,6 +122,7 @@ export class TurnQueue {
       last.utteranceMs += item.utteranceMs;
       last.endpointMs = item.endpointMs;
       last.parts += item.parts;
+      if (item.directed) last.directed = true;
       return;
     }
     this.pending.push(item);

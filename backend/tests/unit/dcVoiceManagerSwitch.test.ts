@@ -255,7 +255,7 @@ describe('VoiceManager: the other ways in', () => {
     manager.cleanupVoiceConnection('111');
   });
 
-  it('text handed to the old pipeline after the head failed also reaches the Minecraft UI Mod', async () => {
+  it('text handed to the old pipeline after the head failed is not announced to the Minecraft UI Mod again (the turn already did, with showHeard)', async () => {
     const internals = manager as unknown as {
       voiceQueues: Map<string, unknown>;
       deliverLegacyVoiceText(guildId: string, textChannelId: string, voiceChannelId: string, item: { text: string; name: string; userId: string }): Promise<void>;
@@ -263,7 +263,7 @@ describe('VoiceManager: the other ways in', () => {
     internals.voiceQueues.set('111', {});
     setTimeout(() => internals.voiceQueues.delete('111'), 30);
     await internals.deliverLegacyVoiceText('111', '201', 'v1', { text: '鉄を探して', name: 'ライ', userId: 'u1' });
-    expect(hoisted.notifyUiMod).toHaveBeenCalledWith({ text: '鉄を探して', discordName: 'ライ', mode: 'chat' });
+    expect(hoisted.notifyUiMod).not.toHaveBeenCalled();
     expect(hoisted.deliver.mock.calls.at(-1)![0]).toMatchObject({ type: 'voice', text: '鉄を探して', userId: 'u1' });
   });
 });
