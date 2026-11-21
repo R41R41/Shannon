@@ -27,6 +27,7 @@ import { ConstantSkills, CustomBot, InstantSkills } from './types.js';
 import { Utils } from './utils/index.js';
 import { installPlayerLoadedHandshake } from './utils/playerLoadedHandshake.js';
 import { installRegistryRepairs } from './utils/registryRepairs.js';
+import { installEntitySyncRepair } from './utils/entitySyncRepair.js';
 import { installAirSupplyDefault } from './utils/airSupplyDefault.js';
 const MINEBOT_SERVICE: Platform = 'minebot:bot';
 import { installUseItemRotation } from './utils/useItemRotation.js';
@@ -147,6 +148,7 @@ export class MinebotClient extends BaseClient {
     const connectedBot = this.bot;
     installPlayerLoadedHandshake(connectedBot);
     installRegistryRepairs(connectedBot);
+    installEntitySyncRepair(connectedBot as never);
     installAirSupplyDefault(connectedBot);
     // end1108h8: a bow drawn or a shield raised turned the body south on the server (use_item written with rotation 0, 0).
     installUseItemRotation(connectedBot);

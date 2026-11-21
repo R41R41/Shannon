@@ -11,6 +11,7 @@ import { ConstantSkills, InstantSkills, type CustomBot } from '../types.js';
 import { Utils } from '../utils/index.js';
 import { installPlayerLoadedHandshake } from '../utils/playerLoadedHandshake.js';
 import { installRegistryRepairs } from '../utils/registryRepairs.js';
+import { installEntitySyncRepair } from '../utils/entitySyncRepair.js';
 import { installAirSupplyDefault } from '../utils/airSupplyDefault.js';
 import { installUseItemRotation } from '../utils/useItemRotation.js';
 import { edgeGuardPlugin } from '../utils/edgeGuard.js';
@@ -61,6 +62,7 @@ export async function createProbeBot(port: number, username = 'ShannonProbe', ac
       : { username, auth: 'offline' as const }) }) as CustomBot;
   installPlayerLoadedHandshake(bot);
   installRegistryRepairs(bot);
+  installEntitySyncRepair(bot as never);
   installAirSupplyDefault(bot);
   // As production has it (client.ts): use_item written with the body's look, not rotation 0, 0 (end1108h8).
   installUseItemRotation(bot);
