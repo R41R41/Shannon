@@ -31,12 +31,13 @@ export function growthText(before: Growth | null, after: Growth | null): string 
   if (!before) return '';
   if (!after) return `育ち ${before.age}/${before.max}→（ブロックが変わった）`;
   if (after.age >= after.max && before.age >= before.max) return `育ち切っている ${after.age}/${after.max}（骨粉は要らない。dig で収穫）`;
-  return `育ち ${before.age}/${before.max}→${after.age}/${after.max}${after.age >= after.max ? '（育ち切った。dig で収穫）' : after.age > before.age ? '' : '（育ちは変わらなかった）'}`;
+  return `育ち ${before.age}/${before.max}→${after.age}/${after.max}${after.age >= after.max ? '（育ち切った。dig で収穫）' : after.age > before.age ? '' : '（育ちは変わらなかった。返事が遅れて来ることがある。もう一度 use する前に地図で育ちを確かめる）'}`;
 }
 
 /** What a composter line says, from the level before and after the click. */
 export function composterText(before: number, after: number | null, gave: boolean): string {
   if (gave) return `composter が満（level 8）だったので骨粉が 1 個出た（level ${before}→${after ?? 0}。落ちた骨粉は足元に落ちている: pickup item=bone_meal で拾う）`;
+  if (before === 7) return `composter は level 7 なので何も入れられなかった（物は減らない）。約 1 秒待てば level 8（満）になる。満になってから use すると骨粉 1 個が出る`;
   if (after === null) return `composter の level は読めなかった（前は ${before}）`;
   if (after > before) return `composter の level ${before}→${after}（8 で満。${after >= 7 ? '7 のあと約 1 秒で 8 になる。満の時に何かを持って use すると骨粉 1 が出る' : '入れた物が積まれた'}）`;
   return `composter の level は ${before} のまま（入れた物は 30〜85% の確率でしか積まれず、積まれなくても物は消える。level 0 の最初の 1 回だけは必ず積まれる。満の時は入れられない）`;

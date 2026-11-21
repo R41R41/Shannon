@@ -67,6 +67,7 @@ describe('composter', () => {
   });
   it('says when the level did not move', () => {
     expect(composterText(3, 3, false)).toContain('level は 3 のまま');
+    expect(composterText(7, 7, false)).toContain('level 7 なので何も入れられなかった');
   });
 });
 

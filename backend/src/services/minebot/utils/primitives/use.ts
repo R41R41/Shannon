@@ -456,11 +456,12 @@ export async function use(ctx: StepContext, args: UseArgs): Promise<StepOutcome>
   const grownBefore = growthOf(bot, block), levelBefore = composterLevel(block);
   await guard(ctx, Promise.resolve(bot.activateBlock(block, new Vec3(0, 1, 0))), 3000);
   // The answer comes as a block update and a pack update, a moment after the click: a crop's stage or a composter's level moving, or the item
-  // count falling, is waited for (at most 1.2 s) so the line says what the click did. A full grown crop and a full composter hold still.
+  // count falling, is waited for (at most 2 s) so the line says what the click did. A full grown crop and a full composter hold still.
   const moved = () => (grownBefore !== null && growthOf(bot, blockAt(bot, cell))?.age !== grownBefore.age)
     || (levelBefore !== null && composterLevel(blockAt(bot, cell)) !== levelBefore)
     || (!!name && inventoryCount(bot, name) !== count);
-  await waitUntil(ctx, moved, 1200);
+  // Waited only when there is something to read (a crop, a composter, bone meal): a hoe or the like changes nothing and must not cost the wait.
+  if (grownBefore !== null || levelBefore !== null || name === 'bone_meal') await waitUntil(ctx, moved, 2000);
   await wait(ctx, 300);
   const nowBlock = blockAt(bot, cell);
   const above = blockAt(bot, { x: cell.x, y: cell.y + 1, z: cell.z });
