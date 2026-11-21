@@ -4,8 +4,10 @@ import { bedHalves, isBedName, leaveBed } from '../bedRules.js';
 import { equipToHandVerified } from '../equipVerified.js';
 import { feetCell, type Cell } from '../localMap.js';
 import { noteSpawnBed } from '../ownedBlocks.js';
-import { blockAt, cellNow, cellText, DIRECTION_JA, DIRECTIONS, eyeDistance, findItem, guard, inventoryCount, isAirLike, placeText, stopped,
+import { blockAt, cellNow, cellText, DIRECTION_JA, DIRECTIONS, eyeDistance, findItem, guard, inventoryCount, isAirLike, letGo, placeText, stopped,
   StepStopped, USE_REACH, wait, waitUntil, type StepContext, type StepOutcome } from './common.js';
+import { goWith, walkMovements } from './walk.js';
+import pathfinder from 'mineflayer-pathfinder';
 import { BED_HALF_WAIT_MS } from './place.js';
 import { fillFromStand } from './fillStand.js';
 import { firstSolidBetween, liquidAimPoints, rayView } from '../liquidAim.js';
@@ -32,6 +34,16 @@ import { endDragonOf } from '../dragonState.js';
  * The item is the one asked for (`item`), else what the hand holds. What came of it is read back from the world.
  */
 export interface UseArgs { item?: string; at?: Cell; against?: string; entity?: string; /** Gold to piglins only: up to this many ingots in the one hand (utils/huntBarter barterMany). */ count?: number }
+
+const { goals } = pathfinder;
+
+/** A creature is used on from this far (feet to feet); farther, the body walks up to it first. */
+const CREATURE_REACH_M = 4;
+/** The walk up to a creature: at most this long, in legs of at most 3 s (the creature moves; each leg aims where it is now). */
+const CREATURE_APPROACH_MS = 10_000;
+/** What gives milk to a bucket, and how long the milk is waited for after the click (the pack changes when the server's answer comes). */
+const MILK_GIVERS = new Set(['cow', 'mooshroom', 'goat']);
+const MILK_WAIT_MS = 1500;
 
 const BEDS = /_bed$/u;
 const WORKED = /(_door|_trapdoor|_fence_gate|^lever|_button)$/u;
@@ -286,11 +298,25 @@ export async function use(ctx: StepContext, args: UseArgs): Promise<StepOutcome>
     if (!target) return stopped(bot, 'target_not_found', `${args.entity} が近く（16m）にいない`);
     // Gold to a piglin is an exchange, one whole: the offer, the six seconds of looking, and what comes back taken (utils/huntBarter).
     if (name === 'gold_ingot' && target.name === 'piglin') return (args.count ?? 1) > 1 ? barterMany(ctx, target, args.count!) : barterWithPiglin(ctx, target);
-    if (target.position.distanceTo(bot.entity.position) > 4) return stopped(bot, 'out_of_reach', `${target.name}（${cellText(cellOf(target.position))}）に届かない（${target.position.distanceTo(bot.entity.position).toFixed(1)}m）`, cellOf(target.position));
+    // A creature past the reach is walked up to (the way only; nothing dug or laid), not left for the head to walk and ask again.
+    let walked = '';
+    if (target.position.distanceTo(bot.entity.position) > CREATURE_REACH_M) {
+      const from = target.position.distanceTo(bot.entity.position);
+      await approachCreature(ctx, target);
+      walked = `（${from.toFixed(1)}m 離れていたので近づいた）`;
+    }
+    if (target.position.distanceTo(bot.entity.position) > CREATURE_REACH_M) return stopped(bot, 'out_of_reach', `${target.name}（${cellText(cellOf(target.position))}）に届かない（${target.position.distanceTo(bot.entity.position).toFixed(1)}m、${CREATURE_REACH_M}m まで。近づこうとしたが着けなかった）`, cellOf(target.position));
+    const milk = name === 'bucket' && MILK_GIVERS.has(String(target.name)) ? inventoryCount(bot, 'milk_bucket') : null;
     await guard(ctx, Promise.resolve(bot.lookAt(target.position.offset(0, (target.height ?? 1) * 0.6, 0), true)), 1000);
     bot.useOn(target);
     await wait(ctx, 300);
-    return { ok: true, text: `${name ?? '素手'} を ${target.name}（id ${target.id}）に使った`, at: cellOf(target.position) };
+    // The bucket on a cow: whether milk came is read from the pack (the click alone says nothing), so the head is told what is in its hand.
+    if (milk !== null) {
+      const came = await waitUntil(ctx, () => inventoryCount(bot, 'milk_bucket') > milk, MILK_WAIT_MS);
+      if (!came) return stopped(bot, 'not_milked', `バケツを ${target.name}（id ${target.id}）に使ったが牛乳は入らなかった（milk_bucket は ${milk} 個のまま、バケツは ${inventoryCount(bot, 'bucket')} 個）。子の牛かバケツが手に無かった可能性。別の個体でもう一度${walked}`, cellOf(target.position));
+      return { ok: true, text: `バケツを ${target.name}（id ${target.id}）に使って牛乳が入った（milk_bucket ${milk}→${inventoryCount(bot, 'milk_bucket')}、バケツ ${inventoryCount(bot, 'bucket')}）${walked}`, at: cellOf(target.position) };
+    }
+    return { ok: true, text: `${name ?? '素手'} を ${target.name}（id ${target.id}）に使った${walked}`, at: cellOf(target.position) };
   }
   // The air: an eye of ender, a potion, a pearl, a bow drawn elsewhere (shoot).
   if (!args.at) {
@@ -475,6 +501,29 @@ export function isDying(bot: any, entity: any): boolean {
   if (!keys || keys.indexOf('health') < 0) return false;
   const health = entityHealth(bot, entity);
   return health !== null && health <= 0;
+}
+
+/**
+ * Walks up to a creature (the walk's own rules: nothing dug, nothing laid) until it is within reach, for at most CREATURE_APPROACH_MS. Each leg aims where the
+ * creature stands now; a leg that made no headway ends the walk. An interrupt or a stop of the act goes on up; any other failure of the walk is left to the
+ * reach check after it, which says out_of_reach.
+ */
+async function approachCreature(ctx: StepContext, target: any): Promise<void> {
+  const bot = ctx.bot;
+  const navigator = bot.pathfinder as { movements?: unknown; setMovements(movements: unknown): void } | undefined;
+  if (!navigator) return;
+  const until = Math.min(ctx.deadline, Date.now() + CREATURE_APPROACH_MS);
+  const previous = navigator.movements;
+  try {
+    navigator.setMovements(walkMovements(bot, false));
+    while (target.position.distanceTo(bot.entity.position) > CREATURE_REACH_M - 0.5 && Date.now() < until) {
+      const there = target.position, before = bot.entity.position.clone();
+      await goWith(ctx, new goals.GoalNear(there.x, there.y, there.z, 2), Math.max(500, Math.min(3000, until - Date.now())), { opened: [], leaves: 0 });
+      if (bot.entity.position.distanceTo(before) < 0.3) break;
+    }
+  } catch (error) {
+    if (!(error instanceof Error) || /Action interrupted/u.test(error.message) || error.name === 'StepStopped') throw error;
+  } finally { letGo(bot); try { if (previous) navigator.setMovements(previous); } catch { /* kept */ } }
 }
 
 /** A creature by id ("123") or by name, the nearest within 16 m. */

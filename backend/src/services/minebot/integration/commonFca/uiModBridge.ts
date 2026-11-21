@@ -4,6 +4,7 @@ type BodyPlanTree = Omit<BodyPlanView, 'revision'> & { revision?: number };
 import type { CommonFcaObserver } from './controlLoop.js';
 import type { MinecraftControlCommand as Command, MinecraftControlReceipt as Receipt } from './minecraftControlContract.js';
 import { createUiModPusher } from '../uiModPush.js';
+import type { QueueSnapshot } from '../CompanionBodyClient.js';
 import { stepLabel, type StepLike } from '../../utils/actLabel.js';
 
 /**
@@ -17,6 +18,10 @@ import { stepLabel, type StepLike } from '../../utils/actLabel.js';
  * With a plan (design mb-llm-centric 2.7: `BodyTaskContext.plan`) the task tab shows the plan tree nested
  * (`hierarchicalSubTasks` with `children`, as the mod v2 draws it), the node worked on now as `currentSubTaskId`, and the running
  * act's steps as that node's children ("the next moves"). Without one, the commands as a flat list, as before.
+ *
+ * Request queue: her mind keeps the list of requests (what is asked, in what order, which one runs, which wait or are held). The bridge reads it from her mind
+ * every 2 seconds (at once after a control of the mod) and adds it to the `/task_list` push as `queue`; the `tasks` of that push keep their old shape, so an
+ * older mod draws what it drew before.
  *
  * Task queue: a running item shows its hands under the plan node the item is for (`queue.node`), not under whatever the plan's current node
  * is; the items that wait show under their own nodes as pending. The log line of a `/task` push also says how many items run and wait.
@@ -35,6 +40,9 @@ const MAX_PLAN_DEPTH = 4;
 const MAX_NODE_TEXT = 120;
 const MAX_RULE_TEXT = 80;
 const MAX_RULES = 4;
+/** How often her mind's request queue is read; after this many reads in a row that failed (an older mind has none), only one in ten is tried. */
+const QUEUE_POLL_MS = 2000;
+const QUEUE_FAILS_BEFORE_SLOW = 5;
 
 type StepStatus = 'in_progress' | 'completed' | 'error';
 type TreeStatus = StepStatus | 'pending';
@@ -59,6 +67,8 @@ export interface TreeNode {
   where?: string; doneWhen?: string; note?: string; forbid?: string[]; caution?: string[];
 }
 
+export interface QueueSource { snapshot(since?: number): Promise<QueueSnapshot | { rev: number; unchanged: true } | null> }
+
 export interface UiModBridgeOptions {
   /** The UI mod's origin (it differs per world, so it is read on every push). */
   baseUrl: () => string;
@@ -66,6 +76,8 @@ export interface UiModBridgeOptions {
   now?: () => number;
   timeoutMs?: number;
   log?: (line: string) => void;
+  /** Her mind's request queue (the head's `GET /v1/body/minecraft/queue`); `attachQueue` gives it later. */
+  queue?: QueueSource;
   /** The body, for the act's step events (`minebotActStep`); absent, an act shows its steps as asked, without their progress. */
   source?: { on(event: string, listener: (...args: any[]) => void): unknown; removeListener?(event: string, listener: (...args: any[]) => void): unknown };
 }
@@ -178,12 +190,19 @@ export class CommonFcaUiModBridge implements CommonFcaObserver {
   private logChain: Promise<void> = Promise.resolve();
   private idleTimer?: ReturnType<typeof setInterval>;
   private closed = false;
+  private queueSource?: QueueSource;
+  private queueState: QueueSnapshot | null = null;
+  private queueTimer?: ReturnType<typeof setInterval>;
+  private queueReading = false;
+  private queueFails = 0;
+  private queueTick = 0;
   private readonly push: (route: string, value: unknown) => Promise<void>;
   private readonly now: () => number;
   private readonly onActStep = (event: { startedAt?: number; index?: number; status?: string; detail?: string }) => this.actStep(event);
 
   constructor(private readonly options: UiModBridgeOptions) {
     this.now = options.now ?? Date.now;
+    this.queueSource = options.queue;
     this.push = createUiModPusher(options.baseUrl, options.timeoutMs ?? 2000, options.fetcher, (route, status, value) => this.pushed(route, status, value));
   }
 
@@ -192,15 +211,60 @@ export class CommonFcaUiModBridge implements CommonFcaObserver {
     if (this.closed || this.idleTimer) return;
     this.idleTimer = setInterval(() => this.sweep(), 5000);
     this.idleTimer.unref();
+    this.queueTimer = setInterval(() => { void this.readQueue(); }, QUEUE_POLL_MS);
+    this.queueTimer.unref();
+    void this.readQueue(true);
     try { this.options.source?.on('minebotActStep', this.onActStep); } catch { /* the steps' progress is optional */ }
     void this.pushState();
   }
 
   stop(): void {
     this.closed = true;
-    clearInterval(this.idleTimer); clearTimeout(this.logTimer);
+    clearInterval(this.idleTimer); clearInterval(this.queueTimer); clearTimeout(this.logTimer);
     try { this.options.source?.removeListener?.('minebotActStep', this.onActStep); } catch { /* gone */ }
-    this.task = null; this.logs = [];
+    this.task = null; this.logs = []; this.queueState = null;
+  }
+
+  // ===== Request queue (her mind keeps it; the bridge shows it) =====
+
+  /** Where the queue is read from (the body's connection to her mind exists after the bridge does). */
+  attachQueue(source: QueueSource): void {
+    this.queueSource = source;
+    void this.readQueue(true);
+  }
+
+  /** The queue as last read, or null (not read yet, or her mind has none). */
+  queueView(): QueueSnapshot | null { return this.queueState; }
+
+  /**
+   * A control of the mod was answered by her mind: the queue it answered with is shown at once (a revision older than the one shown is not taken); with
+   * none, the queue is read again now.
+   */
+  queueChanged(queue?: QueueSnapshot): void {
+    if (this.closed) return;
+    if (!queue) { void this.readQueue(true); return; }
+    if (this.queueState && queue.rev < this.queueState.rev) return;
+    this.queueState = queue; this.queueFails = 0;
+    void this.push('/task_list', this.taskList());
+  }
+
+  private async readQueue(force = false): Promise<void> {
+    const source = this.queueSource;
+    if (this.closed || !source || this.queueReading) return;
+    // An older mind has no queue: after a few failed reads in a row the poll slows down (a read that works brings it back).
+    this.queueTick++;
+    if (!force && this.queueFails >= QUEUE_FAILS_BEFORE_SLOW && this.queueTick % 10 !== 0) return;
+    this.queueReading = true;
+    try {
+      const answer = await source.snapshot(this.queueState?.rev).catch(() => null);
+      if (this.closed) return;
+      if (!answer) { this.queueFails++; return; }
+      this.queueFails = 0;
+      if ('unchanged' in answer) return;
+      if (this.queueState && answer.rev === this.queueState.rev && JSON.stringify(answer) === JSON.stringify(this.queueState)) return;
+      this.queueState = answer;
+      void this.push('/task_list', this.taskList());
+    } finally { this.queueReading = false; }
   }
 
   // ===== The control loop's view =====
@@ -291,13 +355,15 @@ export class CommonFcaUiModBridge implements CommonFcaObserver {
   currentTaskId(): string | null { return this.task?.current ? this.task.id : null; }
 
   /** Where the mod would read the queue from, for `GET /task_list`. */
-  taskList(): { tasks: unknown[]; emergencyTask: null; currentTaskId: string | null; currentTaskTree?: unknown } {
+  taskList(): { tasks: unknown[]; emergencyTask: null; currentTaskId: string | null; currentTaskTree?: unknown; queue?: QueueSnapshot } {
     const task = this.task;
+    const queue = this.queueState;
     return {
       tasks: task?.current ? [{ id: task.id, goal: task.goal, status: 'executing', createdAt: task.startedAt }] : [],
       emergencyTask: null,
       currentTaskId: task?.current ? task.id : null,
       ...(task ? { currentTaskTree: this.tree(task) } : {}),
+      ...(queue ? { queue: { rev: queue.rev, autoRun: queue.autoRun, entries: queue.entries, recent: queue.recent } } : {}),
     };
   }
 

@@ -1,3 +1,6 @@
+import { randomUUID } from 'node:crypto';
+import type { QueueArgs, QueueEntryView, QueueOp, QueuePlacement, QueueReply, QueueSnapshot } from '../CompanionBodyClient.js';
+
 /**
  * What ShannonUIMod's buttons mean for the common FCA body.
  *
@@ -27,7 +30,7 @@ export const COMMAND_WORDS: Record<BotCommand, string> = {
   STOP: '止まって', FOLLOW: 'ついてきて', COME: 'こっちに来て', RESUME: '続けて', CANCEL: '今の作業をやめて',
 };
 
-export interface UiControlResult { success: boolean; result: string; status?: number }
+export interface UiControlResult { success: boolean; result: string; status?: number; queue?: QueueSnapshot }
 
 export interface FcaUiControls {
   command(command: BotCommand, sender: string): Promise<UiControlResult>;
@@ -39,6 +42,8 @@ export interface FcaUiControls {
   taskAction(action: 'delete' | 'prioritize', taskId: string, sender?: string): Promise<UiControlResult>;
   /** The task list the mod can read (`GET /task_list`). */
   taskList(): unknown;
+  /** One operation on the request queue of her mind (the mod's queue tab). */
+  queueAction(op: QueueOp, args: QueueArgs, sender?: string): Promise<UiControlResult>;
 }
 
 export interface FcaUiControlsOptions {
@@ -59,11 +64,29 @@ export interface FcaUiControlsOptions {
    * reached (or this body cannot). Absent: a cancel is said to her as a message, as before.
    */
   stopTask?(taskId: string): Promise<{ stopped: string[]; open: number } | null>;
+  /**
+   * One operation on the request queue her mind keeps; null when her mind could not be reached. Absent: this body has no queue (an older mind), and the
+   * buttons mean what they meant before.
+   */
+  queue?(op: QueueOp, args: QueueArgs): Promise<QueueReply | null>;
+  /** The queue as last read (what the mod is shown), to tell the running request and the order. */
+  queueView?(): QueueSnapshot | null;
+  /** An operation was answered: the queue it answered with (or none: read it again now), so the mod is shown it at once. */
+  queueChanged?(queue?: QueueSnapshot): void;
   /** One content-free line per control received and per result (the task ids cut to 12 characters, no text of hers or his). */
   log?(line: string): void;
 }
 
 const NO_MIND = 'いま心と話せないよ。';
+const QUEUE_REFUSALS: Record<string, { status: number; text: string }> = {
+  not_found: { status: 404, text: 'その依頼は列に見つからないよ。' },
+  bad_state: { status: 409, text: '今の状態ではできないよ。' },
+  running: { status: 409, text: '走っている依頼にはできないよ。先にやめてね。' },
+  queue_full: { status: 409, text: '列がいっぱいだよ（待ちは 20 件まで）。' },
+  invalid: { status: 400, text: '依頼の指定が正しくないよ。' },
+};
+const PLACEMENTS: readonly string[] = ['end', 'next', 'now'];
+const MAX_GOAL = 120;
 const UNKNOWN_PLAYER = '誰が言っているのか分からないよ。ゲーム内チャットで話しかけてね。';
 
 export function createFcaUiControls(options: FcaUiControlsOptions): FcaUiControls {
@@ -94,6 +117,35 @@ export function createFcaUiControls(options: FcaUiControlsOptions): FcaUiControl
     return { success: true, result: reply.stopped.length ? 'stopped' : 'nothing was running' };
   };
 
+  const entries = (): QueueEntryView[] => [...(options.queueView?.()?.entries ?? [])].sort((a, b) => a.pos - b.pos);
+  const runningEntry = (): QueueEntryView | undefined => entries().find(entry => entry.state === 'running');
+  /** The queue's id of what the mod names: an entry's own id, or the id of the task an entry runs (the old task list's row). */
+  const entryIdOf = (id: string): string => entries().find(entry => entry.id === id || entry.taskId === id)?.id ?? id;
+
+  /** One operation to her mind, logged content-free. Null: her mind could not be reached. */
+  const queueRun = async (op: QueueOp, args: QueueArgs): Promise<QueueReply | null> => {
+    let reply: QueueReply | null = null;
+    try { reply = options.queue ? await options.queue(op, args) : null; } catch { reply = null; }
+    say(`UI_MOD queue op=${op} id=${short(args.id)} reached=${reply ? 1 : 0} code=${reply?.code ?? '-'}`);
+    if (reply) { try { options.queueChanged?.(reply.queue); } catch { /* a view never fails an operation */ } }
+    return reply;
+  };
+  const queueResult = (reply: QueueReply | null): UiControlResult => {
+    if (!reply) return { success: false, result: NO_MIND, status: 503 };
+    if (reply.ok) return { success: true, result: reply.waiting === 'body' ? '体の準備ができたら始めるよ。' : '受け付けたよ。', ...(reply.queue ? { queue: reply.queue } : {}) };
+    const refusal = QUEUE_REFUSALS[reply.code];
+    return { success: false, result: refusal?.text ?? `できなかったよ（${reply.code}）。`, status: refusal?.status ?? 409, ...(reply.queue ? { queue: reply.queue } : {}) };
+  };
+  /** A request taken off the list: one that runs is cancelled first (the commands stop at once), then removed from the history too. */
+  const deleteEntry = async (id: string): Promise<QueueReply | null> => {
+    const reply = await queueRun('delete', { id });
+    if (reply?.code !== 'running') return reply;
+    options.abortActive();
+    const cancelled = await queueRun('cancel', { id });
+    if (cancelled?.ok) await queueRun('delete', { id });
+    return cancelled;
+  };
+
   /** `tried`: a cancel whose commands were aborted and whose direct stop was asked already (it was not taken), with the number aborted. */
   const command = async (cmd: BotCommand, sender: string, tried?: { aborted: number }): Promise<UiControlResult> => {
     const stands = cmd === 'STOP' || cmd === 'CANCEL';
@@ -103,6 +155,14 @@ export function createFcaUiControls(options: FcaUiControlsOptions): FcaUiControl
     if (cmd === 'CANCEL' && current && !tried) {
       const stopped = await direct(current);
       if (stopped) return ended(`command ${cmd}`, 'direct', stopped);
+    }
+    // With her mind's queue: stop holds the whole list, resume starts it (the words said to her are the way of an older mind).
+    if (options.queue && !tried && (cmd === 'STOP' || cmd === 'RESUME')) {
+      const reply = await queueRun(cmd === 'STOP' ? 'stop' : 'start', {});
+      if (reply) {
+        if (reply.ok) options.tell(cmd === 'STOP' ? '止まったよ。' : '続けるよ。');
+        return ended(`command ${cmd}`, 'queue', queueResult(reply));
+      }
     }
     const refused = await speak(sender || onlyHuman() || '', COMMAND_WORDS[cmd]);
     if (!refused) return ended(`command ${cmd}`, 'mind', { success: true, result: 'sent to her mind' });
@@ -125,8 +185,24 @@ export function createFcaUiControls(options: FcaUiControlsOptions): FcaUiControl
       return command(enabled ? 'FOLLOW' : 'STOP', name);
     },
     async taskAction(action, taskId, sender) {
-      if (action === 'prioritize') return { success: false, result: 'her mind decides the order of work', status: 409 };
       const current = options.currentTaskId();
+      if (options.queue) {
+        const id = entryIdOf(taskId);
+        const known = entries().some(entry => entry.id === id);
+        if (action === 'prioritize') {
+          // Next: right behind the running one, ahead of everything else that waits.
+          const waiting = entries().filter(entry => entry.state !== 'running');
+          if (!known || !waiting.length) return ended('task_prioritize', 'none', { success: false, result: QUEUE_REFUSALS.not_found.text, status: 404 });
+          if (waiting[0].id === id) return ended('task_prioritize', 'queue', { success: true, result: '次に走るよ。' });
+          return ended('task_prioritize', 'queue', queueResult(await queueRun('move', { id, before: waiting[0].id })));
+        }
+        // The old row of the running task (not in the queue's list) is taken the way below.
+        if (known || current !== taskId) {
+          say(`UI_MOD task_delete received task=${short(taskId)} entry=${short(id)} known=${known ? 1 : 0}`);
+          return ended('task_delete', 'queue', queueResult(await deleteEntry(id)));
+        }
+      }
+      if (action === 'prioritize') return { success: false, result: 'her mind decides the order of work', status: 409 };
       say(`UI_MOD task_delete received task=${short(taskId)} current=${short(current)} matched=${current === taskId ? 1 : 0}`);
       if (!current || current !== taskId) return ended('task_delete', 'none', { success: false, result: 'task not found', status: 404 });
       // The commands stop first; her mind's stop of the task needs no player's name, only the words said to her do.
@@ -136,6 +212,28 @@ export function createFcaUiControls(options: FcaUiControlsOptions): FcaUiControl
       const name = senderOr(sender);
       if (!name) return ended('task_delete', 'none', { success: false, result: UNKNOWN_PLAYER, status: 409 });
       return command('CANCEL', name, { aborted });
+    },
+    async queueAction(op, args) {
+      say(`UI_MOD queue_action ${op} received id=${short(args.id)}`);
+      if (!options.queue) return ended(`queue_${op}`, 'none', { success: false, result: 'her mind has no request queue', status: 501 });
+      const id = args.id ? entryIdOf(args.id) : undefined;
+      const invalid = (what: string): UiControlResult => ended(what, 'none', { success: false, result: QUEUE_REFUSALS.invalid.text, status: 400 });
+      if (op === 'add') {
+        const goal = typeof args.goal === 'string' ? args.goal.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, MAX_GOAL) : '';
+        if (!goal || (args.placement && !PLACEMENTS.includes(args.placement))) return invalid('queue_add');
+        // A button pressed twice is one request: the id is kept by her mind.
+        return ended('queue_add', 'queue', queueResult(await queueRun('add', { goal, placement: (args.placement ?? 'end') as QueuePlacement,
+          requestId: args.requestId || `ui-mod:${randomUUID()}` })));
+      }
+      if (op === 'stop') { options.abortActive(); return ended('queue_stop', 'queue', queueResult(await queueRun('stop', {}))); }
+      if ((op === 'move' || op === 'delete' || op === 'resume') && !id) return invalid(`queue_${op}`);
+      if (op === 'delete') return ended('queue_delete', 'queue', queueResult(await deleteEntry(id!)));
+      // What puts the running request down stops the commands first, as the stop and the cancel buttons do.
+      const running = runningEntry();
+      const putsDown = op === 'cancel' || op === 'hold' ? (!id ? !!running : running?.id === id) : op === 'start' ? !!id && !!running && running.id !== id : false;
+      if (putsDown) options.abortActive();
+      return ended(`queue_${op}`, 'queue', queueResult(await queueRun(op, { ...(id ? { id } : {}),
+        ...(op === 'move' ? { before: args.before ? entryIdOf(args.before) : null } : {}) })));
     },
     taskList: () => options.taskList(),
   };

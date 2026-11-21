@@ -9,6 +9,7 @@ const log = createLogger('Minebot:HTTP');
 import { EventReactionSystem } from '../eventReaction/EventReactionSystem.js';
 import type { MinebotTaskRuntime } from '../runtime/MinebotTaskRuntime.js';
 import { isPlayerName, parseBotCommand, type FcaUiControls, type UiControlResult } from '../integration/commonFca/uiModControls.js';
+import type { QueueOp } from '../integration/CompanionBodyClient.js';
 import { SkillLoader } from '../skills/SkillLoader.js';
 import { CustomBot } from '../types.js';
 import {
@@ -46,6 +47,7 @@ export interface MinebotHttpServerOptions {
     settingsLocked?: boolean;
 }
 
+const QUEUE_OPS: readonly string[] = ['add', 'delete', 'move', 'start', 'stop', 'cancel', 'hold', 'resume'];
 const SETTING_PATHS = ['/constant_skill_switch', '/reaction_setting_update', '/reaction_settings_reset'];
 
 /**
@@ -137,7 +139,7 @@ export class MinebotHttpServer {
     }
 
     private fcaReply(res: any, result: UiControlResult): void {
-        res.status(result.status ?? (result.success ? 200 : 400)).json({ success: result.success, result: result.result });
+        res.status(result.status ?? (result.success ? 200 : 400)).json({ success: result.success, result: result.result, ...(result.queue ? { queue: result.queue } : {}) });
     }
 
     /** What the FCA body cannot do at all (the settings of the old runtime): said once, so the mod does not retry. */
@@ -450,6 +452,29 @@ export class MinebotHttpServer {
             }
         });
 
+        // The request queue of her mind (the mod's queue tab): one route for every operation. Only the FCA body has it; the old runtime answers 404.
+        this.app.post('/queue', async (req: any, res: any) => {
+            if (!this.fca) return res.status(404).json({ success: false, result: 'not supported' });
+            const { op, id, before, goal, placement, requestId, sender } = (req.body ?? {}) as Record<string, unknown>;
+            if (typeof op !== 'string' || !QUEUE_OPS.includes(op as QueueOp)) return res.status(400).json({ success: false, result: 'op is required' });
+            if (placement !== undefined && placement !== null && placement !== '' && placement !== 'end' && placement !== 'next' && placement !== 'now') {
+                return res.status(400).json({ success: false, result: 'placement is end, next or now' });
+            }
+            try {
+                this.fcaReply(res, await this.fca.queueAction(op as QueueOp, {
+                    ...(typeof id === 'string' && id ? { id: id.slice(0, 64) } : {}),
+                    ...(typeof before === 'string' ? { before: before.slice(0, 64) } : before === null ? { before: null } : {}),
+                    ...(typeof goal === 'string' ? { goal } : {}),
+                    ...(placement === 'end' || placement === 'next' || placement === 'now' ? { placement } : {}),
+                    ...(typeof requestId === 'string' && requestId ? { requestId: requestId.slice(0, 64) } : {}),
+                }, isPlayerName(sender) ? sender : undefined));
+            } catch (error) {
+                const httpError = new HttpServerError('/queue', 500, error as Error);
+                log.error('/queue エラー', httpError);
+                res.status(500).json({ success: false, result: httpError.message });
+            }
+        });
+
         // タスク削除エンドポイント
         this.app.post('/task_delete', async (req: any, res: any) => {
             if (this.fca) return this.fcaTaskAction(req, res, 'delete');
@@ -502,7 +527,13 @@ export class MinebotHttpServer {
         // タスク続行エンドポイント（ShannonUI Mod の「続行」ボタンから）
         this.app.post('/task_continue', async (req: any, res: any) => {
             if (this.fca) {
-                const sender = (req.body ?? {}).sender;
+                const { sender, taskId } = (req.body ?? {}) as { sender?: unknown; taskId?: unknown };
+                // A request named: that one is resumed (from held or stopped). None: the list is started (the first that waits begins).
+                if (typeof taskId === 'string' && taskId) {
+                    const resumed = await this.fca.queueAction('resume', { id: taskId.slice(0, 64) }, isPlayerName(sender) ? sender : undefined);
+                    // Her mind has no queue or could not be reached: the button means what it meant before.
+                    if (resumed.status !== 501 && resumed.status !== 503) return this.fcaReply(res, resumed);
+                }
                 // The mod sends no name here: with exactly one other player on the server it is that player.
                 return this.fcaReply(res, await this.fca.command('RESUME', isPlayerName(sender) ? sender : ''));
             }

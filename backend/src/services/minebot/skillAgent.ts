@@ -85,6 +85,8 @@ export class SkillAgent {
   private companionBody: MinebotCompanionBody | null = null;
   private commonFcaBody: CommonFcaControlLoop | null = null;
   private fcaUiBridge: CommonFcaUiModBridge | null = null;
+  /** The body's connection to her mind: the mod's queue controls go through it. */
+  private companionClient: CompanionBodyClient | null = null;
   private readonly commonFca = process.env.MINEBOT_COMMON_FCA === 'on';
 
   constructor(bot: CustomBot) {
@@ -350,6 +352,7 @@ export class SkillAgent {
     }
     const client = new CompanionBodyClient({ baseUrl: settings.url, token, serverId: settings.serverId,
       supportedPrimaryModels: () => supportedCompanionPrimaryModels(config) });
+    this.companionClient = client;
     log.info(`🫀 Companion body mode on ${settings.serverName} (serverId ${settings.serverId})`, 'cyan');
     return new MinebotCompanionBody(this.bot as any, this.taskRuntime, client, {
       serverId: settings.serverId, commonFca: this.commonFca, commonFcaBusy: () => this.commonFcaBody?.busy ?? false,
@@ -381,7 +384,10 @@ export class SkillAgent {
   private wireFcaUiMod(): void {
     const bridge = this.fcaUiBridge;
     const body = this.companionBody;
+    const client = this.companionClient;
     if (!this.commonFca || !bridge || !body) return;
+    // Her mind's request queue is shown to the mod from the bridge, and the mod's queue controls are answered by it.
+    if (client) bridge.attachQueue({ snapshot: since => client.queueSnapshot(since) });
     this.httpServer.setFcaControls(createFcaUiControls({
       say: (speaker, message) => body.answer(speaker, message),
       uuidOf: name => playerUuidByName(this.bot.players as any, name),
@@ -390,6 +396,7 @@ export class SkillAgent {
       currentTaskId: () => bridge.currentTaskId(),
       taskList: () => bridge.taskList(),
       stopTask: taskId => body.stopTask(taskId),
+      ...(client ? { queue: (op, args) => client.queue(op, args), queueView: () => bridge.queueView(), queueChanged: queue => bridge.queueChanged(queue) } : {}),
       log: line => log.info(line),
       tell: message => { speakCompanionReply(this.bot as any, message, { uiModBaseUrl: CONFIG.UI_MOD_BASE_URL, lineLimit: CONFIG.MINECRAFT_CHAT_MAX_CHARS, maxLines: 1 }); },
     }));

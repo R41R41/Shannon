@@ -42,6 +42,35 @@ export type CompanionReportOutcome = 'done' | 'failed' | 'stopped';
 export type CompanionReportCode = 'gave_up' | 'died' | 'error' | 'timeout' | 'queue_full' | 'run_over' | 'cancelled' | 'unsupported' | 'unknown';
 export interface CompanionGained { item: string; count: number }
 
+/** The operations on the request queue the head keeps (docs/minecraft-body-contract.md, `POST /v1/body/minecraft/queue`). */
+export type QueueOp = 'add' | 'delete' | 'move' | 'start' | 'stop' | 'cancel' | 'hold' | 'resume';
+export type QueuePlacement = 'end' | 'next' | 'now';
+export type QueueEntryState = 'queued' | 'running' | 'paused' | 'stopped' | 'done' | 'failed' | 'cancelled';
+export interface QueueEntryView {
+  id: string; seq: number; goal: string; state: QueueEntryState; pos: number; origin: string; taskId?: string; createdAt: string; note?: string;
+}
+export interface QueueSnapshot { rev: number; autoRun: boolean; entries: QueueEntryView[]; recent: QueueEntryView[] }
+export interface QueueArgs { id?: string; before?: string | null; goal?: string; placement?: QueuePlacement; requestId?: string }
+/** The head's answer to an operation: `code` is ok, not_found, bad_state, running, queue_full or invalid; `waiting: 'body'` when the body has no frame yet. */
+export interface QueueReply { ok: boolean; code: string; waiting?: 'body'; queue?: QueueSnapshot }
+
+const QUEUE_STATES: readonly string[] = ['queued', 'running', 'paused', 'stopped', 'done', 'failed', 'cancelled'];
+const plain = (value: unknown, max: number): string => String(value ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, max);
+function queueEntry(value: unknown): QueueEntryView | null {
+  const entry = value as Partial<QueueEntryView> | null;
+  if (!entry || typeof entry.id !== 'string' || !entry.id || !QUEUE_STATES.includes(String(entry.state))) return null;
+  return { id: entry.id.slice(0, 64), seq: Number.isFinite(Number(entry.seq)) ? Number(entry.seq) : 0, goal: plain(entry.goal, 120), state: entry.state as QueueEntryState,
+    pos: Number.isFinite(Number(entry.pos)) ? Number(entry.pos) : 0, origin: plain(entry.origin, 16), createdAt: plain(entry.createdAt, 40),
+    ...(typeof entry.taskId === 'string' && entry.taskId ? { taskId: entry.taskId.slice(0, 64) } : {}), ...(entry.note ? { note: plain(entry.note, 80) } : {}) };
+}
+/** The queue as the head sent it, kept as far as it is well formed (at most 40 waiting and 10 ended lines); null when it is not a queue. */
+export function queueSnapshot(value: unknown): QueueSnapshot | null {
+  const raw = value as { rev?: unknown; autoRun?: unknown; entries?: unknown; recent?: unknown } | null;
+  if (!raw || typeof raw.rev !== 'number' || !Array.isArray(raw.entries)) return null;
+  const list = (items: unknown, max: number) => (Array.isArray(items) ? items : []).map(queueEntry).filter((entry): entry is QueueEntryView => !!entry).slice(0, max);
+  return { rev: raw.rev, autoRun: raw.autoRun === true, entries: list(raw.entries, 40), recent: list(raw.recent, 10) };
+}
+
 export interface CompanionBodyOptions {
   /** Loopback only: the body talks to a companion on the same machine. */
   baseUrl: string;
@@ -58,6 +87,7 @@ const TURN_TIMEOUT_MS = 30_000;
 const EVENT_TIMEOUT_MS = 5_000;
 /** The head answers the stop once the body's acknowledgement came or after about 3 s. */
 const STOP_TIMEOUT_MS = 8_000;
+const QUEUE_TIMEOUT_MS = 8_000;
 const SERVER_ID = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
 const CAUSE = /^[a-z0-9_.-]{1,32}:[a-z0-9_./-]{1,64}$/;
 const REQUEST_ID = /^[0-9a-f-]{36}$/;
@@ -192,6 +222,36 @@ export class CompanionBodyClient {
     const data = await response.json().catch(() => null) as { stopped?: unknown; open?: unknown } | null;
     if (!data || !Array.isArray(data.stopped)) return null;
     return { stopped: data.stopped.filter((id): id is string => typeof id === 'string').slice(0, 8), open: typeof data.open === 'number' ? data.open : 0 };
+  }
+
+  /**
+   * One operation on the head's request queue (the UI mod's queue tab, and the buttons that mean a queue operation). A refusal comes with its `code` too
+   * (a 4xx with a body is an answer, not a failure). Null when the head could not be reached or did not answer in the contract's shape.
+   */
+  async queue(op: QueueOp, args: QueueArgs = {}): Promise<QueueReply | null> {
+    const body = { op, ...(args.id ? { id: args.id } : {}), ...(args.before !== undefined ? { before: args.before } : {}),
+      ...(args.goal !== undefined ? { goal: args.goal.slice(0, 120) } : {}), ...(args.placement ? { placement: args.placement } : {}),
+      ...(args.requestId ? { requestId: args.requestId.slice(0, 64) } : {}) };
+    const response = await this.post('/v1/body/minecraft/queue', body, QUEUE_TIMEOUT_MS).catch(() => null);
+    if (!response) return null;
+    const data = await response.json().catch(() => null) as { ok?: unknown; code?: unknown; waiting?: unknown; queue?: unknown } | null;
+    if (!data || typeof data.code !== 'string') return null;
+    const queue = queueSnapshot(data.queue);
+    return { ok: data.ok === true, code: data.code.slice(0, 32), ...(data.waiting === 'body' ? { waiting: 'body' as const } : {}), ...(queue ? { queue } : {}) };
+  }
+
+  /**
+   * The head's queue. With `since` equal to the head's revision the answer is `{ unchanged: true }` (nothing to draw again). Null when the head could not
+   * be reached or has no queue (an older head answers 404).
+   */
+  async queueSnapshot(since?: number): Promise<QueueSnapshot | { rev: number; unchanged: true } | null> {
+    const query = since !== undefined && Number.isInteger(since) && since >= 0 ? `?since=${since}` : '';
+    const response = await this.fetcher(`${this.baseUrl}/v1/body/minecraft/queue${query}`, { method: 'GET', headers: { authorization: `Bearer ${this.options.token}` },
+      signal: AbortSignal.timeout(QUEUE_TIMEOUT_MS) }).catch(() => null);
+    if (!response?.ok) return null;
+    const data = await response.json().catch(() => null) as { rev?: unknown; unchanged?: unknown } | null;
+    if (data && typeof data.rev === 'number' && data.unchanged === true) return { rev: data.rev, unchanged: true };
+    return queueSnapshot(data);
   }
 
   private post(path: string, body: unknown, timeoutMs: number, signal?: AbortSignal): Promise<Response> {
