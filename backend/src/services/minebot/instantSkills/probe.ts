@@ -42,7 +42,7 @@ const DESCRIPTION = '調べる（読むだけ・決まった計算）。kind: pa
   + 'around（radius 内の生き物と危ないブロック）/ history（at の radius 内の最近の手と止まり）/ scan（読み込み済みの範囲の目印。radius はチャンク）。'
   + 'worksite（target: 目的物、to: 作業位置、retreat: 帰還先。接近・呼吸・取得・逆向きの道を別々に確認）/ '
   + 'frames（要塞のエンドポータルの枠。x・z=探す中心（既定は足）、radius=ブロック16〜128（既定64）。枠が無ければ16ブロック刻みの輪の次に歩く点）/ '
-  + 'gaze（player のマイクラ名。その人の目から視線の先へ線を引き、最初に当たるブロックの名前・座標・当たった面・距離と、その面の外側のマス placeAt（place の at）と against を返す。「この上に置いて」の「この」を知る。player が合わない・空なら断らず、今いる人（近い順 3 人まで）それぞれの視線を gazes に返す。near=ブロックの名前（oak_planks）を足すと、視線の点（当たらなければ視線の線）に近い順にその名前のブロックを数個、位置・視線からの距離・上に置けるか・置く先も返す（見ている物そのものが先頭）。range 既定 ' + GAZE_RANGE.default + '・最大 ' + GAZE_RANGE.max + ' ブロック。読むだけ）/ '
+  + 'gaze（player のマイクラ名。その人の目から視線の先へ線を引き、最初に当たるブロックの名前・座標・当たった面・距離と、その面の外側のマス placeAt（place の at）と against を返す。「この上に置いて」の「この」を知る。player が合わない・空なら断らず、今いる人（近い順 3 人まで）それぞれの視線を gazes に返す。near=ブロックの名前（oak_planks。名前が完全に合う物を先に、無い時だけ名前に含む物。planks で全種）を足すと、視線の点（当たらなければ視線の線）に近い順にその名前のブロックを数個、位置・視線からの距離・上に置けるか・置く先も返す（見ている物そのものが先頭）。range 既定 ' + GAZE_RANGE.default + '・最大 ' + GAZE_RANGE.max + ' ブロック。読むだけ）/ '
   + 'route（to への最短の道を掘る数・置く数つきで見積る。動く前の目安で、go は別の探索で歩くので数は多少ずれる）/ camp（ネザーのブレイズの湧き場と、その3m以内で縁・火の無い野営向きの足場と、湧き場から見えない隠れ場所）。'
   + 'lane（' + LANE_PROJECTION_NOTE + 'spawner の四方向のレーン計画。省略時は近い湧き場。丸石・建築順・支え・生き物・待ち場からの距離と危険。build の standAtCell は cells の足マス参照、group は同じ立ち位置で最大6マス、末尾の walk は from（既定は足）からの歩数、立ち位置なしは全て null。facts 末尾の standFact は standFacts の参照で noStand・blockedByCreature・fireNear。目から4.3以内で視線が通り、火・液体・マグマ・縁を避ける。計画のマスを避け、先行設置が成功した地形も含め四方向・上下1段までを2000マス探索し、歩数・従来順位の順に立ち位置を選ぶ。着けない場合は noStand: unreachable。実地形を確認して go で立ち位置へ→同じ group の place、占有マスは組の末尾で再確認。fireNear は立ち位置なしなら null、安全なら false。読むだけ）。'
   + 'bedsite（target:#id。エンドの現在phase2進入から、実在庫かつ黒曜石12個以内のベッド配置候補・施工セル・立場を読む。初回はpacket_history_pending。施工や起爆はしない）。'
@@ -223,6 +223,12 @@ export async function runProbe(bot: any, input: ProbeInput): Promise<{ success: 
       return answer(probeSight(read, eye, { creature }));
     }
     case 'gaze': {
+      const gazeLeadOf = (g: any) => {
+        const cell = (c: { x: number; y: number; z: number }) => `${c.x},${c.y},${c.z}`;
+        const nearest = g.near?.blocks?.[0];
+        const seen = g.hit && g.block ? `${String(g.block.name).slice(0, 14)}(${cell(g.block.at)})` : g.reason === 'unloaded' ? '読めない' : '何も見ていない';
+        return `${String(g.player).slice(0, 12)}→${seen}${nearest ? `・近い${g.near.match === 'partial' ? String(nearest.name).slice(0, 14) : ''}${nearest.looked ? '＝それ' : `(${cell(nearest.at)})`}` : ''}`;
+      };
       const name = typeof input.player === 'string' ? input.player.trim().replace(/^@/u, '') : '';
       const near = typeof input.near === 'string' && input.near.trim() ? input.near.trim() : null;
       const players = Object.entries(bot.players ?? {}) as Array<[string, any]>;
@@ -251,7 +257,9 @@ export async function runProbe(bot: any, input: ProbeInput): Promise<{ success: 
         const origin = bot.entity?.position;
         const ordered = loaded.sort((a, b) => (origin ? a[1].entity.position.distanceTo(origin) - b[1].entity.position.distanceTo(origin) : 0)).slice(0, 3);
         const gazes = ordered.map(([key, value]) => gazeOf(key, value.entity));
-        const lead = `${name ? 'マイクラ名 ' + name + ' の人は居ない' : '名前が無い'}。${here}。` + (gazes.some(g => g.brief) ? gazes.map(g => `【${g.player}】${g.brief ?? ''}`).join(' ') : 'それぞれの視線：') + '\n';
+        // The history keeps a long answer as its first line cut at 200 characters, so the first line holds every person in one short piece each
+        // (name, the block looked at, the nearest of `near`); the long text follows.
+        const lead = '合う人なし：' + gazes.map(gazeLeadOf).join('／') + '\n' + `${name ? 'マイクラ名 ' + name + ' の人は居ない' : '名前が無い'}。${here}。\n`;
         const body = gazes.map(g => `【${g.player}】${g.brief ? g.text.slice(g.brief.length + 1) : g.text}`).join('\n');
         return answer({ ...(gazes.length === 1 ? gazes[0] : {}), v: 1, kind: 'gaze', text: lead + body, nameMatched: false, asked: name, players: others.map(([key]) => key), gazes } as any);
       }

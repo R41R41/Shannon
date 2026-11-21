@@ -429,7 +429,7 @@ export interface GazeAnswer {
   placeAt?: Cell; against?: GazeFace; above?: Cell; creature?: { id: number; name: string; distance: number };
   reason?: 'none' | 'unloaded'; range?: number;
   /** Only with `near`: the blocks of that name nearest to the look, nearest first (the one looked at directly, if it is of that name, is first). */
-  near?: { name: string; blocks: GazeNearBlock[] };
+  near?: { name: string; match: 'exact' | 'partial'; blocks: GazeNearBlock[] };
   /** Only with `near`: the first line of the text (the nearest block of that name, said short). */
   brief?: string;
 }
@@ -443,16 +443,17 @@ function pointToCell(p: [number, number, number], c: Cell): number {
 }
 
 /**
- * gaze near: the blocks named `name` (exact, or any whose name contains it: "planks" finds oak_planks) within GAZE_NEAR.radius of where the look lands,
- * nearest first. When the look lands on nothing, the line itself is the anchor (sampled every 2 m up to where it ends). A person says "this plank" and
+ * gaze near: the blocks named `name` within GAZE_NEAR.radius of where the look lands, nearest first. A name is matched whole first (oak_planks is not
+ * dark_oak_planks); only when no block has exactly that name does it match any name that contains it ("planks" finds every kind of plank). When the look lands on nothing, the line itself is the anchor (sampled every 2 m up to where it ends). A person says "this plank" and
  * looks a little off; the nearest plank to the look is the one meant, and the body reads that by geometry so the head need not read the map for it.
  */
-function gazeNearBlocks(read: BlockReader, name: string, eye: [number, number, number], dir: [number, number, number], hitAt: number | null, lineEnd: number): { name: string; blocks: GazeNearBlock[] } {
+function gazeNearBlocks(read: BlockReader, name: string, eye: [number, number, number], dir: [number, number, number], hitAt: number | null, lineEnd: number): { name: string; match: 'exact' | 'partial'; blocks: GazeNearBlock[] } {
   const wanted = name.trim().toLowerCase().replace(/^minecraft:/u, '');
   const anchors: Array<[number, number, number]> = [];
   if (hitAt !== null) anchors.push([eye[0] + dir[0] * hitAt, eye[1] + dir[1] * hitAt, eye[2] + dir[2] * hitAt]);
   else for (let t = 1; t <= lineEnd; t += 2) anchors.push([eye[0] + dir[0] * t, eye[1] + dir[1] * t, eye[2] + dir[2] * t]);
   const found = new Map<string, GazeNearBlock>();
+  const exactKeys = new Set<string>();
   const radius = GAZE_NEAR.radius;
   for (const a of anchors) {
     for (let x = Math.floor(a[0] - radius); x <= Math.floor(a[0] + radius); x++) for (let y = Math.floor(a[1] - radius); y <= Math.floor(a[1] + radius); y++) for (let z = Math.floor(a[2] - radius); z <= Math.floor(a[2] + radius); z++) {
@@ -466,10 +467,12 @@ function gazeNearBlocks(read: BlockReader, name: string, eye: [number, number, n
       if (best > radius) continue;
       const above = read(x, y + 1, z);
       found.set(k, { name: block.name, at: cell, distance: round1(best), placeAt: { x, y: y + 1, z }, free: !!above && !solidOf(above) && !isWater(above) && !isLava(above), looked: false });
+      if (block.name === wanted) exactKeys.add(k);
     }
   }
-  const blocks = [...found.values()].sort((p, q) => p.distance - q.distance || p.at.y - q.at.y || p.at.x - q.at.x || p.at.z - q.at.z).slice(0, GAZE_NEAR.count);
-  return { name: wanted, blocks };
+  const match = exactKeys.size > 0 ? 'exact' as const : 'partial' as const;
+  const blocks = [...found.entries()].filter(([k]) => match === 'partial' || exactKeys.has(k)).map(([, b]) => b).sort((p, q) => p.distance - q.distance || p.at.y - q.at.y || p.at.x - q.at.x || p.at.z - q.at.z).slice(0, GAZE_NEAR.count);
+  return { name: wanted, match, blocks };
 }
 
 /** The unit vector a look has (mineflayer's yaw and pitch): yaw 0 is north (-z), pitch up is +y. */
@@ -514,9 +517,9 @@ export function probeGaze(read: BlockReader, input: GazeInput): GazeAnswer {
   // The decisive fact is the first line: a long answer is kept in the history as its first 200 characters, the rest shown once.
   const [first, second] = near.blocks;
   const brief = first
-    ? `視線に一番近い ${near.name} は ${at(first.at)}（${first.looked ? '見ている物そのもの' : `視線から ${first.distance}m`}、${first.free ? `上に置ける。置く先 ${at(first.placeAt)}` : '上はふさがっている'}）${second ? `。次は ${at(second.at)} ${second.distance}m` : ''}`
+    ? `${near.match === 'exact' ? `視線に一番近い ${near.name}` : `${near.name} という名前のブロックは無く、名前に ${near.name} を含む物で視線に一番近い ${first.name}`} は ${at(first.at)}（${first.looked ? '見ている物そのもの' : `視線から ${first.distance}m`}、${first.free ? `上に置ける。置く先 ${at(first.placeAt)}` : '上はふさがっている'}）${second ? `。次は ${at(second.at)} ${second.distance}m` : ''}`
     : `視線の ${GAZE_NEAR.radius}m 以内に ${near.name} は無い`;
-  const list = near.blocks.map(b => `${at(b.at)} ${b.looked ? '見ている物そのもの' : `視線から ${b.distance}m`}・${b.free ? `上に置ける（置く先 ${at(b.placeAt)}）` : '上はふさがっている'}`).join('、');
+  const list = near.blocks.map(b => `${near.match === 'partial' ? b.name + ' ' : ''}${at(b.at)} ${b.looked ? '見ている物そのもの' : `視線から ${b.distance}m`}・${b.free ? `上に置ける（置く先 ${at(b.placeAt)}）` : '上はふさがっている'}`).join('、');
   return { ...answer, brief, text: `${brief}\n${answer.text}${first ? `。視線の近くの ${near.name}（近い順）：${list}` : ''}`, near };
 }
 

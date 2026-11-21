@@ -251,3 +251,71 @@ describe('the probe skill takes near as its last parameter (runImpl is positiona
     expect(JSON.parse(out.result).near.blocks[0].at).toEqual({ x: 3, y: 64, z: 0 });
   });
 });
+
+describe('gaze near: a whole name is matched before a part of a name', () => {
+  const eye: [number, number, number] = [0.5, 65.62, 0.5];
+  const DARK: MapBlock = { name: 'dark_oak_planks', solid: true };
+  const cells = (list: Array<[number, number, number, MapBlock]>) => world((x, y, z) => list.find(c => c[0] === x && c[1] === y && c[2] === z)?.[3] ?? flat(y));
+  it('oak_planks is first when a dark_oak_planks is nearer the look; the answer says the name matched whole', () => {
+    const read = cells([[3, 64, 5, PLANKS], [7, 64, 0, DARK]]);
+    const answer = probeGaze(read, { player: 'a', eye, ...lookAt(eye, [6.5, 64, 0.5]), near: 'oak_planks' });
+    expect(answer.near!.match).toBe('exact');
+    expect(answer.near!.blocks.map(b => b.name)).toEqual(['oak_planks']);
+    expect(answer.near!.blocks[0].at).toEqual({ x: 3, y: 64, z: 5 });
+    expect(answer.brief).toContain('視線に一番近い oak_planks は (3,64,5)');
+  });
+  it('with no oak_planks in range the dark one is returned, and the answer says it is a part of a name', () => {
+    const read = cells([[7, 64, 0, DARK]]);
+    const answer = probeGaze(read, { player: 'a', eye, ...lookAt(eye, [6.5, 64, 0.5]), near: 'oak_planks' });
+    expect(answer.near!.match).toBe('partial');
+    expect(answer.near!.blocks[0]).toMatchObject({ name: 'dark_oak_planks', at: { x: 7, y: 64, z: 0 } });
+    expect(answer.brief).toContain('oak_planks という名前のブロックは無く');
+    expect(answer.brief).toContain('dark_oak_planks は (7,64,0)');
+  });
+  it('"planks" finds every kind of plank', () => {
+    const read = cells([[3, 64, 5, PLANKS], [7, 64, 0, DARK]]);
+    const answer = probeGaze(read, { player: 'a', eye, ...lookAt(eye, [6.5, 64, 0.5]), near: 'planks' });
+    expect(answer.near!.match).toBe('partial');
+    expect(answer.near!.blocks.map(b => b.name).sort()).toEqual(['dark_oak_planks', 'oak_planks']);
+    expect(answer.near!.blocks[0].name).toBe('dark_oak_planks');
+  });
+});
+
+describe('gaze with a name that matches nobody: every person is in the first line (the history keeps a long answer as its first 200 characters)', () => {
+  const stone = { name: 'stone', boundingBox: 'block' }, air = { name: 'air', boundingBox: 'empty' }, planks = { name: 'oak_planks', boundingBox: 'block' };
+  const mk = (): any => {
+    const bot: any = {
+      username: 'Shannon', entity: { position: new Vec3(0.5, 64, 2.5), yaw: 0 }, game: { dimension: 'overworld' },
+      players: { Shannon: { username: 'Shannon', entity: { position: new Vec3(0.5, 64, 2.5) } } },
+      entities: {}, registry: { entitiesByName: {} },
+      blockAt: (p: Vec3) => {
+        const x = Math.floor(p.x), y = Math.floor(p.y), z = Math.floor(p.z);
+        if (Math.abs(x) > 60 || Math.abs(z) > 60) return null;
+        return (x === 3 && y === 64 && z === 0) || (x === 9 && y === 64 && z === 4) ? planks : y < 64 ? stone : air;
+      },
+    };
+    const eyeAt: [number, number, number] = [0.5, 64 + 1.62, 0.5];
+    // Three people at different places, each looking a little off the plank at (3,64,0).
+    for (const [n, x, z, to] of [['Yuu_Seven', 1, 0, [4.6, 64, 2.5]], ['Alexander_16chr', 2, 1, [6.5, 64, 0.5]], ['Rai', 3, 2, [3.5, 65, 0.5]]] as const) {
+      const look = (() => { const e: [number, number, number] = [x + 0.5, 65.62, z + 0.5]; const dx = to[0] - e[0], dy = to[1] - e[1], dz = to[2] - e[2]; return { yaw: Math.atan2(-dx, -dz), pitch: Math.atan2(dy, Math.hypot(dx, dz)) }; })();
+      bot.players[n] = { username: n, entity: { position: new Vec3(x + 0.5, 64, z + 0.5), yaw: look.yaw, pitch: look.pitch } };
+    }
+    void eyeAt;
+    return bot;
+  };
+  for (const withNear of [true, false]) {
+    it(`three people, near ${withNear ? 'given' : 'not given'}: the kept part has each name and the coordinates`, async () => {
+      const json = JSON.parse((await runProbe(mk(), { kind: 'gaze', player: 'ユウ', ...(withNear ? { near: 'oak_planks' } : {}) })).result);
+      expect(json.gazes).toHaveLength(3);
+      const firstLine: string = json.text.split('\n')[0];
+      expect(firstLine.length).toBeLessThanOrEqual(200);
+      const kept = json.text.length > 400 ? firstLine.slice(0, 200) : json.text;
+      for (const g of json.gazes) {
+        expect(kept).toContain(String(g.player).slice(0, 12));
+        if (g.block) expect(kept).toContain(`(${g.block.at.x},${g.block.at.y},${g.block.at.z})`);
+        if (withNear && g.near?.blocks[0] && !g.near.blocks[0].looked) expect(kept).toContain(`(${g.near.blocks[0].at.x},${g.near.blocks[0].at.y},${g.near.blocks[0].at.z})`);
+      }
+      expect(json.text).toContain('今いるのは');
+    });
+  }
+});
