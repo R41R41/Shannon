@@ -25,6 +25,7 @@ export function liveTextTarget(value: string | undefined): LiveTextTarget | null
 
 const TEXT_QUIET_MS = 3_000;
 const MAX_LINE = 400;
+const ORDINARY_MAX_WAIT_MS = 8_000;
 
 /** The voice mouth as the voice session builds it, when that module exists; null otherwise. A variable specifier keeps it optional. */
 export async function loadVoiceMouth(): Promise<LiveVoiceMouth | null> {
@@ -83,8 +84,10 @@ export function createDiscordLiveSpeechSink(client: Pick<Client, 'channels' | 'u
     await load();
     if (!mouth || mouth.state?.().inVoice === false) return null;
     const left = Date.parse(item.expiresAt) - now();
+    // An urgent line (the head sets its life by kind, up to 40 s for the end of a request) waits for as long as the head gave it; an ordinary one at most 8 s.
+    const urgent = item.urgency === 'urgent';
     const said = mouth.say({ text: item.text.slice(0, MAX_LINE), source: `minecraft:live:${item.kind}`, key: `live:${item.kind}`,
-      priority: item.urgency === 'urgent' ? 'high' : 'normal', maxWaitMs: Math.max(1_000, Math.min(8_000, left)) });
+      priority: urgent ? 'high' : 'normal', maxWaitMs: Math.max(1_000, urgent ? left : Math.min(ORDINARY_MAX_WAIT_MS, left)) });
     if (!said.accepted) return said.reason === 'not_in_voice' || said.reason === 'disabled' ? null : { id: item.id, outcome: 'declined', reason: 'busy' };
     const done = await said.done;
     if (done === 'spoken') return { id: item.id, outcome: 'spoken' };

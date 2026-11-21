@@ -124,6 +124,19 @@ describe('the Discord sink', () => {
     expect(d.sent).toEqual([]);
   });
 
+  it('waits for an urgent line as long as its life allows, and for an ordinary one at most 8 s', async () => {
+    const life = (ms: number) => new Date(NOW + ms).toISOString();
+    const wait = async (extra: Partial<LiveSpeechItem>) => {
+      const voice = mouth({ state: () => ({ inVoice: true, humanSpeaking: false, sinceHumanMs: 9000 }) });
+      await make(discord(), { voice }).speak(item('a', extra));
+      return (voice.say as unknown as { mock: { calls: Array<[{ maxWaitMs: number }]> } }).mock.calls[0]![0].maxWaitMs;
+    };
+    expect(await wait({ urgency: 'urgent', expiresAt: life(40_000) })).toBe(40_000);
+    expect(await wait({ urgency: 'urgent', expiresAt: life(500) })).toBe(1_000);
+    expect(await wait({ urgency: 'ordinary', expiresAt: life(15_000) })).toBe(8_000);
+    expect(await wait({ urgency: 'ordinary', expiresAt: life(3_000) })).toBe(3_000);
+  });
+
   it('does not fall to text when the voice mouth is busy or dropped it, but does when she is not in a voice channel', async () => {
     const busy = mouth({ done: 'dropped_busy' });
     expect(await make(discord(), { voice: busy }).speak(item('a'))).toEqual({ id: 'a', outcome: 'declined', reason: 'busy' });
