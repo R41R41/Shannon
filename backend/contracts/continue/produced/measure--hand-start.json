@@ -1,8 +1,8 @@
 {
  "producedBy": "backend/scripts/minecraft-continue-lab-probe.ts",
  "bench": "B",
- "bodyRevision": "036562cebfaf4004055d2ff11d7dbd4ac0e710a6",
- "madeAt": "2026-11-21T16:35:48.173Z",
+ "bodyRevision": "ff0751ef96c83bd5561c888c7015ec3663ebf96a",
+ "madeAt": "2026-11-21T20:24:19.470Z",
  "answers": "measure/hand-start",
  "fixtureSha256": "58a55f6c40ffcac5f019dbc169ed1d848527a873493497131569ed72814dc4e1",
  "output": {
@@ -12,12 +12,12 @@
     "command": "lab:q2",
     "hand": 1,
     "life": 1,
-    "bodyBoot": "bb-6ab66c4d",
+    "bodyBoot": "bb-55be8315",
     "headBoot": "hb-lab",
-    "obsSeq": 224,
-    "obsAt": "2026-11-21T16:35:47.213Z"
+    "obsSeq": 226,
+    "obsAt": "2026-11-21T20:24:18.486Z"
    },
-   "at": "2026-11-21T16:35:47.244Z",
+   "at": "2026-11-21T20:24:18.525Z",
    "pos": {
     "x": 0,
     "y": 100,
@@ -29,26 +29,26 @@
    "inventory": "",
    "holder": {
     "kind": "command",
-    "actionId": "16d810dd-133c-4f23-bcc2-bd0cd5693e72",
+    "actionId": "3f93d480-9fc1-4297-aa98-bcd0be99d79d",
     "command": "lab:q2",
     "life": 1,
-    "since": "2026-11-21T16:35:47.241Z"
+    "since": "2026-11-21T20:24:18.519Z"
    },
    "lastOps": []
   },
   "bodyTimes": {
-   "acceptedAt": "2026-11-21T16:35:47.236Z",
-   "startedAt": "2026-11-21T16:35:47.239Z",
-   "lockAt": "2026-11-21T16:35:47.241Z",
-   "firstMotorAt": "2026-11-21T16:35:47.547Z",
+   "acceptedAt": "2026-11-21T20:24:18.514Z",
+   "startedAt": "2026-11-21T20:24:18.518Z",
+   "lockAt": "2026-11-21T20:24:18.519Z",
+   "firstMotorAt": "2026-11-21T20:24:19.182Z",
    "motorOps": 1,
-   "endedAt": "2026-11-21T16:35:48.157Z"
+   "endedAt": "2026-11-21T20:24:19.443Z"
   },
   "unit": {
    "goal": "done",
    "end": "finished",
    "released": true,
-   "startedAt": "2026-11-21T16:35:47.236Z"
+   "startedAt": "2026-11-21T20:24:18.515Z"
   }
  }
 }

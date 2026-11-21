@@ -1,8 +1,8 @@
 {
  "producedBy": "backend/scripts/minecraft-continue-lab-probe.ts",
  "bench": "B",
- "bodyRevision": "036562cebfaf4004055d2ff11d7dbd4ac0e710a6",
- "madeAt": "2026-11-21T16:37:24.941Z",
+ "bodyRevision": "ff0751ef96c83bd5561c888c7015ec3663ebf96a",
+ "madeAt": "2026-11-21T20:26:00.416Z",
  "answers": null,
  "fixtureSha256": null,
  "output": {
@@ -11,18 +11,18 @@
     "trial": 1,
     "reflex": {
      "capability": "floor-melee",
-     "target": 69,
+     "target": 46,
      "shieldUp": true
     },
     "handover": {
      "from": "floor-melee",
-     "target": 69,
-     "waitedMs": 3,
-     "reflexSettledAt": "2026-11-21T16:36:49.179Z",
+     "target": 46,
+     "waitedMs": 2,
+     "reflexSettledAt": "2026-11-21T20:25:24.457Z",
      "confirmed": true,
      "shield": "kept"
     },
-    "sentToLockMs": 16,
+    "sentToLockMs": 19,
     "notes": {
      "reserve": {
       "command": "lab:q10",
@@ -37,7 +37,7 @@
       "reserved": true,
       "reflex": "floor-melee",
       "kind": "motor_state",
-      "at": "2026-11-21T16:36:49.178Z"
+      "at": "2026-11-21T20:25:24.457Z"
      },
      "stop": {
       "command": "lab:q10",
@@ -51,7 +51,7 @@
       "deactivatedSince": 0,
       "reflex": "floor-melee",
       "kind": "motor_state",
-      "at": "2026-11-21T16:36:49.179Z"
+      "at": "2026-11-21T20:25:24.457Z"
      },
      "claim": {
       "command": "lab:q10",
@@ -66,7 +66,7 @@
       "confirmed": true,
       "result": "kept",
       "kind": "motor_state",
-      "at": "2026-11-21T16:36:49.181Z"
+      "at": "2026-11-21T20:25:24.459Z"
      },
      "first_op": {
       "command": "lab:q10",
@@ -80,7 +80,7 @@
       "deactivatedSince": 0,
       "op": "setMovements",
       "kind": "motor_state",
-      "at": "2026-11-21T16:36:49.185Z"
+      "at": "2026-11-21T20:25:24.465Z"
      }
     },
     "outcome": "completed",
@@ -88,7 +88,7 @@
      "goal": "done",
      "end": "finished",
      "released": true,
-     "startedAt": "2026-11-21T16:36:49.178Z"
+     "startedAt": "2026-11-21T20:25:24.456Z"
     },
     "hitsTaken": 0
    },
@@ -96,18 +96,18 @@
     "trial": 2,
     "reflex": {
      "capability": "floor-melee",
-     "target": 78,
+     "target": 55,
      "shieldUp": true
     },
     "handover": {
      "from": "floor-melee",
-     "target": 78,
-     "waitedMs": 2,
-     "reflexSettledAt": "2026-11-21T16:36:55.866Z",
+     "target": 55,
+     "waitedMs": 3,
+     "reflexSettledAt": "2026-11-21T20:25:31.170Z",
      "confirmed": true,
      "shield": "kept"
     },
-    "sentToLockMs": 31,
+    "sentToLockMs": 33,
     "notes": {
      "reserve": {
       "command": "lab:q11",
@@ -122,7 +122,7 @@
       "reserved": true,
       "reflex": "floor-melee",
       "kind": "motor_state",
-      "at": "2026-11-21T16:36:55.866Z"
+      "at": "2026-11-21T20:25:31.169Z"
      },
      "stop": {
       "command": "lab:q11",
@@ -136,7 +136,7 @@
       "deactivatedSince": 0,
       "reflex": "floor-melee",
       "kind": "motor_state",
-      "at": "2026-11-21T16:36:55.866Z"
+      "at": "2026-11-21T20:25:31.170Z"
      },
      "claim": {
       "command": "lab:q11",
@@ -151,7 +151,7 @@
       "confirmed": true,
       "result": "kept",
       "kind": "motor_state",
-      "at": "2026-11-21T16:36:55.868Z"
+      "at": "2026-11-21T20:25:31.172Z"
      },
      "first_op": {
       "command": "lab:q11",
@@ -165,7 +165,7 @@
       "deactivatedSince": 0,
       "op": "setMovements",
       "kind": "motor_state",
-      "at": "2026-11-21T16:36:55.872Z"
+      "at": "2026-11-21T20:25:31.176Z"
      }
     },
     "outcome": "completed",
@@ -173,7 +173,7 @@
      "goal": "done",
      "end": "finished",
      "released": true,
-     "startedAt": "2026-11-21T16:36:55.865Z"
+     "startedAt": "2026-11-21T20:25:31.169Z"
     },
     "hitsTaken": 1
    },
@@ -181,18 +181,18 @@
     "trial": 3,
     "reflex": {
      "capability": "floor-melee",
-     "target": 87,
+     "target": 64,
      "shieldUp": true
     },
     "handover": {
      "from": "floor-melee",
-     "target": 87,
+     "target": 64,
      "waitedMs": 3,
-     "reflexSettledAt": "2026-11-21T16:37:02.556Z",
+     "reflexSettledAt": "2026-11-21T20:25:37.880Z",
      "confirmed": true,
      "shield": "kept"
     },
-    "sentToLockMs": 34,
+    "sentToLockMs": 8,
     "notes": {
      "reserve": {
       "command": "lab:q12",
@@ -207,7 +207,7 @@
       "reserved": true,
       "reflex": "floor-melee",
       "kind": "motor_state",
-      "at": "2026-11-21T16:37:02.555Z"
+      "at": "2026-11-21T20:25:37.879Z"
      },
      "stop": {
       "command": "lab:q12",
@@ -221,7 +221,7 @@
       "deactivatedSince": 0,
       "reflex": "floor-melee",
       "kind": "motor_state",
-      "at": "2026-11-21T16:37:02.555Z"
+      "at": "2026-11-21T20:25:37.879Z"
      },
      "claim": {
       "command": "lab:q12",
@@ -236,7 +236,7 @@
       "confirmed": true,
       "result": "kept",
       "kind": "motor_state",
-      "at": "2026-11-21T16:37:02.558Z"
+      "at": "2026-11-21T20:25:37.882Z"
      },
      "first_op": {
       "command": "lab:q12",
@@ -250,7 +250,7 @@
       "deactivatedSince": 0,
       "op": "setMovements",
       "kind": "motor_state",
-      "at": "2026-11-21T16:37:02.561Z"
+      "at": "2026-11-21T20:25:37.885Z"
      }
     },
     "outcome": "completed",
@@ -258,7 +258,7 @@
      "goal": "done",
      "end": "finished",
      "released": true,
-     "startedAt": "2026-11-21T16:37:02.555Z"
+     "startedAt": "2026-11-21T20:25:37.879Z"
     },
     "hitsTaken": 1
    },
@@ -266,18 +266,18 @@
     "trial": 4,
     "reflex": {
      "capability": "floor-melee",
-     "target": 96,
+     "target": 73,
      "shieldUp": true
     },
     "handover": {
      "from": "floor-melee",
-     "target": 96,
+     "target": 73,
      "waitedMs": 3,
-     "reflexSettledAt": "2026-11-21T16:37:09.209Z",
+     "reflexSettledAt": "2026-11-21T20:25:44.607Z",
      "confirmed": true,
      "shield": "kept"
     },
-    "sentToLockMs": 35,
+    "sentToLockMs": 33,
     "notes": {
      "reserve": {
       "command": "lab:q13",
@@ -292,7 +292,7 @@
       "reserved": true,
       "reflex": "floor-melee",
       "kind": "motor_state",
-      "at": "2026-11-21T16:37:09.208Z"
+      "at": "2026-11-21T20:25:44.606Z"
      },
      "stop": {
       "command": "lab:q13",
@@ -306,7 +306,7 @@
       "deactivatedSince": 0,
       "reflex": "floor-melee",
       "kind": "motor_state",
-      "at": "2026-11-21T16:37:09.209Z"
+      "at": "2026-11-21T20:25:44.606Z"
      },
      "claim": {
       "command": "lab:q13",
@@ -321,7 +321,7 @@
       "confirmed": true,
       "result": "kept",
       "kind": "motor_state",
-      "at": "2026-11-21T16:37:09.211Z"
+      "at": "2026-11-21T20:25:44.609Z"
      },
      "first_op": {
       "command": "lab:q13",
@@ -335,7 +335,7 @@
       "deactivatedSince": 0,
       "op": "setMovements",
       "kind": "motor_state",
-      "at": "2026-11-21T16:37:09.214Z"
+      "at": "2026-11-21T20:25:44.615Z"
      }
     },
     "outcome": "completed",
@@ -343,7 +343,7 @@
      "goal": "done",
      "end": "finished",
      "released": true,
-     "startedAt": "2026-11-21T16:37:09.208Z"
+     "startedAt": "2026-11-21T20:25:44.605Z"
     },
     "hitsTaken": 1
    },
@@ -351,18 +351,18 @@
     "trial": 5,
     "reflex": {
      "capability": "floor-melee",
-     "target": 108,
+     "target": 82,
      "shieldUp": true
     },
     "handover": {
      "from": "floor-melee",
-     "target": 108,
-     "waitedMs": 3,
-     "reflexSettledAt": "2026-11-21T16:37:15.911Z",
+     "target": 82,
+     "waitedMs": 2,
+     "reflexSettledAt": "2026-11-21T20:25:51.308Z",
      "confirmed": true,
      "shield": "kept"
     },
-    "sentToLockMs": 24,
+    "sentToLockMs": 9,
     "notes": {
      "reserve": {
       "command": "lab:q14",
@@ -377,7 +377,7 @@
       "reserved": true,
       "reflex": "floor-melee",
       "kind": "motor_state",
-      "at": "2026-11-21T16:37:15.911Z"
+      "at": "2026-11-21T20:25:51.307Z"
      },
      "stop": {
       "command": "lab:q14",
@@ -391,7 +391,7 @@
       "deactivatedSince": 0,
       "reflex": "floor-melee",
       "kind": "motor_state",
-      "at": "2026-11-21T16:37:15.911Z"
+      "at": "2026-11-21T20:25:51.307Z"
      },
      "claim": {
       "command": "lab:q14",
@@ -406,7 +406,7 @@
       "confirmed": true,
       "result": "kept",
       "kind": "motor_state",
-      "at": "2026-11-21T16:37:15.913Z"
+      "at": "2026-11-21T20:25:51.309Z"
      },
      "first_op": {
       "command": "lab:q14",
@@ -420,7 +420,7 @@
       "deactivatedSince": 0,
       "op": "setMovements",
       "kind": "motor_state",
-      "at": "2026-11-21T16:37:15.918Z"
+      "at": "2026-11-21T20:25:51.314Z"
      }
     },
     "outcome": "completed",
@@ -428,26 +428,26 @@
      "goal": "done",
      "end": "finished",
      "released": true,
-     "startedAt": "2026-11-21T16:37:15.910Z"
+     "startedAt": "2026-11-21T20:25:51.307Z"
     },
-    "hitsTaken": 1
+    "hitsTaken": 0
    },
    {
     "trial": 6,
     "reflex": {
      "capability": "floor-melee",
-     "target": 120,
+     "target": 92,
      "shieldUp": true
     },
     "handover": {
      "from": "floor-melee",
-     "target": 120,
+     "target": 92,
      "waitedMs": 2,
-     "reflexSettledAt": "2026-11-21T16:37:22.596Z",
+     "reflexSettledAt": "2026-11-21T20:25:58.067Z",
      "confirmed": true,
      "shield": "kept"
     },
-    "sentToLockMs": 30,
+    "sentToLockMs": 5,
     "notes": {
      "reserve": {
       "command": "lab:q15",
@@ -462,7 +462,7 @@
       "reserved": true,
       "reflex": "floor-melee",
       "kind": "motor_state",
-      "at": "2026-11-21T16:37:22.596Z"
+      "at": "2026-11-21T20:25:58.066Z"
      },
      "stop": {
       "command": "lab:q15",
@@ -476,7 +476,7 @@
       "deactivatedSince": 0,
       "reflex": "floor-melee",
       "kind": "motor_state",
-      "at": "2026-11-21T16:37:22.596Z"
+      "at": "2026-11-21T20:25:58.066Z"
      },
      "claim": {
       "command": "lab:q15",
@@ -491,7 +491,7 @@
       "confirmed": true,
       "result": "kept",
       "kind": "motor_state",
-      "at": "2026-11-21T16:37:22.598Z"
+      "at": "2026-11-21T20:25:58.068Z"
      },
      "first_op": {
       "command": "lab:q15",
@@ -505,7 +505,7 @@
       "deactivatedSince": 0,
       "op": "setMovements",
       "kind": "motor_state",
-      "at": "2026-11-21T16:37:22.602Z"
+      "at": "2026-11-21T20:25:58.072Z"
      }
     },
     "outcome": "completed",
@@ -513,7 +513,7 @@
      "goal": "done",
      "end": "finished",
      "released": true,
-     "startedAt": "2026-11-21T16:37:22.595Z"
+     "startedAt": "2026-11-21T20:25:58.065Z"
     },
     "hitsTaken": 1
    }
