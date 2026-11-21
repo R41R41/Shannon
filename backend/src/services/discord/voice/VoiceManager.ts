@@ -973,7 +973,7 @@ export class VoiceManager implements VoiceGateway {
         stt: dcStt,
         voicepeakWav: (text) => voicepeak.synthesize(text),
         legacy: (item) => this.deliverLegacyVoiceText(guildId, textChannelId, voiceChannelId, item),
-        postText: (text) => { void this.postTranscriptMessage(textChannelId, text); },
+        showHeard: ({ name, text }) => { void notifyUiModVoiceTranscript({ text, discordName: name, mode: this.getVoiceMode(guildId) }); },
         mouth: config.dcVoice.mouth ? getVoiceMouth() : null,
         backchannel: config.dcVoice.backchannel,
         loopMonitor: VoiceManager.dcLoopMonitor,
@@ -1003,8 +1003,7 @@ export class VoiceManager implements VoiceGateway {
     const guild = this.client.guilds.cache.get(guildId);
     const textChannel = this.client.channels.cache.get(textChannelId);
     const recentMessages = await this.helpers.getRecentMessages(textChannelId, 10);
-    // The old path hands over text it did not hear itself, so the Minecraft UI Mod is told here, as the old Whisper step would have.
-    void notifyUiModVoiceTranscript({ text: item.text, discordName: item.name, mode: this.getVoiceMode(guildId) });
+    // The Minecraft UI Mod was told what was heard when the turn took this utterance (showHeard).
     deliverDiscordMessageToLlm({
       type: 'voice',
       text: item.text,

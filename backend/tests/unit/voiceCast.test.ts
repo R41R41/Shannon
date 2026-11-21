@@ -205,7 +205,7 @@ describe('a reply by a named voice', () => {
     const env: DcVoiceTurnEnv = {
       conversationId: 'discord:1:2', voiceChannelId: '9', client, fillers: new SpeechFillerStore(), player, voiceStats: stats,
       speakingNow: () => false, followsShannonTurn: () => false, participants: () => ['8'], heard: () => [], situation: () => undefined,
-      voicepeakWav, legacy: vi.fn(async () => undefined), postText: () => undefined,
+      voicepeakWav, legacy: vi.fn(async () => undefined), showHeard: () => undefined,
       log: line => logs.push(line), warn: line => warns.push(line), drainMs: 300,
     };
     return { env, item, logs, warns, voicepeakWav, stats };
