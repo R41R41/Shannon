@@ -336,7 +336,7 @@ async function runHand(ctx: StepContext, hand: ActHand, earlier: readonly ActHan
       return vertical(ctx, { dir: hand.dir!, shape: hand.shape!, toward: hand.toward, toY: hand.toY!, canDig: hand.canDig ?? [], maxDig: hand.maxDig, canPlace: hand.canPlace,
         maxPlace: hand.maxPlace, liquid: hand.liquid!, range: hand.range, seconds: hand.seconds, exposeOk: hand.exposeOk });
     }
-    case 'dig': return dig(ctx, { at: cells, tool: hand.tool, collect: hand.collect, take: hand.takeOk, exposeOk: hand.exposeOk, openSight: true });
+    case 'dig': return dig(ctx, { at: cells, tool: hand.tool, collect: hand.collect, take: hand.takeOk, exposeOk: hand.exposeOk, openSight: true, plants: true });
     case 'fill': {
       const issue = fillProblem(hand);
       if (issue) return bad(`fill: ${issue}`);

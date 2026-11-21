@@ -290,7 +290,7 @@ async function mineVein(ctx0: StepContext, args: MineArgs, result: { dug: number
     attempts.set(key, (attempts.get(key) ?? 0) + 1);
     // Run 8: an ore over lava keeps its drop where blocks can do it (dropGuard: the air it would fall through filled, at most two blocks of the cheap ones); dug anyway when they cannot.
     // Obsidian kept is dug as the dig hand digs it ('require': blocks laid, water poured over lava right under it, else not dug: drop_would_burn), not burnt.
-    const outcome = await dig(ctx, { at: [cell], tool: args.tool, collect: false, ...(args.exposeOk !== undefined ? { exposeOk: args.exposeOk } : {}), ...(keepsDrop ? { keepDrop: 'require' as const } : collect ? { keepDrop: 'try' as const, guardMaxPlace: 2 } : {}) });
+    const outcome = await dig(ctx, { at: [cell], tool: args.tool, collect: false, plants: true, ...(args.exposeOk !== undefined ? { exposeOk: args.exposeOk } : {}), ...(keepsDrop ? { keepDrop: 'require' as const } : collect ? { keepDrop: 'try' as const, guardMaxPlace: 2 } : {}) });
     if (outcome.ok) {
       failsInARow = 0;
       result.dug++; sincePick++;

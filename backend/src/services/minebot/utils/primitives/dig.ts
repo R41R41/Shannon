@@ -41,6 +41,12 @@ export interface DigArgs {
    */
   thin?: boolean;
   /**
+   * A plant the walk passes through (sugar cane, grass, a flower, a berry bush) that the planner names as the cell to dig is broken like any block, not passed by as "already open"
+   * (the cane stand and the grass of a meadow gave nothing to a dig that skipped them: no cane, no wheat seeds). Air, water and lava stay "already open". Set by the planner's hand
+   * only (act): the walk's own digs (a way cleared, fire doused, a roof) keep skipping plants as before.
+   */
+  plants?: boolean;
+  /**
    * Run 62 (282–667 s, the village's beds: not_visible six times, each a bed or planks behind one cobblestone, glass pane or stair of the
    * house wall): a cell asked for but hidden by one or two ordinary blocks within reach has those dug first, as a player breaks the wall in
    * front of it. Each passes the same checks as a cell asked for; a chest, bed or furnace in the way still stops. Set by the planner's hand
@@ -232,6 +238,9 @@ async function digCells(ctx: StepContext, args: DigArgs, tally: DigTally): Promi
   const done: string[] = [];
   const before = new Set(Object.keys(bot.entities ?? {}).map(Number));
   const dugCells: Cell[] = [];
+  /** The cane above a broken cane: it falls with it, its drops lie up there. */
+  const fellCells: Cell[] = [];
+  const plantWords: string[] = [];
   const result = (outcome: StepOutcome) => ({ ...outcome, text: `${done.length ? `${done.join('、')}。` : ''}${outcome.text}` });
   // The cells asked, with any block dug to see one of them put just before it (openSight); those are not counted as cells of the hand.
   const queue = [...cells];
@@ -246,7 +255,8 @@ async function digCells(ctx: StepContext, args: DigArgs, tally: DigTally): Promi
     const block = blockAt(bot, cell);
     if (!block) return result(stopped(bot, 'unloaded', `${placeText(bot, cell)} は未ロード`, cell));
     if (seeing && (isAirLike(block) || block.name === 'water' || block.name === 'lava')) continue;
-    if ((isAirLike(block) && !(args.thin && block.boundingBox === 'block')) || block.name === 'water' || block.name === 'lava') { done.push(`${cellText(cell)} は既に ${cellNow(bot, cell)}（掘らずに次へ）`); tally.open++; continue; }
+    const plantBroken = !!args.plants && isBreakablePlant(block);
+    if ((isAirLike(block) && !plantBroken && !(args.thin && block.boundingBox === 'block')) || block.name === 'water' || block.name === 'lava') { done.push(`${cellText(cell)} は既に ${cellNow(bot, cell)}（掘らずに次へ）`); tally.open++; continue; }
     if (UNBREAKABLE.has(block.name) || block.diggable === false || block.hardness === null || block.hardness < 0) {
       return result(stopped(bot, 'unbreakable', `${placeText(bot, cell)} の ${block.name} は壊せない`, cell));
     }
@@ -371,6 +381,7 @@ async function digCells(ctx: StepContext, args: DigArgs, tally: DigTally): Promi
       `水中掘削を始めない: ${BREATHING_NEXT}${breathingWorkWords(breath)}${done.length ? `。済: ${done.join('、')}` : ''}`, cell);
     const guardState = bot.exposureDigGuard as { allowAt?: string } | undefined;
     if (exposing && guardState) guardState.allowAt = cellKey(cell);
+    const caneStack = plantBroken && block.name === 'sugar_cane' ? caneAbove(bot, cell) : [];
     const started = Date.now();
     tally.current = cell;
     // Run 46 (hold 6, the oplog of q22: 49 s between one dig of obsidian and the next operation): the water poured over the lava ran across the floor and carried the body
@@ -421,6 +432,8 @@ async function digCells(ctx: StepContext, args: DigArgs, tally: DigTally): Promi
       return result(stopped(bot, 'dig_failed', `${placeText(bot, cell)} の ${block.name} を掘れなかった: ${String((error as Error)?.message ?? error).slice(0, 100)}（今 ${cellNow(bot, cell)}）`, cell));
     } finally { stopWatching(); if (guardState && guardState.allowAt === cellKey(cell)) guardState.allowAt = undefined; }
     dugCells.push(cell);
+    fellCells.push(...caneStack);
+    if (plantBroken) plantWords.push(plantNote(String(block.name), cell, caneStack.length));
     noteDugCell(bot, cell, String(block.name));
     if (!seeing) tally.dug++;
     tally.current = null;
@@ -450,16 +463,17 @@ async function digCells(ctx: StepContext, args: DigArgs, tally: DigTally): Promi
     done.push(`${cellText(cell)} ${block.name} を掘った（${seeing ? `${seeing}、` : ''}${tool.held}、${((Date.now() - started) / 1000).toFixed(1)}秒${left !== null && left <= 10 ? `、${bot.heldItem?.name} 残り${left}回` : ''}${own ? `。${ownerWords(own)}` : ''}）${refilled}${pourWords}${burnt}`);
     ctx.progress?.(`${done.length}/${cells.length}`);
   }
+  done.push(...plantWords);
   if (args.collect !== false && dugCells.length) {
     await wait(ctx, 250);
     const near = Object.values(bot.entities ?? {}).filter((entity: any) => entity?.name === 'item' && !before.has(entity.id)
-      && dugCells.some(cell => entity.position && Math.hypot(entity.position.x - cell.x - 0.5, entity.position.y - cell.y, entity.position.z - cell.z - 0.5) <= 2.5)) as any[];
+      && [...dugCells, ...fellCells].some(cell => entity.position && Math.hypot(entity.position.x - cell.x - 0.5, entity.position.y - cell.y, entity.position.z - cell.z - 0.5) <= 2.5)) as any[];
     // Round 9: netherrack past the pack's cap (NETHERRACK_PACK_CAP) is left where it fell (it filled the pack, and tidy threw the roof's cobblestone away with it).
     const wanted = near.filter(entity => { let stack: { name?: string } | null = null; try { stack = entity.getDroppedItem?.() ?? null; } catch { stack = null; } return !(stack?.name === 'netherrack' && inventoryCount(bot, 'netherrack') >= NETHERRACK_PACK_CAP); });
     if (wanted.length) {
       const picked = await pickup(ctx, { ids: wanted.map(entity => entity.id), canDig: [] });
       done.push(picked.text);
-    }
+    } else if (plantWords.length) done.push('落ちた物は無かった（草や花は壊しても何も落とさないことが多い）');
   }
   for (const water of pouredCells.splice(0)) await takeWaterBack(ctx, water);
   if (refusedBurn.length) {
@@ -469,6 +483,29 @@ async function digCells(ctx: StepContext, args: DigArgs, tally: DigTally): Promi
   }
   const allOpen = tally.dug === 0 && tally.open === cells.length;
   return { ok: true, text: done.join('、'), at: cells[cells.length - 1], ...(allOpen ? { goal: 'already' as const, code: 'already_open' } : {}) };
+}
+
+/** A block the walk passes through that grows (a plant, not air, water, lava or an invisible marker): what `plants` lets a dig break. */
+export function isBreakablePlant(block: any): boolean {
+  const name = String(block?.name ?? '');
+  if (!block || !isAirLike(block) || block.boundingBox === 'block') return false;
+  return !['air', 'cave_air', 'void_air', 'water', 'lava', 'light', 'structure_void'].includes(name) && block.hardness !== null && !(block.hardness < 0);
+}
+
+/** The cells above a cane cell that go down with it (breaking the lowest cane of a stand drops the whole stand above it). */
+function caneAbove(bot: any, cell: Cell): Cell[] {
+  const above: Cell[] = [];
+  for (let y = cell.y + 1; y <= cell.y + 6; y++) {
+    if (blockAt(bot, { x: cell.x, y, z: cell.z })?.name !== 'sugar_cane') break;
+    above.push({ x: cell.x, y, z: cell.z });
+  }
+  return above;
+}
+
+function plantNote(name: string, cell: Cell, fell: number): string {
+  if (name === 'sugar_cane') return `${cellText(cell)} のサトウキビを壊した${fell ? `（その上の ${fell} 本も一緒に落ちた）` : '（上に伸びた分は無かった）'}。根元の 1 つ上を壊すと根が残って伸び続ける`;
+  if (/^(short_grass|tall_grass|grass|fern|large_fern)$/u.test(name)) return `${cellText(cell)} の ${name} を壊した（草は壊すと時々 wheat_seeds を落とす。8 回に 1 回ほど）`;
+  return `${cellText(cell)} の ${name} を壊した`;
 }
 
 const vecOf = (cell: Cell) => new Vec3(cell.x, cell.y, cell.z);
