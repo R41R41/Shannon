@@ -22,10 +22,10 @@ const configuration = {
   timeoutMs: 3_000,
 };
 const STATE: VoiceCastState = {
-  current: 'kid-el', defaultName: 'kid-el', chosen: true,
-  items: [{ name: 'kid-el', engine: 'eleven' }, { name: 'kid-gm', engine: 'gemini' }, { name: 'mosaku', engine: 'eleven' }],
+  current: 'voice-a', defaultName: 'voice-a', chosen: true,
+  items: [{ name: 'voice-a', engine: 'eleven' }, { name: 'voice-b', engine: 'gemini' }, { name: 'voice-c', engine: 'eleven' }],
 };
-const headState = { current: 'kid-el', default: 'kid-el', chosen: true, items: STATE.items };
+const headState = { current: 'voice-a', default: 'voice-a', chosen: true, items: STATE.items };
 
 const clientFor = (make: (url: string, init: RequestInit) => Response | Promise<Response>) => {
   const fetcher = vi.fn(async (url: string | URL | Request, init?: RequestInit) => make(String(url), init ?? {}));
@@ -38,27 +38,27 @@ describe('the client: the call voice', () => {
     expect(await client.voiceCast()).toEqual({ status: 'ok', ...STATE });
     expect(fetcher.mock.calls[0]![0]).toBe('http://127.0.0.1:4319/v1/platform/voice/cast');
     expect(JSON.parse(String(fetcher.mock.calls[0]![1]!.body))).toEqual({});
-    await client.voiceCast('kid-gm');
-    expect(JSON.parse(String(fetcher.mock.calls[1]![1]!.body))).toEqual({ name: 'kid-gm' });
+    await client.voiceCast('voice-b');
+    expect(JSON.parse(String(fetcher.mock.calls[1]![1]!.body))).toEqual({ name: 'voice-b' });
   });
 
   it('tells a name the head does not have from a head that has no cast', async () => {
     const unknown = clientFor(() => new Response(JSON.stringify({ error: 'UNKNOWN_VOICE', ...headState }), { status: 404 }));
     expect(await unknown.client.voiceCast('nobody')).toEqual({ status: 'unknown', ...STATE });
     const older = clientFor(() => new Response('{"error":"NOT_FOUND"}', { status: 404 }));
-    expect(await older.client.voiceCast('kid-gm')).toEqual({ status: 'unavailable', reason: 'http', httpStatus: 404 });
+    expect(await older.client.voiceCast('voice-b')).toEqual({ status: 'unavailable', reason: 'http', httpStatus: 404 });
     const down = clientFor(() => { throw new Error('down'); });
     expect(await down.client.voiceCast()).toMatchObject({ status: 'unavailable' });
   });
 
   it('carries the voice name of a line, and the head\'s refusal to let another voice say it', async () => {
     const ok = clientFor(() => new Response(new Uint8Array([1, 0, 2, 0]), {
-      status: 200, headers: { 'content-type': 'audio/l16;rate=24000;channels=1', 'x-shannon-voice-name': 'kid-gm' },
+      status: 200, headers: { 'content-type': 'audio/l16;rate=24000;channels=1', 'x-shannon-voice-name': 'voice-b' },
     }));
     const spoken = await ok.client.speech('x');
-    expect(spoken).toMatchObject({ status: 'ok', voiceName: 'kid-gm' });
-    const refused = clientFor(() => new Response(JSON.stringify({ error: 'GEMINI_SPEECH_FAILED', voice: 'kid-gm', noSubstitute: true }), { status: 502 }));
-    expect(await refused.client.speech('x')).toEqual({ status: 'unavailable', reason: 'http', httpStatus: 502, noSubstitute: true, voiceName: 'kid-gm' });
+    expect(spoken).toMatchObject({ status: 'ok', voiceName: 'voice-b' });
+    const refused = clientFor(() => new Response(JSON.stringify({ error: 'GEMINI_SPEECH_FAILED', voice: 'voice-b', noSubstitute: true }), { status: 502 }));
+    expect(await refused.client.speech('x')).toEqual({ status: 'unavailable', reason: 'http', httpStatus: 502, noSubstitute: true, voiceName: 'voice-b' });
     const plain = clientFor(() => new Response(JSON.stringify({ error: 'ELEVEN_SPEECH_FAILED' }), { status: 502 }));
     expect(await plain.client.speech('x')).toEqual({ status: 'unavailable', reason: 'http', httpStatus: 502 });
   });
@@ -70,7 +70,7 @@ function writer() {
 
 describe('one sentence in the chosen call voice', () => {
   it('is not said in VOICEPEAK when the head refuses it for a chosen voice, and the reason is logged', async () => {
-    const { speech } = fakeSpeech({ fail: () => true, noSubstitute: true, voiceName: 'kid-gm' });
+    const { speech } = fakeSpeech({ fail: () => true, noSubstitute: true, voiceName: 'voice-b' });
     const voicepeakWav = vi.fn(async () => wavMs(100));
     const log = vi.fn();
     const w = writer();
@@ -78,7 +78,7 @@ describe('one sentence in the chosen call voice', () => {
     expect(outcome).toBe('dropped');
     expect(voicepeakWav).not.toHaveBeenCalled();
     expect(w.end).toHaveBeenCalled();
-    expect(log.mock.calls[0]![0]).toContain('voice=kid-gm');
+    expect(log.mock.calls[0]![0]).toContain('voice=voice-b');
     expect(log.mock.calls[0]![0]).toContain('dropped');
     expect(log.mock.calls[0]![0]).not.toContain('こんにちは');
   });
@@ -92,11 +92,11 @@ describe('one sentence in the chosen call voice', () => {
   });
 
   it('reports the voice and the time to the first sound once', async () => {
-    const { speech } = fakeSpeech({ voiceName: 'mosaku', delay: () => 30, ms: () => 300 });
+    const { speech } = fakeSpeech({ voiceName: 'voice-c', delay: () => 30, ms: () => 300 });
     const seen: Array<{ voiceName?: string; firstChunkMs: number }> = [];
     await voiceSentence({ client: { speech }, voicepeakWav: async () => wavMs(10), onVoice: info => seen.push(info) }, writer(), { text: 'うん。' });
     expect(seen).toHaveLength(1);
-    expect(seen[0]!.voiceName).toBe('mosaku');
+    expect(seen[0]!.voiceName).toBe('voice-c');
     expect(seen[0]!.firstChunkMs).toBeGreaterThanOrEqual(25);
   });
 });
@@ -143,34 +143,34 @@ describe('the fillers when the voice changes', () => {
 describe('the numbers and the reply of voice_cast', () => {
   it('averages the last 20 first sounds per voice name, apart from the others', () => {
     const stats = new VoiceTimingStats();
-    for (let index = 0; index < 25; index += 1) stats.recordReply('kid-el', index < 5 ? 10_000 : 2_000);
-    stats.recordReply('kid-gm', 3_000);
+    for (let index = 0; index < 25; index += 1) stats.recordReply('voice-a', index < 5 ? 10_000 : 2_000);
+    stats.recordReply('voice-b', 3_000);
     stats.recordReply(undefined, 99);
-    stats.recordSynthesis('kid-el', 500);
-    expect(stats.summary('kid-el')).toEqual({ reply: { averageMs: 2_000, count: 20 }, synthesis: { averageMs: 500, count: 1 } });
-    expect(stats.summary('kid-gm').reply).toEqual({ averageMs: 3_000, count: 1 });
-    expect(stats.summary('mosaku')).toEqual({ reply: null, synthesis: null });
+    stats.recordSynthesis('voice-a', 500);
+    expect(stats.summary('voice-a')).toEqual({ reply: { averageMs: 2_000, count: 20 }, synthesis: { averageMs: 500, count: 1 } });
+    expect(stats.summary('voice-b').reply).toEqual({ averageMs: 3_000, count: 1 });
+    expect(stats.summary('voice-c')).toEqual({ reply: null, synthesis: null });
   });
 
   it('says the average and the count of the voice, or that it is not measured yet', () => {
     const stats = new VoiceTimingStats();
-    expect(timingLine(stats, 'kid-el')).toContain('まだ測っていません');
-    stats.recordReply('kid-el', 2_400);
-    stats.recordReply('kid-el', 2_600);
-    stats.recordSynthesis('kid-el', 900);
-    expect(timingLine(stats, 'kid-el')).toBe('この声の直近の最初の音まで：平均 2.5 秒（2 回）、声の合成だけでは：平均 0.9 秒（1 回）');
+    expect(timingLine(stats, 'voice-a')).toContain('まだ測っていません');
+    stats.recordReply('voice-a', 2_400);
+    stats.recordReply('voice-a', 2_600);
+    stats.recordSynthesis('voice-a', 900);
+    expect(timingLine(stats, 'voice-a')).toBe('この声の直近の最初の音まで：平均 2.5 秒（2 回）、声の合成だけでは：平均 0.9 秒（1 回）');
   });
 
   it('lists the voices with the one in use and the default, and answers a change with the number of the new voice', () => {
     const stats = new VoiceTimingStats();
-    stats.recordReply('kid-gm', 3_400);
-    const look = formatVoiceCastReply({ ...STATE, current: 'kid-gm' }, stats);
-    expect(look).toContain('いまの通話の声：**kid-gm**（Gemini）');
-    expect(look).toContain('・kid-gm（Gemini）　← 今、最初の音まで平均 3.4 秒（1 回）');
-    expect(look).toContain('・kid-el（ElevenLabs）　← 既定');
-    expect(look).toContain('・mosaku（ElevenLabs）');
-    const changed = formatVoiceCastReply({ ...STATE, current: 'kid-gm' }, stats, { changed: true, fillersRedone: true });
-    expect(changed).toContain('通話の声を **kid-gm**（Gemini）に切り替えました。相づちをこの声で取り直しています。');
+    stats.recordReply('voice-b', 3_400);
+    const look = formatVoiceCastReply({ ...STATE, current: 'voice-b' }, stats);
+    expect(look).toContain('いまの通話の声：**voice-b**（Gemini）');
+    expect(look).toContain('・voice-b（Gemini）　← 今、最初の音まで平均 3.4 秒（1 回）');
+    expect(look).toContain('・voice-a（ElevenLabs）　← 既定');
+    expect(look).toContain('・voice-c（ElevenLabs）');
+    const changed = formatVoiceCastReply({ ...STATE, current: 'voice-b' }, stats, { changed: true, fillersRedone: true });
+    expect(changed).toContain('通話の声を **voice-b**（Gemini）に切り替えました。相づちをこの声で取り直しています。');
     expect(changed).toContain('この声の直近の最初の音まで：平均 3.4 秒（1 回）');
     expect(changed).not.toContain('候補：');
   });
@@ -214,13 +214,13 @@ describe('a reply by a named voice', () => {
   const done: VoiceTurnLine = { type: 'done', reply: 'x', threadId: 't', duplicate: false };
 
   it('counts the first sentence\'s time under the voice name and writes the name in the log', async () => {
-    const t = setup({ voiceName: 'kid-gm', ms: () => 100 }, [sentence(0, '一文目。'), sentence(1, '二文目。'), done]);
+    const t = setup({ voiceName: 'voice-b', ms: () => 100 }, [sentence(0, '一文目。'), sentence(1, '二文目。'), done]);
     await runDcVoiceTurn(t.env, t.item);
     expect(t.stats.recordReply).toHaveBeenCalledTimes(1);
-    expect(t.stats.recordReply.mock.calls[0]![0]).toBe('kid-gm');
+    expect(t.stats.recordReply.mock.calls[0]![0]).toBe('voice-b');
     expect(t.stats.recordReply.mock.calls[0]![1]).toBeGreaterThan(0);
     expect(t.stats.recordSynthesis).toHaveBeenCalledTimes(2);
-    expect(t.logs[0]).toMatch(/ path=head voice=kid-gm respond=true|voice=kid-gm/);
+    expect(t.logs[0]).toMatch(/ path=head voice=voice-b respond=true|voice=voice-b/);
   });
 
   it('counts nothing for a head that does not name its voice', async () => {
@@ -231,12 +231,12 @@ describe('a reply by a named voice', () => {
   });
 
   it('drops the one sentence the chosen voice could not make, says the others, and does not say it in VOICEPEAK', async () => {
-    const t = setup({ voiceName: 'kid-gm', noSubstitute: true, fail: text => text === '失敗。', ms: () => 100 }, [
+    const t = setup({ voiceName: 'voice-b', noSubstitute: true, fail: text => text === '失敗。', ms: () => 100 }, [
       sentence(0, '正常。'), sentence(1, '失敗。'), sentence(2, 'また正常。'), done,
     ]);
     await runDcVoiceTurn(t.env, t.item);
     expect(t.voicepeakWav).not.toHaveBeenCalled();
-    expect(t.warns.some(line => line.includes('dropped') && line.includes('voice=kid-gm'))).toBe(true);
+    expect(t.warns.some(line => line.includes('dropped') && line.includes('voice=voice-b'))).toBe(true);
   });
 });
 
