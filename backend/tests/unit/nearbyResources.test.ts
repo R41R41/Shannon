@@ -2,7 +2,7 @@ import { createRequire } from 'node:module';
 import { EventEmitter } from 'node:events';
 import { Vec3 } from 'vec3';
 import { describe, expect, it } from 'vitest';
-import { lavaPoolsOf, nearbyResources, treesOf } from '../../src/services/minebot/utils/nearbyResources.js';
+import { caneStandsOf, lavaPoolsOf, nearbyResources, treesOf } from '../../src/services/minebot/utils/nearbyResources.js';
 
 /**
  * Run 7 (11/11): the planner saw "oak_log×12" and one cow at 9.5 m, and took the cow and the minimum of wood. The body lists by purpose, with counts and the nearest few places:
@@ -64,6 +64,25 @@ describe('nearby resources', () => {
     expect(animals[0].sites[0]).toMatchObject({ x: 12, y: 40, z: 3, note: '#7' });
     expect(animals[0].range).toBe(48);
     expect(nearbyResources(bodyIn(built, new Vec3(0.5, 40, 0.5)), 1_000).some(entry => entry.purpose === 'food_animal')).toBe(false);
+  });
+
+  it('names the standing sugar cane by stand: its root, how high, and whether water touches the soil (the map shows it as grass)', () => {
+    const cane = (x: number, z: number, height: number): Array<[number, number, number, string]> => [[x, 39, z, 'sand'], ...Array.from({ length: height }, (_, i): [number, number, number, string] => [x, 40 + i, z, 'sugar_cane'])];
+    const built = worldWith([[7, 39, 5, 'water'], ...cane(6, 5, 3), ...cane(6, 6, 1), ...cane(30, 20, 2), [31, 39, 31, 'stone'], [31, 40, 31, 'wheat']]);
+    const list = nearbyResources(bodyIn(built, new Vec3(0.5, 40, 0.5)), 1_000);
+    const entry = list.find(item => item.purpose === 'plant' && item.kind === 'sugar_cane')!;
+    expect(entry).toMatchObject({ count: 3, range: 48 });
+    expect(entry.sites[0]).toMatchObject({ x: 6, y: 40, z: 5 });
+    expect(entry.sites[0].note).toContain('高さ 3 段');
+    expect(entry.sites[0].note).toContain('水に接する');
+    expect(entry.sites[2].note).toContain('水に接しない');
+    expect(list.find(item => item.purpose === 'plant' && item.kind === 'wheat')).toMatchObject({ count: 1 });
+    expect(nearbyResources(bodyIn(worldWith([[3, 39, 3, 'stone']]), new Vec3(0.5, 40, 0.5)), 1_000).some(item => item.purpose === 'plant')).toBe(false);
+  });
+
+  it('groups cane hits by column with the lowest cane as the root', () => {
+    const hits = [[6, 41, 5], [6, 40, 5], [6, 42, 5], [9, 40, 5]].map(([x, y, z]) => ({ name: 'sugar_cane', position: new Vec3(x, y, z), distance: Math.hypot(x, z) }));
+    expect(caneStandsOf(hits)).toMatchObject([{ root: { x: 6, y: 40, z: 5 }, height: 3 }, { root: { x: 9, y: 40, z: 5 }, height: 1 }]);
   });
 
   it('lists a village\'s hay and fields up to 128 m, the hay with how much bread it makes', () => {

@@ -1,5 +1,5 @@
 import { Vec3 } from 'vec3';
-import { scanLoadedBlocks, type LoadedBlockHit } from './loadedBlockScan.js';
+import { scanLoadedBlocks, scanLoadedBlocksMany, type LoadedBlockHit } from './loadedBlockScan.js';
 import { woodHits, WOOD_SCAN_HITS, TREE_SCAN_M } from './treeSearch.js';
 import { currentMarks } from './mapMarks.js';
 import { FOOD_ANIMALS } from './nearbyNeeds.js';
@@ -13,6 +13,9 @@ import { feetCell, type Cell } from './localMap.js';
  *   - wood: the logs within TREE_SCAN_M, grouped into trees (logs touching are one tree), the nearest three trees by their foot;
  *   - food_animal: food animals the body sees (the entities it is told of, within ANIMAL_M), the nearest three;
  *   - food_village: a village's hay (made into wheat, then bread: three to a block) and its fields, within VILLAGE_M of the body;
+ *   - plant: plants that are a request's material (sugar_cane, wheat, carrots, potatoes, beetroots, pumpkin, melon, sweet_berry_bush) within PLANT_M, one entry per kind with its nearest places. The map shows a
+ *     cane as the same sign as grass, so a planner could not tell a cane from a weed (11/21: the canes stood whole beside the pond and the planner kept to the water). A cane is counted by its stand (a column of
+ *     canes is one), its place is the root (the lowest cane), with how many high and whether water touches the soil it stands on (a cane grows only so). A village's own crops stay under food_village;
  *   - ore: ore with a face open to air (the map marks' own), one place per kind; bed and water: the map marks' own;
  *   - lava: the lava pools within LAVA_M at any height (sources only, touching sources one pool), the nearest three pools by their nearest source, each with its sources, how far across
  *     and how far up or down from the feet, and whether a solid block covers it (run 8, 11/13: four pools at y 20, -19, -45 and -55 were in sight and the planner was given only the
@@ -20,7 +23,7 @@ import { feetCell, type Cell } from './localMap.js';
  * Read from the same scans as the map's marks and the wood line where it can (one more query: the village's hay and fields), kept CACHE_MS or CACHE_MOVE blocks.
  */
 export interface NearbyResource {
-  purpose: 'wood' | 'food_animal' | 'food_village' | 'ore' | 'bed' | 'water' | 'lava';
+  purpose: 'wood' | 'food_animal' | 'food_village' | 'plant' | 'ore' | 'bed' | 'water' | 'lava';
   kind: string;
   count: number;
   /** How far from the body the count reaches (m): what was looked at, so "none" can be told from "not looked". */
@@ -35,6 +38,9 @@ export interface NearbyResource {
 export const ANIMAL_M = 48;
 export const VILLAGE_M = 128;
 export const LAVA_M = 96;
+export const PLANT_M = 48;
+const PLANT_HITS = 256;
+const PLANTS = ['sugar_cane', 'wheat', 'carrots', 'potatoes', 'beetroots', 'pumpkin', 'melon', 'sweet_berry_bush'];
 const LAVA_HITS = 2048;
 const SITES = 3;
 /** Places of one kind closer than this to one already named are the same place (a tree's trunk, a field, a pile of hay). */
@@ -113,6 +119,16 @@ export function lavaPoolsOf(hits: LoadedBlockHit[]): Array<{ nearest: Cell; sour
   }).sort((a, b) => a.distance - b.distance);
 }
 
+/** Sugar cane hits grouped into stands (one x,z column of canes is one stand): the root (lowest cane), how many high, and the distance of the nearest cane in it; nearest stand first. */
+export function caneStandsOf(hits: LoadedBlockHit[]): Array<{ root: Cell; height: number; distance: number }> {
+  const columns = new Map<string, LoadedBlockHit[]>();
+  for (const hit of hits) { const key = `${hit.position.x},${hit.position.z}`; (columns.get(key) ?? columns.set(key, []).get(key)!).push(hit); }
+  return [...columns.values()].map(group => {
+    const root = group.reduce((low, hit) => (hit.position.y < low.position.y ? hit : low), group[0]);
+    return { root: cellOf(root.position), height: group.length, distance: Math.min(...group.map(hit => hit.distance)) };
+  }).sort((a, b) => a.distance - b.distance);
+}
+
 function computeList(bot: Body, feet: Cell, now: number): NearbyResource[] {
   const list: NearbyResource[] = [];
   const dimension = String(bot.game?.dimension ?? 'overworld');
@@ -162,6 +178,36 @@ function computeList(bot: Body, feet: Cell, now: number): NearbyResource[] {
           sites: nearestSites(kindHits, hit => name === 'hay_block' ? `作れば最大パン ${kindHits.length * 3}` : age !== undefined ? `${grownNote(hit) ?? ''}（育った ${grown}/${Math.min(kindHits.length, 64)}）` : undefined) });
       }
     } catch { /* a village's food is only a list: none read, none said */ }
+  }
+  // Plants that are a request's material (the map shows a cane as grass; a village's own crops are said above): one scan, one entry per kind.
+  if (dimension.includes('overworld') && bot.registry?.blocksByName && typeof bot.world?.getColumns === 'function') {
+    try {
+      const names = village ? PLANTS.filter(name => !CROPS.includes(name)) : PLANTS;
+      // One walk, one query per kind: a big field of wheat near the body must not use up the hits a cane beyond it needs.
+      const scans = scanLoadedBlocksMany(bot as never, names.map(name => ({ names: [name], maxDistance: PLANT_M, maxHits: PLANT_HITS })));
+      const hits = scans.flatMap(scan => scan.hits);
+      const touchesWater = (cell: Cell): boolean => {
+        try {
+          return [[1, 0], [-1, 0], [0, 1], [0, -1]].some(([dx, dz]) => String(bot.blockAt?.(new Vec3(cell.x + dx, cell.y - 1, cell.z + dz), false)?.name ?? '').includes('water'));
+        } catch { return false; }
+      };
+      for (const name of names) {
+        const kindHits = hits.filter(hit => hit.name === name);
+        if (!kindHits.length) continue;
+        if (name === 'sugar_cane') {
+          const stands = caneStandsOf(kindHits);
+          list.push({ purpose: 'plant', kind: name, count: stands.length, range: PLANT_M,
+            sites: stands.slice(0, SITES).map(stand => ({ ...stand.root, note: `根元・高さ ${stand.height} 段・${touchesWater(stand.root) ? '水に接する' : '水に接しない'}` })) });
+          continue;
+        }
+        const age = MATURE_AGE[name];
+        const grownNote = (hit: LoadedBlockHit): string | undefined => {
+          if (age === undefined) return undefined;
+          try { return Number(bot.blockAt?.(hit.position, false)?.getProperties?.().age) >= age ? '育った' : '育ち中'; } catch { return undefined; }
+        };
+        list.push({ purpose: 'plant', kind: name, count: kindHits.length, range: PLANT_M, sites: nearestSites(kindHits, grownNote) });
+      }
+    } catch { /* plants are only a list: none read, none said */ }
   }
   // Ore, beds and water: the map marks' own (one place per kind of ore, up to three beds, the nearest water source).
   for (const mark of currentMarks(bot as never, now)) {
