@@ -3,8 +3,8 @@
  *
  * One independent collection per speaking person (several people at once never mix). A collection ends after
  * `afterSilenceMs` (600 ms) of silence (the receiver's `AfterSilence`), or is cut at `maxMs` (30 s). Anything
- * shorter than `minMs` (0.5 s) of speech is thrown away. The collector also feeds the SpeakerTracker with every
- * non-ignored speaker's start/end.
+ * shorter than `minMs` (0.5 s) of speech is thrown away, unless `acceptShort` says that such a blip is worth hearing
+ * right now. The collector also feeds the SpeakerTracker with every non-ignored speaker's start/end.
  */
 import type { SpeakerTracker } from './speakerTracker.js';
 import { pcmMs48kStereo } from './pcm.js';
@@ -54,6 +54,8 @@ export interface UtteranceCollectorOptions {
   /** Whether to transcribe this person (open mic: everyone; PTT: the PTT person). */
   shouldCollect: (userId: string) => boolean;
   onUtterance: (utterance: Utterance) => void;
+  /** Asked for an utterance shorter than `minMs`: true keeps it (she is speaking: "wait" is that short). */
+  acceptShort?: (durationMs: number) => boolean;
   onDiscard?: (info: { userId: string; durationMs: number; reason: 'short' | 'empty' }) => void;
   afterSilenceMs?: number;
   minMs?: number;
@@ -175,7 +177,7 @@ export class UtteranceCollector {
         pcm = Buffer.alloc(0);
       }
       const durationMs = pcmMs48kStereo(pcm.length);
-      if (durationMs < this.minMs) {
+      if (durationMs < this.minMs && !this.options.acceptShort?.(durationMs)) {
         this.options.onDiscard?.({ userId, durationMs, reason: 'short' });
       } else if (!this.disposed) {
         this.options.onUtterance({

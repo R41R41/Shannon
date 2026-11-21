@@ -7,6 +7,9 @@
  * as one continuous stream); a sentence whose voice request fails is said by VOICEPEAK. An `error` line after the
  * decision ends the turn quietly: what was already said stays said, the old path is NOT used to say it again.
  * A person talking over the reply (barge-in) stops playback; the head is told with `said` (interrupted + spokenText).
+ * An utterance that overlapped a reply that is still being spoken runs as an `interjection`: it is asked of the head at once (not after
+ * her reply is over), nothing of it plays before the head has decided, and the decision `respond` is what stops the reply
+ * (`interjection.decided`); a decision not to answer leaves her reply alone.
  *
  * The channel shows `🎤 name: text` only for an utterance she answers: it is posted once, the moment the head's decision says
  * respond (or, when the head cannot be reached, as the old path takes the utterance), before anything of the reply is posted.
@@ -62,6 +65,14 @@ export interface DcVoiceTurnEnv {
   maxParallelSpeech?: number;
   /** After an interruption, how long to keep reading the head's remaining lines so it can finish its record. */
   drainMs?: number;
+  /** The same, when it was a person who cut her off (a new turn is waiting for this one to be told). Default 1000 ms (at most `drainMs`). */
+  drainAfterBargeMs?: number;
+  /**
+   * This turn is a person's words over a reply that is still being spoken. `decided(true)` is awaited the moment the head decides to
+   * answer, before anything of this turn plays or is posted (it is where the reply is stopped); `decided(false)` when it decides not to.
+   * No early backchannel is started (it would cut her off before the head has decided anything).
+   */
+  interjection?: { decided(respond: boolean): void | Promise<void> };
   newRequestId?: () => string;
   /** For choosing among backchannels (tests). */
   random?: () => number;
@@ -71,6 +82,8 @@ export interface DcVoiceTurnResult extends TurnRunResult {
   path: TurnPath;
   /** Background work after the turn returned (draining after an interruption, `said`). Never rejects. */
   settled: Promise<void>;
+  /** An interjection whose head could not be reached: nothing was said or posted and the old path was not used; the caller queues the utterance instead. */
+  undecided?: boolean;
 }
 
 class Limiter {
@@ -181,7 +194,7 @@ export async function runDcVoiceTurn(env: DcVoiceTurnEnv, item: TurnItem): Promi
   // A person alone in the VC will certainly be answered: start a short backchannel now, without waiting for the
   // head's decision (the head can be slow when its process is busy), and tell the head which one it was.
   let fillerQueued = false;
-  const early = pickEarlyFiller(env, item, request.participants);
+  const early = env.interjection ? null : pickEarlyFiller(env, item, request.participants);
   if (early) {
     request.fillerId = early.id;
     const writer = ensurePlayback().session.addSegment(early.text, 'filler');
@@ -210,6 +223,14 @@ export async function runDcVoiceTurn(env: DcVoiceTurnEnv, item: TurnItem): Promi
       env.signal?.removeEventListener('abort', onTurnAbort);
       finishLog();
       return { responded: true, path: 'none', settled: Promise.resolve() };
+    }
+    if (env.interjection) {
+      // Her reply is still going on and the old path would cut it off: leave the utterance to the queue, which waits for her to finish.
+      metrics.path = 'none';
+      metrics.note = `head_${open.reason}${open.httpStatus ? `_${open.httpStatus}` : ''}`;
+      env.signal?.removeEventListener('abort', onTurnAbort);
+      finishLog();
+      return { responded: false, path: 'none', undecided: true, settled: Promise.resolve() };
     }
     // Before the first line: hand this utterance to the old path.
     metrics.path = 'legacy';
@@ -243,6 +264,7 @@ export async function runDcVoiceTurn(env: DcVoiceTurnEnv, item: TurnItem): Promi
   };
 
   if (!open.decision.respond) {
+    await env.interjection?.decided(false);
     await Promise.race([consumeSilently(), sleep(2_000)]);
     open.cancel();
     cleanup();
@@ -253,6 +275,7 @@ export async function runDcVoiceTurn(env: DcVoiceTurnEnv, item: TurnItem): Promi
     return { responded: false, path: 'head', settled: Promise.resolve() };
   }
 
+  await env.interjection?.decided(true); // she is stopped here (and the turn she was in told what she said), before this one speaks
   metrics.respond = true;
   postHeard(); // she answers: show what she heard, ahead of the reply's own post
   const { session: playback, stoppedPromise } = ensurePlayback();
@@ -322,7 +345,8 @@ export async function runDcVoiceTurn(env: DcVoiceTurnEnv, item: TurnItem): Promi
     }
     // Interrupted: let the head finish writing its record (read its remaining lines), then tell it what was said.
     const settled = (async () => {
-      await Promise.race([consume, sleep(env.drainMs ?? 8_000)]);
+      const drainMs = env.drainMs ?? 8_000;
+      await Promise.race([consume, sleep(report.reason === 'barge_in' ? Math.min(drainMs, env.drainAfterBargeMs ?? 1_000) : drainMs)]);
       open.cancel();
       cleanup();
       env.signal?.removeEventListener('abort', onTurnAbort);

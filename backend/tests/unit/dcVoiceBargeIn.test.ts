@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BargeInMonitor, echoesHer } from '../../src/services/discord/voice/bargeIn.js';
-import { pcmLevelDb48kStereo } from '../../src/services/discord/voice/pcm.js';
+import { pcmLevelDb } from '../../src/services/discord/voice/pcm.js';
 import { SpeakerTracker } from '../../src/services/discord/voice/speakerTracker.js';
 import { SpeechPlayer, type PlaybackKind, type PlaybackReport } from '../../src/services/discord/voice/speechPlayer.js';
 import { FakeAudio, audioMs } from '../helpers/dcVoiceFakes.js';
@@ -17,8 +17,9 @@ function fakePlayer(spoken: string[] = ['聞こえてますよ。ちゃんと届
     duck: (gain: number) => { gains.push(gain); },
     stop: (reason: string) => {
       stops.push(reason);
+      const kind = speaking?.kind ?? 'reply';
       speaking = null;
-      listeners.forEach(l => l(false, 'reply'));
+      listeners.forEach(l => l(false, kind));
       return report;
     },
     onSpeakingChange: (listener: (s: boolean, k: PlaybackKind) => void) => { listeners.add(listener); return () => listeners.delete(listener); },
@@ -28,7 +29,7 @@ function fakePlayer(spoken: string[] = ['聞こえてますよ。ちゃんと届
     stops,
     gains,
     shannonStarts: (kind: PlaybackKind = 'reply') => { speaking = { kind, since: Date.now() }; listeners.forEach(l => l(true, kind)); },
-    shannonEnds: () => { speaking = null; listeners.forEach(l => l(false, 'reply')); },
+    shannonEnds: () => { const kind = speaking?.kind ?? 'reply'; speaking = null; listeners.forEach(l => l(false, kind)); },
   };
 }
 
@@ -51,18 +52,50 @@ describe('BargeInMonitor', () => {
     return { userId, text, startedAt: now - endedAgoMs - lengthMs, endAt: now - endedAgoMs, closedAt: now };
   };
 
-  describe('what a voice does: it makes her quieter, and never stops her by itself', () => {
-    it('makes her quieter when a person keeps talking for 0.8 s (and not before), and does not stop her', () => {
+  /** The biggest single change of loudness in a list that starts from 1. */
+  const biggestStep = (gains: number[]) => gains.reduce((big, gain, at) => Math.max(big, Math.abs(gain - (at === 0 ? 1 : gains[at - 1]!))), 0);
+
+  describe('what a voice does: it makes her quieter, smoothly, and never stops her by itself', () => {
+    it('does nothing for a voice shorter than 0.8 s, makes her quieter after it, and does not stop her', () => {
       const { tracker, stops, gains, shannonStarts } = setup();
       shannonStarts();
       vi.advanceTimersByTime(1_000); // well past the 0.5 s grace
       tracker.start('a');
-      vi.advanceTimersByTime(799);
+      vi.advanceTimersByTime(790);
       expect(gains).toEqual([]);
-      vi.advanceTimersByTime(2);
-      expect(gains).toEqual([0.3]);
+      vi.advanceTimersByTime(60);
+      expect(gains.length).toBeGreaterThan(0);
+      expect(gains[0]).toBeLessThan(1);
       vi.advanceTimersByTime(7_000);
       expect(stops).toEqual([]);
+    });
+
+    it('goes down in steps, not a jump: 0.3 about 0.2 s after the 0.8 s, a 50 ms step is a fifth of the range', () => {
+      const { tracker, gains, shannonStarts } = setup();
+      shannonStarts();
+      vi.advanceTimersByTime(1_000);
+      tracker.start('a');
+      vi.advanceTimersByTime(1_800); // 1.8 s of voice
+      expect(biggestStep(gains)).toBeLessThanOrEqual(0.2 + 1e-9);
+      expect(gains.length).toBeGreaterThanOrEqual(4);
+      expect(gains[0]).toBeCloseTo(0.8, 5); // 1 -> 0.8 -> 0.6 -> 0.4 -> 0.3 (and on, as the voice goes on)
+      expect(gains[2]).toBeLessThan(0.5);
+      expect(Math.min(...gains)).toBeLessThan(0.3);
+    });
+
+    it('gets quieter the longer the voice goes on: 0.3 at 0.8 s, about 0.1 at 2 s, and no further', () => {
+      const { tracker, gains, shannonStarts } = setup();
+      shannonStarts();
+      vi.advanceTimersByTime(1_000);
+      tracker.start('a');
+      vi.advanceTimersByTime(800 + 600); // 1.4 s of voice: half way between 0.3 and 0.1 is 0.2
+      expect(gains.at(-1)!).toBeLessThan(0.3);
+      expect(gains.at(-1)!).toBeGreaterThan(0.15);
+      vi.advanceTimersByTime(1_000); // 2.4 s
+      expect(gains.at(-1)!).toBeCloseTo(0.1, 5);
+      vi.advanceTimersByTime(5_000);
+      expect(gains.at(-1)!).toBeCloseTo(0.1, 5);
+      expect(Math.min(...gains)).toBeCloseTo(0.1, 5);
     });
 
     it('does not count a voice that is gone before 0.8 s', () => {
@@ -87,15 +120,15 @@ describe('BargeInMonitor', () => {
       expect(gains).toEqual([]);
     });
 
-    it('counts only the part of a voice after the grace period: starting at 0.2 s, still talking -> quieter at 1.3 s', () => {
+    it('counts only the part of a voice after the grace period: starting at 0.2 s, still talking -> quieter after 1.3 s', () => {
       const { tracker, gains, shannonStarts } = setup();
       shannonStarts();
       vi.advanceTimersByTime(200);
       tracker.start('a');
-      vi.advanceTimersByTime(1_090);
+      vi.advanceTimersByTime(1_080);
       expect(gains).toEqual([]);
-      vi.advanceTimersByTime(20);
-      expect(gains).toEqual([0.3]);
+      vi.advanceTimersByTime(70);
+      expect(gains.length).toBeGreaterThan(0);
     });
 
     it('also makes her quieter when Shannon starts while the person is already talking (after the grace and 0.8 s)', () => {
@@ -103,10 +136,10 @@ describe('BargeInMonitor', () => {
       tracker.start('a');
       vi.advanceTimersByTime(3_000);
       shannonStarts();
-      vi.advanceTimersByTime(1_290);
+      vi.advanceTimersByTime(1_280);
       expect(gains).toEqual([]);
-      vi.advanceTimersByTime(20);
-      expect(gains).toEqual([0.3]);
+      vi.advanceTimersByTime(70);
+      expect(gains.length).toBeGreaterThan(0);
     });
 
     it('bridges a short breath: 0.7 s + 0.1 s pause + more still adds up', () => {
@@ -118,8 +151,7 @@ describe('BargeInMonitor', () => {
       tracker.end('a');
       vi.advanceTimersByTime(100);
       tracker.start('a'); // within 250 ms: the same run of speech, already 0.8 s old
-      vi.advanceTimersByTime(5);
-      expect(gains).toEqual([0.3]);
+      expect(gains.length).toBeGreaterThan(0); // at once, not at the next step
     });
 
     it('leaves mouth lines and backchannels alone, and people who are not listened to', () => {
@@ -128,47 +160,88 @@ describe('BargeInMonitor', () => {
       tracker.start('a');
       vi.advanceTimersByTime(5_000);
       expect(gains).toEqual([]);
+      shannonStarts('backchannel');
+      vi.advanceTimersByTime(5_000);
+      expect(gains).toEqual([]);
+      tracker.end('a');
       shannonStarts('reply');
       tracker.start('deaf');
       vi.advanceTimersByTime(5_000);
-      expect(gains).toEqual([0.3]); // only because of 'a', who is still talking
+      expect(gains).toEqual([]); // nobody she listens to is talking
       expect(monitor.settle(words('deaf', 'ちょっと待って', 1_500))).toBe('ignored');
       expect(stops).toEqual([]);
     });
 
-    it('is loud again after the longest wait when no transcript comes', () => {
+    it('is loud again, smoothly, the longest wait after the voice when no transcript comes (and not while the voice goes on)', () => {
       const { tracker, gains, shannonStarts } = setup();
       shannonStarts();
       vi.advanceTimersByTime(1_000);
       tracker.start('a');
-      vi.advanceTimersByTime(900);
-      expect(gains).toEqual([0.3]);
-      vi.advanceTimersByTime(8_000);
-      expect(gains).toEqual([0.3, 1]);
+      vi.advanceTimersByTime(12_000); // a long voice: the wait only starts when it ends
+      expect(gains.at(-1)!).toBeCloseTo(0.1, 5);
+      tracker.end('a');
+      vi.advanceTimersByTime(7_900);
+      expect(gains.at(-1)!).toBeCloseTo(0.1, 5);
+      vi.advanceTimersByTime(700);
+      expect(gains.at(-1)).toBe(1);
+      const climb = gains.slice(gains.lastIndexOf(0.1) + 1);
+      expect(climb.length).toBeGreaterThanOrEqual(3);
+      expect(climb.every((gain, at) => gain > (at === 0 ? 0.1 : climb[at - 1]!))).toBe(true);
+      expect(Math.max(...climb.map((gain, at) => gain - (at === 0 ? 0.1 : climb[at - 1]!)))).toBeLessThanOrEqual(0.2 + 1e-9);
     });
   });
 
-  describe('what was heard decides (settle)', () => {
-    it('words that overlapped her speech stop her, the way a voice over her did before', () => {
-      const { tracker, stops, gains, events, shannonStarts, monitor } = setup();
+  describe('what was heard, and what the head decides (settle, decided)', () => {
+    it('words that overlapped her speech do not stop her by themselves: the head is asked, and its "answer" stops her', () => {
+      const { tracker, stops, events, shannonStarts, monitor } = setup();
       shannonStarts();
       vi.advanceTimersByTime(2_000);
       tracker.start('a');
       vi.advanceTimersByTime(1_200);
       tracker.end('a');
-      expect(gains).toEqual([0.3]);
       vi.advanceTimersByTime(700); // the silence wait and the transcript
-      expect(monitor.settle(words('a', 'ちょっと待って', 1_200, 700))).toBe('stopped');
+      expect(monitor.settle(words('a', 'ちょっと待って', 1_200, 700))).toBe('overlap');
+      expect(stops).toEqual([]);
+      expect(monitor.decided('a', true)).toBe('stopped');
       expect(stops).toEqual(['barge_in']);
       expect(events).toEqual(['a']);
     });
 
-    it('words stop her even when the voice was too short to make her quieter ("ストップ", 0.6 s)', () => {
+    it('words the head decides not to answer (people talking to each other) leave her going and bring her loudness back', () => {
+      const { tracker, stops, gains, logs, shannonStarts, monitor } = setup();
+      shannonStarts();
+      vi.advanceTimersByTime(1_000);
+      tracker.start('a');
+      vi.advanceTimersByTime(1_500);
+      tracker.end('a');
+      vi.advanceTimersByTime(600);
+      expect(gains.at(-1)!).toBeLessThan(0.3);
+      expect(monitor.settle(words('a', 'そっちの鉄はもう足りてる？', 1_500, 600))).toBe('overlap');
+      expect(monitor.decided('a', false)).toBe('resumed');
+      vi.advanceTimersByTime(600);
+      expect(gains.at(-1)).toBe(1);
+      expect(stops).toEqual([]);
+      expect(logs.filter(line => line.includes('loud again') && line.includes('why=not_to_her'))).toHaveLength(1);
+      vi.advanceTimersByTime(20_000);
+      expect(gains.at(-1)).toBe(1);
+    });
+
+    it('short words stop her when the head answers, even though the voice was too short to make her quieter ("ストップ", 0.6 s)', () => {
       const { stops, gains, shannonStarts, monitor } = setup();
       shannonStarts();
       vi.advanceTimersByTime(3_000); // the voice came and went; the transcript arrives now
-      expect(monitor.settle(words('a', 'ストップ', 600, 1_000))).toBe('stopped');
+      expect(monitor.settle(words('a', 'ストップ', 600, 1_000))).toBe('overlap');
       expect(gains).toEqual([]);
+      expect(monitor.decided('a', true)).toBe('stopped');
+      expect(stops).toEqual(['barge_in']);
+    });
+
+    it('a short "wait" of 0.3 s that lay inside her speech is still words over her', () => {
+      const { stops, shannonStarts, monitor } = setup();
+      shannonStarts();
+      vi.advanceTimersByTime(3_000);
+      expect(monitor.settle(words('a', '待って', 300, 900))).toBe('overlap');
+      expect(monitor.decided('a', true)).toBe('stopped');
       expect(stops).toEqual(['barge_in']);
     });
 
@@ -181,11 +254,13 @@ describe('BargeInMonitor', () => {
       tracker.end('a');
       vi.advanceTimersByTime(600);
       expect(monitor.settle({ userId: 'a', closedAt: Date.now() })).toBe('resumed');
-      expect(gains).toEqual([0.3, 1]);
+      vi.advanceTimersByTime(600);
+      expect(gains.at(-1)).toBe(1);
       expect(stops).toEqual([]);
       expect(logs.filter(line => line.includes('loud again'))).toHaveLength(1);
+      const settled = gains.length;
       vi.advanceTimersByTime(20_000);
-      expect(gains).toEqual([0.3, 1]); // the longest-wait timer went with it
+      expect(gains).toHaveLength(settled); // nothing keeps moving
     });
 
     it('a stale noise (its collection closed before she went quieter) leaves her quieter', () => {
@@ -196,10 +271,11 @@ describe('BargeInMonitor', () => {
       tracker.start('a');
       vi.advanceTimersByTime(900);
       expect(monitor.settle({ userId: 'a', closedAt: earlier })).toBe('ignored');
-      expect(gains).toEqual([0.3]);
+      vi.advanceTimersByTime(600);
+      expect(gains.at(-1)!).toBeLessThan(0.5);
     });
 
-    it('her own voice coming back is not words: she is loud again and the caller is told it was an echo', () => {
+    it('her own voice coming back is not words: she is loud again and the caller is told it was an echo (the head is not asked)', () => {
       const { tracker, stops, gains, shannonStarts, monitor } = setup(() => true, ['聞こえてますよ。', 'ちゃんと届いてます。']);
       shannonStarts();
       vi.advanceTimersByTime(1_000);
@@ -208,11 +284,12 @@ describe('BargeInMonitor', () => {
       tracker.end('a');
       vi.advanceTimersByTime(600);
       expect(monitor.settle(words('a', '聞こえてますよ ちゃんと届いてま', 1_400, 600))).toBe('echo');
-      expect(gains).toEqual([0.3, 1]);
+      vi.advanceTimersByTime(600);
+      expect(gains.at(-1)).toBe(1);
       expect(stops).toEqual([]);
     });
 
-    it('words from before she began, or after she was done, are an ordinary turn', () => {
+    it('words from before she began, or after she was done, are an ordinary turn; a decision with nothing of hers left to stop stops nothing', () => {
       const { stops, shannonStarts, shannonEnds, monitor } = setup();
       shannonStarts();
       vi.advanceTimersByTime(3_000);
@@ -221,35 +298,54 @@ describe('BargeInMonitor', () => {
       expect(monitor.settle(before)).toBe('ignored');
       shannonEnds();
       expect(monitor.settle(words('a', 'ちょっと待って', 1_000))).toBe('ignored'); // she is not speaking any more
+      expect(monitor.decided('a', true)).toBe('none');
       expect(stops).toEqual([]);
     });
 
-    it('with three people, one who was noise lets go, and words from another stop her once', () => {
+    it('with three people, one who was noise lets go, and the words of another that the head answers stop her once', () => {
       const { tracker, stops, gains, events, shannonStarts, monitor } = setup();
       shannonStarts();
       vi.advanceTimersByTime(1_000);
       ['a', 'b', 'c'].forEach(id => tracker.start(id));
       vi.advanceTimersByTime(1_000);
-      expect(gains).toEqual([0.3, 0.3, 0.3]);
       expect(monitor.settle({ userId: 'a', closedAt: Date.now() })).toBe('resumed');
-      expect(gains).toHaveLength(3); // b and c are still waiting to be heard: she stays quieter
-      expect(monitor.settle(words('b', 'まって', 1_300, 100))).toBe('stopped');
+      vi.advanceTimersByTime(600);
+      expect(gains.at(-1)!).toBeLessThan(0.3); // b and c are still waiting to be heard: she stays quiet
+      expect(monitor.settle(words('b', 'まって', 1_300, 100))).toBe('overlap');
+      expect(monitor.decided('b', true)).toBe('stopped');
       expect(stops).toEqual(['barge_in']);
       expect(events).toEqual(['b']);
       expect(monitor.settle(words('c', 'まって', 1_300, 100))).toBe('ignored');
+      expect(monitor.decided('c', true)).toBe('none');
       expect(stops).toHaveLength(1);
     });
   });
 
-  describe('the recorded call (11/22 06:30-06:49): replies that noise cut, and no longer does', () => {
-    // Seconds from the start of her speech: when the run of voice began and ended, and when its transcript came. From the log:
-    // utterance end = log time - stt time - 0.4 s; the run began 0.4 s before the cut. All three transcripts were noise
-    // (hallucination, hallucination, empty). The other three of the six had a transcript with words (not addressed to her);
-    // a transcript with words is a voice that said something, so those are not in this table.
+  describe('a short utterance is worth hearing while she speaks', () => {
+    it('is heard from 0.3 s while she speaks a reply or a mouth line, and for 1.5 s after; never otherwise, never below 0.3 s', () => {
+      const { shannonStarts, shannonEnds, monitor } = setup();
+      expect(monitor.listensToShort(450)).toBe(false); // she has not spoken
+      shannonStarts('reply');
+      expect(monitor.listensToShort(450)).toBe(true);
+      expect(monitor.listensToShort(299)).toBe(false);
+      shannonEnds();
+      vi.advanceTimersByTime(1_400);
+      expect(monitor.listensToShort(450)).toBe(true);
+      vi.advanceTimersByTime(200);
+      expect(monitor.listensToShort(450)).toBe(false);
+      shannonStarts('mouth');
+      expect(monitor.listensToShort(450)).toBe(true);
+      shannonStarts('backchannel');
+      expect(monitor.listensToShort(450)).toBe(false);
+    });
+  });
+
+  describe('noise that is long: shapes a real call has, none of which cut her', () => {
+    // Seconds from the start of her speech: when a run of voice began and ended, and when its transcript came back as noise.
     const cases = [
-      { name: '06:30:33 (cut at 2.7 s after 17 characters): a 0.9 s run', runStart: 2.3, runEnd: 3.2, transcriptAt: 3.8 },
-      { name: '06:31:28 (cut at 5.0 s after 27 characters): a run of 6 s', runStart: 4.6, runEnd: 11.0, transcriptAt: 11.5 },
-      { name: '06:41:11 (cut at 1.2 s after 7 characters): the run began 2 s before she did', runStart: -2.0, runEnd: 2.1, transcriptAt: 4.5 },
+      { name: 'a 0.9 s run 2.3 s into her reply', runStart: 2.3, runEnd: 3.2, transcriptAt: 3.8 },
+      { name: 'a run of 6 s', runStart: 4.6, runEnd: 11.0, transcriptAt: 11.5 },
+      { name: 'a run that began 2 s before she did', runStart: -2.0, runEnd: 2.1, transcriptAt: 4.5 },
     ];
     for (const c of cases) {
       it(`${c.name}: she is not cut and ends at normal loudness`, () => {
@@ -269,8 +365,9 @@ describe('BargeInMonitor', () => {
         tracker.end('a');
         goTo(c.transcriptAt);
         expect(monitor.settle({ userId: 'a', closedAt: Date.now() })).toBe('resumed');
+        goTo(c.transcriptAt + 1);
         expect(stops).toEqual([]);
-        expect(gains.at(-1)).toBe(1);
+        expect(gains.at(-1) ?? 1).toBe(1);
       });
     }
   });
@@ -289,13 +386,14 @@ describe('echoesHer', () => {
   });
 });
 
-describe('pcmLevelDb48kStereo', () => {
-  it('is dB below full scale, -99 for silence', () => {
+describe('pcmLevelDb', () => {
+  it('is dB below full scale, -99 for silence, whatever the sample rate or channel count', () => {
     const half = Buffer.alloc(3_840);
     for (let at = 0; at < half.length; at += 2) half.writeInt16LE(16_384, at);
-    expect(pcmLevelDb48kStereo(half)).toBe(-6);
-    expect(pcmLevelDb48kStereo(Buffer.alloc(3_840))).toBe(-99);
-    expect(pcmLevelDb48kStereo(Buffer.alloc(0))).toBe(-99);
+    expect(pcmLevelDb(half)).toBe(-6); // 20 ms of 48 kHz stereo
+    expect(pcmLevelDb(half.subarray(0, 640))).toBe(-6); // 20 ms of 16 kHz mono
+    expect(pcmLevelDb(Buffer.alloc(3_840))).toBe(-99);
+    expect(pcmLevelDb(Buffer.alloc(0))).toBe(-99);
   });
 });
 

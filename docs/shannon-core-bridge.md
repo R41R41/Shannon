@@ -111,7 +111,10 @@ SHANNON_DC_VOICE_FILLER=off
 - 通話の声の記録（既定は書かない）: `SHANNON_DC_VOICE_RECORD_DIR`（VM の絶対パス。空なら何も書かない）に、シャノン自身の声だけを 1 発話ごとに 1 つの WAV（24 kHz・モノラル・16bit）と `index.jsonl` で書く。
   `SHANNON_DC_VOICE_RECORD_MAX_MB`（整数、既定 500、数字でない・0 は 500、最小 1）は、フォルダがこの大きさに達したらそれ以上書かない上限。入切ではなく数。
 - 返事に人の声が重なった時（数だけで、入切ではない）: 声が `SHANNON_DC_VOICE_BARGE_DUCK_MS`（既定 800、最小 100。彼女の話し始めの 0.5 秒は数えない）続くと、彼女は止まらずに声を下げる（`SHANNON_DC_VOICE_BARGE_DUCK_PERCENT`、既定 30）。
-  聞き取りが言葉を返し、その言葉が彼女の話の途中に重なっていた時だけ止まる。雑音・空・定型文・彼女自身の声の回り込み（言葉が彼女の話とほぼ同じ）だった時は元の声に戻す。聞き取りが来なくても `SHANNON_DC_VOICE_BARGE_SETTLE_MAX_MS`（既定 8000、最小 1000）で戻す。
+  声がもっと続くほど深く下げる（`SHANNON_DC_VOICE_BARGE_DEEP_MS` 既定 2000 で `SHANNON_DC_VOICE_BARGE_DEEP_PERCENT` 既定 10 まで、その間は直線）。声の大きさの上げ下げは急にせず、全幅を `SHANNON_DC_VOICE_BARGE_RAMP_MS`（既定 250、最小 50）かけて動かす。
+  止めるのは、聞き取りが言葉を返し、その言葉が彼女の話の途中に重なっていて、頭が「答える」と決めた時だけ（その判断を待つため、重なった言葉は通常の順番待ちではなく、彼女が話している最中に頭へ出す）。頭が「答えない」と決めた時、雑音・空・定型文、彼女自身の声の回り込み（言葉が彼女の話とほぼ同じ）の時は元の声に戻す。
+  聞き取りが来なくても・頭の判断が来なくても、声が止んでから `SHANNON_DC_VOICE_BARGE_SETTLE_MAX_MS`（既定 8000、最小 1000）で戻す。止めた時は、前の返事の「どこまで言えたか」が頭へ届くのを `SHANNON_DC_VOICE_BARGE_ORDER_WAIT_MS`（既定 2000）まで待ってから、割り込んだ側の返事を始める。
+  彼女が話している間（と直後の 1.5 秒）は、`SHANNON_DC_VOICE_SHORT_FLOOR_MS`（既定 300）以上の短い発話も聞き取りへ回す（「待って」「ねえ」）。それ以外の時は 0.5 秒未満の発話は捨てる。
 - 通話の声の選択: 声の候補と早さは心の env（`SHANNON_CALL_VOICES` など）にあり、体には env を足していない。`/voice_cast`（持ち主だけ。`SHANNON_CORE_PLATFORM_BINDINGS_JSON` の `ownerUserId`）で候補から選ぶ・切り替える。
   選ばれた声の失敗（429・時間切れ・0 バイトなど）では VOICEPEAK で言い直さず、その文を落とす。心が古く `/v1/platform/voice/cast` が 404 の時は今までどおり VOICEPEAK。
 - 発話の話者のマイクラ名（`speakerMinecraftName`）を心へ添える（体の表 `DISCORD_TO_MINECRAFT_NAMES`、コード内の定数）。心がこの欄を許さない版だと、旧形の `/v1/platform/voice/turn` は 400 になる。

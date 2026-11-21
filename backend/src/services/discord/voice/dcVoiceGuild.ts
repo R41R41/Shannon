@@ -10,7 +10,7 @@
  * No discord.js here: the Discord pieces (receiver, AudioPlayer, member lookups) arrive through `DcVoiceGuildDeps`,
  * which is what lets the whole thing run against fakes in tests.
  */
-import { makeWav, pcm48kStereoTo16kMono, pcmLevelDb48kStereo } from './pcm.js';
+import { makeWav, pcm48kStereoTo16kMono, pcmLevelDb } from './pcm.js';
 import { BackchannelMonitor } from './backchannel.js';
 import { BargeInMonitor, type BargeInSettings } from './bargeIn.js';
 import { SpeakerTracker } from './speakerTracker.js';
@@ -56,8 +56,8 @@ export interface DcVoiceGuildDeps {
   /** The mouth, or null when it is switched off. */
   mouth: { attach(host: MouthHost): () => void; getSituation(): string | undefined } | null;
   backchannel: boolean;
-  /** How readily a voice over her reply makes her quieter (the numbers; see `BargeInMonitor`). */
-  bargeIn?: BargeInSettings;
+  /** How readily a voice over her reply makes her quieter (the numbers; see `BargeInMonitor`), and how long a new turn waits for the one she was cut out of. */
+  bargeIn?: BargeInSettings & { orderWaitMs?: number };
   loopMonitor?: EventLoopDelayLogger;
   log: (line: string) => void;
   warn: (line: string) => void;
@@ -84,6 +84,10 @@ export class DcVoiceGuildSession implements MouthHost {
   private lastConversationAt = 0;
   private disposed = false;
   private barge: BargeInMonitor | null = null;
+  /** The person's turn that is being asked of the head while her reply is still being spoken (one at a time), until it is over. */
+  private interjection: Promise<void> | null = null;
+  /** The turn the queue is running (or ran last), resolved once the head has been told what she said of it (`said`). */
+  private turnEnded: Promise<void> = Promise.resolve();
   private readonly cleanups: Array<() => void> = [];
   private readonly background = new Set<Promise<unknown>>();
 
@@ -96,10 +100,20 @@ export class DcVoiceGuildSession implements MouthHost {
     this.queue = new TurnQueue({
       now: this.now,
       run: async (item) => {
-        const result = await runDcVoiceTurn(this.turnEnv(), item);
-        this.lastConversationAt = this.now();
-        this.track(result.settled);
-        return { responded: result.responded };
+        // An interjection (see `interject`) owns the speaker until it is over.
+        while (this.interjection) await this.interjection;
+        let ended!: () => void;
+        this.turnEnded = new Promise<void>((resolve) => { ended = resolve; });
+        try {
+          const result = await runDcVoiceTurn(this.turnEnv(), item);
+          this.lastConversationAt = this.now();
+          this.track(result.settled);
+          void result.settled.then(ended, ended);
+          return { responded: result.responded };
+        } catch (error) {
+          ended();
+          throw error;
+        }
       },
       onDrop: (item, reason) => deps.warn(`[DcVoice] turn dropped (${reason}) user=${item.userId} chars=${item.text.length}`),
     });
@@ -111,6 +125,7 @@ export class DcVoiceGuildSession implements MouthHost {
       isIgnored: deps.isBot,
       shouldCollect: deps.shouldListen,
       onUtterance: (utterance) => this.track(this.handleUtterance(utterance)),
+      acceptShort: durationMs => this.barge?.listensToShort(durationMs) ?? false,
       onDiscard: (info) => {
         deps.log(`[DcVoice] discard user=${info.userId} reason=${info.reason} ms=${Math.round(info.durationMs)}`);
         this.barge?.settle({ userId: info.userId, closedAt: this.now() });
@@ -134,8 +149,9 @@ export class DcVoiceGuildSession implements MouthHost {
         if (kind !== 'backchannel') this.lastConversationAt = now;
       }
     }));
+    const { orderWaitMs: _orderWaitMs, ...bargeSettings } = this.deps.bargeIn ?? {};
     const barge = this.barge = new BargeInMonitor({
-      ...this.deps.bargeIn,
+      ...bargeSettings,
       tracker: this.tracker,
       player: this.deps.player,
       shouldListen: this.deps.shouldListen,
@@ -239,11 +255,12 @@ export class DcVoiceGuildSession implements MouthHost {
       const result = await this.deps.stt(wav, { durationMs: utterance.durationMs, speakerId: utterance.userId });
       if (this.disposed) return;
       if (result.status !== 'ok') {
-        this.deps.log(`[DcVoice] stt user=${utterance.userId} status=${result.status} ms=${result.sttMs} utt=${Math.round(utterance.durationMs)} level=${pcmLevelDb48kStereo(utterance.pcm)}`);
+        this.deps.log(`[DcVoice] stt user=${utterance.userId} status=${result.status} ms=${result.sttMs} utt=${Math.round(utterance.durationMs)} level=${pcmLevelDb(utterance.pcm)}`);
         this.barge?.settle({ userId: utterance.userId, closedAt: utterance.closedAt });
         return;
       }
       // Her own voice coming back through the person's speakers is not a turn: it is not answered (and does not reach the head).
+      // Words over a reply that is still being spoken are an 'overlap': the head decides whether they are for her, and her stopping follows.
       const settled = this.barge?.settle({
         userId: utterance.userId, closedAt: utterance.closedAt, startedAt: utterance.startedAt, endAt: utterance.endAt, text: result.text,
       });
@@ -251,7 +268,7 @@ export class DcVoiceGuildSession implements MouthHost {
       // The `🎤 name: text` post is not made here: runDcVoiceTurn makes it once she has decided to answer (an utterance she does not answer stays out of the channel).
       const name = this.deps.displayName(utterance.userId);
       this.lastConversationAt = this.now();
-      this.queue.submit({
+      const input = {
         userId: utterance.userId,
         name,
         text: result.text,
@@ -260,10 +277,49 @@ export class DcVoiceGuildSession implements MouthHost {
         sttMs: result.sttMs,
         utteranceMs: utterance.durationMs,
         endpointMs: utterance.endpointMs,
-      });
+      };
+      if (settled === 'overlap' && !this.interjection) {
+        this.interject({ ...input, queuedAt: this.now(), parts: 1 });
+      } else {
+        // One head question at a time while she speaks: this one waits its turn in the queue, and she need not stay quieter for it.
+        if (settled === 'overlap') this.barge?.decided(utterance.userId, false);
+        this.queue.submit(input);
+      }
     } finally {
       release();
     }
+  }
+
+  /**
+   * Words that overlapped her reply while she is still speaking it: ask the head now, beside the reply (the queue would hold them until
+   * her reply was over). The head's decision does the rest (`decided`): to answer stops her, not to answer leaves her reply alone and
+   * the words are only remembered as heard. A head that cannot be reached leaves it to the queue.
+   */
+  private interject(item: TurnItem): void {
+    const hold = this.queue.reserve();
+    const done = (async () => {
+      try {
+        const result = await runDcVoiceTurn({ ...this.turnEnv(), interjection: { decided: respond => this.decided(item.userId, respond) } }, item);
+        this.lastConversationAt = this.now();
+        this.track(result.settled);
+        if (result.undecided) this.queue.submit(item);
+        else if (!result.responded) this.queue.remember(item);
+      } catch {
+        this.queue.remember(item);
+      }
+    })().finally(() => {
+      this.interjection = null;
+      hold();
+    });
+    this.interjection = done;
+    this.track(done);
+  }
+
+  /** The head decided about an interjection (see `BargeInMonitor.decided`). When it stops her, the turn she was in tells the head what she said before this one goes on. */
+  private async decided(userId: string, respond: boolean): Promise<void> {
+    if (this.barge?.decided(userId, respond) !== 'stopped') return;
+    const wait = new Promise<void>((resolve) => { const timer = setTimeout(resolve, this.deps.bargeIn?.orderWaitMs ?? 2_000); timer.unref?.(); });
+    await Promise.race([this.turnEnded, wait]);
   }
 
   /**

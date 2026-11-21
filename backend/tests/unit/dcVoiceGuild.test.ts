@@ -30,6 +30,7 @@ function makeSession(options: {
   holdPolls?: boolean;
   /** More tags for the fake STT (tag -> text). */
   sttTexts?: Record<number, string>;
+  bargeIn?: NonNullable<ConstructorParameters<typeof DcVoiceGuildSession>[0]['bargeIn']>;
 } = {}) {
   const receiver = new FakeReceiver();
   const audio = new FakeAudio();
@@ -87,6 +88,7 @@ function makeSession(options: {
     log: line => logs.push(line),
     warn: line => logs.push(line),
     drainMs: 200,
+    ...(options.bargeIn ? { bargeIn: options.bargeIn } : {}),
   });
   session.start();
   disposables.push(() => { session.dispose(); audio.dispose(); });
@@ -274,16 +276,22 @@ describe('DcVoiceGuildSession: the mouth and the conversation never overlap', ()
 });
 
 describe('DcVoiceGuildSession: barge-in', () => {
+  const silent = (reason: string): Scenario => ({ decision: { respond: false, filler: null }, script: [{ type: 'done', reply: '', silent: true, reason }] });
+
   /** She is 1.5 s into a 3 s sentence of a reply to u1 (the audio is advanced by hand). */
   async function replyUnderWay(options: Parameters<typeof makeSession>[0] = {}) {
     const t = makeSession({
       manualAudio: true,
       speech: { ms: () => 3_000 },
+      ...options,
+      sttTexts: { 5: 'ながい文、つづき', 6: '待って', 7: 'そっちの鉄は足りてる？', 8: 'もしもし', ...options.sttTexts },
       scenarios: {
         こんにちは: respond([say(0, 'ながい文。'), say(1, 'つづき。'), finished('ながい文。つづき。')]),
         さっきの話だけど: respond([say(0, 'うん、聞くよ。'), finished('うん、聞くよ。')]),
+        待って: respond([say(0, 'うん？'), finished('うん？')]),
+        'そっちの鉄は足りてる？': silent('not_to_her'),
+        ...options.scenarios,
       },
-      ...options,
     });
     t.speak('u1', 1);
     await waitFor(() => t.audio.current !== null && t.audio.current.stream.readableLength > 1_600 * 192, 3_000, 'the reply audio');
@@ -305,31 +313,101 @@ describe('DcVoiceGuildSession: barge-in', () => {
     t.receiver.end('u2');
   }
 
-  it('a long voice makes her quieter at once, and the words it turns out to be stop her; the head is told; that person is then heard normally', async () => {
+  /** The biggest single change in a list of loudnesses that starts from 1. */
+  const biggestStep = (gains: number[]) => gains.reduce((big, gain, at) => Math.max(big, Math.abs(gain - (at === 0 ? 1 : gains[at - 1]!))), 0);
+
+  it('a long voice makes her quieter smoothly; words the head answers stop her while she is still speaking; the head is told what she said; the new reply comes after that', async () => {
     const t = await replyUnderWay();
     const resource = t.audio.current!;
+    const order: string[] = [];
+    let playbacksWhenTold = -1;
+    t.client.said.mockImplementation(async () => {
+      order.push('said:start');
+      await sleep(250); // the head takes its time to take the record
+      playbacksWhenTold = t.sessions.length;
+      order.push('said:done');
+      return { status: 'ok' as const };
+    });
+    const askedFirst = t.turn.getMockImplementation()!;
+    t.turn.mockImplementation(async (request: VoiceTurnRequest) => {
+      order.push(`turn:${request.sourceUserId}`);
+      return askedFirst(request);
+    });
     await talkOver(t, 4, 1_100, false);
-    expect(resource.gain).toBe(0.3); // 0.8 s of voice: she gave way, but she is still talking
+    expect(biggestStep(resource.gains)).toBeLessThan(0.5); // real timers jitter, a jump would be 0.7
+    expect(resource.gain).toBeLessThanOrEqual(0.3); // 0.8 s of voice: she gave way, but she is still talking
     expect(t.sessions[0]!.isOver).toBe(false);
     t.receiver.quiet('u2');
-    t.receiver.end('u2'); // the utterance is over: it is transcribed as words that overlapped her speech
+    t.receiver.end('u2'); // the utterance is over: transcribed as words that overlapped her speech, so the head is asked
     await waitFor(() => t.sessions[0]!.isOver, 2_000, 'the cut');
     const report = await t.sessions[0]!.whenDone();
     expect(report.reason).toBe('barge_in');
     expect(report.spokenText).toBe('なが');
+    await waitFor(() => t.sessions.length === 2, 3_000, 'the new reply');
     await t.session.idle();
+    // She was asked about u2 while she was speaking (the head decided, and that stopped her), and the head was told what she said
+    // before the new reply started to play.
+    expect(order).toEqual(['turn:u2', 'said:start', 'said:done']);
+    expect(playbacksWhenTold).toBe(1);
     expect(t.client.said).toHaveBeenCalledTimes(1);
     expect(t.client.said.mock.calls[0]![0]).toMatchObject({ source: 'reply', interrupted: true, spokenText: 'なが' });
-    await waitFor(() => t.requests.length === 2, 3_000, 'the interrupting person\'s turn');
-    expect(t.requests[1]).toMatchObject({ sourceUserId: 'u2', userMessage: 'さっきの話だけど', followsShannonTurn: true });
+    expect(t.requests[1]).toMatchObject({ sourceUserId: 'u2', userMessage: 'さっきの話だけど', followsShannonTurn: true, speakingNow: true });
+    expect(t.posts).toContain('🎤 name-u2: さっきの話だけど');
   });
 
-  it('a noise (the transcript is empty) over her reply makes her quieter and then loud again; she is not cut and says it all', async () => {
+  it('does not wait for ever for the head to be told what she said: after the longest wait the new reply goes on as it did before', async () => {
+    const t = await replyUnderWay({ bargeIn: { orderWaitMs: 300 } });
+    t.client.said.mockImplementation(() => new Promise(() => undefined)); // the head never takes the record
+    await talkOver(t, 4, 1_100);
+    await waitFor(() => t.sessions[0]!.isOver, 2_000, 'the cut');
+    const cutAt = Date.now();
+    await waitFor(() => t.sessions.length === 2, 3_000, 'the new reply');
+    expect(Date.now() - cutAt).toBeGreaterThanOrEqual(250);
+    expect(Date.now() - cutAt).toBeLessThan(1_500);
+  });
+
+  it('words that are not for her (the head decides not to answer) do not stop her: she goes back to her loudness and says it all', async () => {
+    const t = await replyUnderWay();
+    const resource = t.audio.current!;
+    await talkOver(t, 7, 1_200);
+    await waitFor(() => t.requests.length === 2, 2_000, 'the head being asked');
+    await waitFor(() => resource.gain === 1 && resource.gains.length > 2, 2_000, 'loud again');
+    expect(biggestStep(resource.gains)).toBeLessThan(0.5); // real timers jitter, a jump would be 0.7
+    expect(t.sessions[0]!.isOver).toBe(false);
+    expect(t.logs.some(line => line.includes('barge-in loud again') && line.includes('why=not_to_her'))).toBe(true);
+    t.audio.advance(10_000); // she goes on to the end of what the head said
+    await sleep(60);
+    t.audio.starve();
+    expect((await t.sessions[0]!.whenDone()).reason).toBe('completed');
+    await t.session.idle();
+    expect(t.client.said).not.toHaveBeenCalled();
+    expect(t.requests).toHaveLength(2);
+    expect(t.sessions).toHaveLength(1); // nothing else was played
+    expect(t.posts.some(post => post.includes('そっちの鉄'))).toBe(false);
+  });
+
+  it('what she did not answer is remembered as heard, for the next request', async () => {
+    const t = await replyUnderWay();
+    await talkOver(t, 7, 1_200);
+    await waitFor(() => t.requests.length === 2, 2_000, 'the head being asked');
+    await sleep(100);
+    t.audio.advance(10_000);
+    await sleep(60);
+    t.audio.starve();
+    await t.sessions[0]!.whenDone();
+    await t.session.idle();
+    t.speak('u1', 1);
+    await waitFor(() => t.requests.length === 3, 3_000, 'the next request');
+    expect(t.requests[2]!.heard).toMatchObject([{ userId: 'u2', text: 'そっちの鉄は足りてる？' }]);
+    t.session.dispose();
+  });
+
+  it('a noise (the transcript is empty) over her reply makes her quieter and then loud again; she is not cut, the head is not asked', async () => {
     const t = await replyUnderWay();
     const resource = t.audio.current!;
     await talkOver(t, 9, 1_100); // tag 9 has no text: the fake STT says "empty", like a transcript of a game's sound
-    await waitFor(() => resource.gains.length >= 2, 2_000, 'loud again');
-    expect(resource.gains).toEqual([0.3, 1]);
+    await waitFor(() => resource.gain === 1 && resource.gains.length >= 2, 2_000, 'loud again');
+    expect(biggestStep(resource.gains)).toBeLessThan(0.5); // real timers jitter, a jump would be 0.7
     expect(t.sessions[0]!.isOver).toBe(false);
     expect(t.logs.some(line => line.includes('barge-in loud again') && line.includes('why=noise'))).toBe(true);
     t.audio.advance(10_000); // she goes on to the end of what the head said
@@ -342,32 +420,65 @@ describe('DcVoiceGuildSession: barge-in', () => {
     expect(t.requests).toHaveLength(1);
   });
 
-  it('a blip under 0.5 s (too short to be collected, too short to be a voice run) does not make her quieter', async () => {
+  it('a short "wait" of 0.4 s over her reply reaches the head (it is not thrown away as a blip) and stops her when the head answers', async () => {
     const t = await replyUnderWay();
     const resource = t.audio.current!;
+    await talkOver(t, 6, 400);
+    await waitFor(() => t.sessions[0]!.isOver, 2_000, 'the cut');
+    expect(resource.gains).toEqual([]); // 0.4 s of voice never made her quieter
+    expect((await t.sessions[0]!.whenDone()).reason).toBe('barge_in');
+    await waitFor(() => t.requests.length === 2, 2_000, 'the head being asked');
+    expect(t.requests[1]).toMatchObject({ sourceUserId: 'u2', userMessage: '待って', speakingNow: true });
+    await t.session.idle();
+  });
+
+  it('a blip of 0.4 s over her reply is transcribed, comes back as noise, and costs her nothing; a blip under 0.3 s is not even transcribed', async () => {
+    const t = await replyUnderWay();
+    const resource = t.audio.current!;
+    const before = t.stt.mock.calls.length;
     await talkOver(t, 9, 400);
+    await waitFor(() => t.stt.mock.calls.length === before + 1, 1_000, 'the transcript');
+    await sleep(100);
+    await talkOver(t, 9, 200);
     await sleep(200);
+    expect(t.stt.mock.calls.length).toBe(before + 1);
+    expect(t.logs.some(line => line.includes('discard user=u2 reason=short'))).toBe(true);
     expect(resource.gains).toEqual([]);
     expect(t.sessions[0]!.isOver).toBe(false);
+    expect(t.requests).toHaveLength(1);
     t.session.dispose();
   });
 
-  it('short words that never made her quieter still stop her ("ストップ" is 0.6 s)', async () => {
+  it('a short utterance when she is not speaking is thrown away as before (noise would cost a transcript each)', async () => {
+    const t = makeSession({ scenarios: {} });
+    t.speak('u1', 6, 22); // 0.44 s
+    await waitFor(() => t.logs.some(line => line.includes('discard user=u1 reason=short')), 2_000, 'the discard');
+    expect(t.stt).not.toHaveBeenCalled();
+    t.session.dispose();
+  });
+
+  it('a head that cannot be reached for the words over her does not cut her: they wait in the queue and the old path takes them when she is done', async () => {
     const t = await replyUnderWay();
-    const resource = t.audio.current!;
-    await talkOver(t, 3, 600);
-    await waitFor(() => t.sessions[0]!.isOver, 2_000, 'the cut');
-    expect(resource.gains).toEqual([]);
-    expect((await t.sessions[0]!.whenDone()).reason).toBe('barge_in');
+    await talkOver(t, 8, 1_100); // 'もしもし': no scenario, so the fake head answers 503
+    await waitFor(() => t.requests.length === 2, 2_000, 'the head being asked');
+    await sleep(150);
+    expect(t.sessions[0]!.isOver).toBe(false);
+    expect(t.legacy).not.toHaveBeenCalled();
+    t.audio.advance(10_000);
+    await sleep(60);
+    t.audio.starve();
+    expect((await t.sessions[0]!.whenDone()).reason).toBe('completed');
+    await waitFor(() => t.legacy.mock.calls.length === 1, 3_000, 'the old path');
+    expect(t.legacy.mock.calls[0]![0]).toMatchObject({ userId: 'u2', text: 'もしもし' });
+    expect(t.client.said).not.toHaveBeenCalled();
     await t.session.idle();
   });
 
   it('her own voice coming back (the words are what she is saying) does not stop her, is not answered, and she gets her loudness back', async () => {
-    const t = await replyUnderWay({ sttTexts: { 5: 'ながい文、つづき' } });
+    const t = await replyUnderWay();
     const resource = t.audio.current!;
     await talkOver(t, 5, 1_100);
-    await waitFor(() => resource.gains.length >= 2, 2_000, 'loud again');
-    expect(resource.gains).toEqual([0.3, 1]);
+    await waitFor(() => resource.gain === 1 && resource.gains.length >= 2, 2_000, 'loud again');
     expect(t.sessions[0]!.isOver).toBe(false);
     await t.session.idle();
     expect(t.requests).toHaveLength(1); // no turn for the echo

@@ -165,8 +165,8 @@ export function makeWav(pcm: Buffer, sampleRate: number, channels: number): Buff
   return Buffer.concat([header, pcm]);
 }
 
-/** Average loudness of 48 kHz stereo s16le in dB below full scale (0 = full scale; -99 for silence), whole number. For logs. */
-export function pcmLevelDb48kStereo(pcm: Buffer): number {
+/** Average loudness of s16le audio (any sample rate, any channel count: it is the mean over all samples) in dB below full scale (0 = full scale; -99 for silence), whole number. For logs. */
+export function pcmLevelDb(pcm: Buffer): number {
   const samples = pcm.length >> 1;
   if (samples === 0) return -99;
   let sum = 0;

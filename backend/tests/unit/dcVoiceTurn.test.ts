@@ -350,3 +350,88 @@ describe('runDcVoiceTurn: backchannel before the decision (one person alone in t
     expect(fillerOverWhenLegacyStarted).toBe(true);
   });
 });
+describe('runDcVoiceTurn: an interjection (words over a reply that is still being spoken)', () => {
+  const longText = 'ちょっと相談したいことがあるんだけど';
+
+  it('does not start anything before the head has decided (no early backchannel, even alone and with a long message), then stops her before it plays', async () => {
+    const events: string[] = [];
+    let ref: ReturnType<typeof setup> | null = null;
+    const turn = vi.fn(async () => {
+      await sleep(80);
+      events.push(`decision (sessions: ${ref!.sessions.length})`);
+      return scriptedTurn({ respond: true, filler: { id: 'un', text: 'うん。' } }, [sentence(0, 'いいよ。'), done('いいよ。')]);
+    });
+    const t = setup({
+      turn: turn as never,
+      env: {
+        participants: () => [],
+        interjection: { decided: async (respond) => { events.push(`decided:${respond} (sessions: ${ref!.sessions.length})`); await sleep(40); events.push('decided:over'); } },
+      },
+    });
+    ref = t;
+    t.item.text = longText;
+    await runDcVoiceTurn(t.env, t.item);
+    expect(events).toEqual(['decision (sessions: 0)', 'decided:true (sessions: 0)', 'decided:over']);
+    expect((t.client.turn.mock.calls[0]![0] as { fillerId?: string }).fillerId).toBeUndefined();
+    expect(t.sessions).toHaveLength(1); // opened only after `decided` was over
+    expect((await t.sessions[0]!.whenDone()).spokenText).toBe('うん。いいよ。');
+    expect(t.posts[0]).toBe('🎤 ライ: ' + longText);
+  });
+
+  it('a decision not to answer tells the hook so, plays nothing and posts nothing', async () => {
+    const decided: boolean[] = [];
+    const silent: VoiceTurnLine = { type: 'done', reply: '', silent: true, reason: 'not_to_her' };
+    const t = setup({
+      turn: scriptedTurn({ respond: false, filler: null }, [silent]),
+      env: { participants: () => [], interjection: { decided: (respond) => { decided.push(respond); } } },
+    });
+    t.item.text = longText;
+    const result = await runDcVoiceTurn(t.env, t.item);
+    expect(decided).toEqual([false]);
+    expect(result.responded).toBe(false);
+    expect(t.sessions).toHaveLength(0);
+    expect(t.posts).toEqual([]);
+  });
+
+  it('a head that cannot be reached is not the old path: nothing is said or posted, and the caller is told to queue it', async () => {
+    const decided: boolean[] = [];
+    const t = setup({
+      turn: { status: 'unavailable', reason: 'timeout' } as never,
+      env: { interjection: { decided: (respond) => { decided.push(respond); } } },
+    });
+    const result = await runDcVoiceTurn(t.env, t.item);
+    expect(result).toMatchObject({ responded: false, undecided: true });
+    expect(decided).toEqual([]);
+    expect(t.legacy).not.toHaveBeenCalled();
+    expect(t.posts).toEqual([]);
+    expect(t.sessions).toHaveLength(0);
+  });
+});
+
+describe('runDcVoiceTurn: after she was cut off by a person, the head is told sooner', () => {
+  async function cutOff(env: Partial<DcVoiceTurnEnv>, reason: 'barge_in' | 'manual') {
+    const turn = scriptedTurn(
+      { respond: true, filler: null },
+      [sentence(0, 'あいうえおかきくけこ。'), { wait: 1_500 }, sentence(1, 'おそい文。'), done('x')],
+    );
+    const t = setup({ turn, speech: { ms: () => 2_000, value: () => 1 }, env: { ...env } });
+    const running = runDcVoiceTurn(t.env, t.item);
+    for (let i = 0; i < 200 && !t.sessions[0]?.startedAt; i += 1) await sleep(5);
+    await sleep(100);
+    t.player.stop(reason);
+    const result = await running;
+    const stoppedAt = Date.now();
+    await result.settled;
+    return { told: Date.now() - stoppedAt, said: t.client.said.mock.calls.length };
+  }
+
+  it('reads the head\'s remaining lines for the short time a waiting turn can afford (default 1 s, never more than drainMs), not the whole drain', async () => {
+    const afterBarge = await cutOff({ drainMs: 5_000, drainAfterBargeMs: 150 }, 'barge_in');
+    expect(afterBarge.said).toBe(1);
+    expect(afterBarge.told).toBeLessThan(600);
+    const otherStop = await cutOff({ drainMs: 700, drainAfterBargeMs: 150 }, 'manual');
+    expect(otherStop.told).toBeGreaterThanOrEqual(600); // any other way of being stopped keeps the whole drain
+    const capped = await cutOff({ drainMs: 100, drainAfterBargeMs: 5_000 }, 'barge_in');
+    expect(capped.told).toBeLessThan(500);
+  });
+});

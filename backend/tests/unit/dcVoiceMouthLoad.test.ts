@@ -92,7 +92,7 @@ describe('three people at once against a reply', () => {
     };
   }
 
-  it('makes her quieter once, not once per person, when all three talk over her; words from one of them stop her once', async () => {
+  it('makes her quieter once, not once per person, when all three talk over her; the words of one the head answers stop her once', async () => {
     const tracker = new SpeakerTracker();
     const p = playerStub();
     const events: string[] = [];
@@ -104,9 +104,13 @@ describe('three people at once against a reply', () => {
     tracker.start('c');
     await tick(1_500);
     expect(p.stops).toEqual([]);
-    expect(p.gains).toEqual([0.3, 0.3, 0.3]); // each of the three made her quieter (one expiry timer for all)
+    expect(p.gains.length).toBeGreaterThan(0); // one loudness for all three: it never goes beyond the deepest of them
+    expect(Math.min(...p.gains)).toBeLessThan(0.3);
+    expect(Math.min(...p.gains)).toBeGreaterThanOrEqual(0.1);
     const now = Date.now();
-    expect(monitor.settle({ userId: 'b', closedAt: now, startedAt: now - 1_500, endAt: now - 200, text: 'ちょっと待って' })).toBe('stopped');
+    expect(monitor.settle({ userId: 'b', closedAt: now, startedAt: now - 1_500, endAt: now - 200, text: 'ちょっと待って' })).toBe('overlap');
+    expect(p.stops).toEqual([]);
+    expect(monitor.decided('b', true)).toBe('stopped');
     expect(p.stops).toEqual(['barge_in']);
     expect(events).toEqual(['b']);
     monitor.dispose();
@@ -122,10 +126,14 @@ describe('three people at once against a reply', () => {
     await tick(1_200);
     expect(p.gains).toHaveLength(0); // still inside the first 0.5 s + 0.8 s
     await tick(300);
-    expect(p.gains).toHaveLength(3);
+    expect(p.gains.length).toBeGreaterThan(0);
+    ['a', 'b', 'c'].forEach(id => tracker.end(id));
     await tick(20_000);
     expect(p.stops).toHaveLength(0);
-    expect(p.gains.slice(3)).toEqual([1]); // the transcript never came: she is loud again after the longest wait, once
+    expect(p.gains.at(-1)).toBe(1); // the transcript never came: she is loud again after the longest wait
+    const settled = p.gains.length;
+    await tick(20_000);
+    expect(p.gains).toHaveLength(settled); // and nothing keeps firing
     monitor.dispose();
   });
 
