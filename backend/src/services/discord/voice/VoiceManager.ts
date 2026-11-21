@@ -75,7 +75,7 @@ import { getVoiceMouth } from './voiceMouth.js';
 /** The Minecraft name of a speaker whose Discord name is in the body's table; undefined for anybody else (no guessing from the Discord name). */
 export function minecraftNameOf(displayName: string, table: Record<string, string> = MINEBOT_CONFIG.DISCORD_TO_MINECRAFT_NAMES): string | undefined {
   const name = displayName.trim();
-  const own = (key: string) => (Object.hasOwn(table, key) ? table[key] : undefined);
+  const own = (key: string) => (Object.prototype.hasOwnProperty.call(table, key) ? table[key] : undefined);
   return own(name) ?? own(name.toLowerCase());
 }
 
@@ -982,9 +982,13 @@ export class VoiceManager implements VoiceGateway {
       });
       this.dcSessions.set(guildId, session);
       session.start();
+      // The fillers being voiced warm the voice up already; the head voices only four at once, so no further sound is asked then.
+      const fillersLoading = config.dcVoice.filler && getSpeechFillerStore().size === 0;
       if (config.dcVoice.filler) void getSpeechFillerStore().warmUp(client).catch(() => undefined);
+      // The call voice's choice is read now, so a failure of her voice before the first answer is known not to go to VOICEPEAK.
+      void client.voiceCast().catch(() => undefined);
       // Joining the call: the voice's first connection is made now, not when the first person is waiting for an answer.
-      void warmCallVoice(client);
+      if (!fillersLoading) void warmCallVoice(client);
       logger.info(`[DcVoice] head-served voice started: ${conversationId} (openMic=${openMic}, mouth=${config.dcVoice.mouth})`, 'cyan');
     } catch (error) {
       logger.warn(`[DcVoice] could not start (legacy voice path stays): ${error instanceof Error ? error.message : String(error)}`);

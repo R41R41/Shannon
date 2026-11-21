@@ -99,7 +99,7 @@ export type VoiceTurnOpenResult =
  * `noSubstitute`: a failure of a call voice the settings chose: the line is dropped, not said in another voice (VOICEPEAK).
  */
 export type VoiceSpeechResult =
-  | { status: 'ok'; chunks: AsyncIterable<Buffer>; firstChunkHeaderMs?: number; voiceName?: string }
+  | { status: 'ok'; chunks: AsyncIterable<Buffer>; firstChunkHeaderMs?: number; voiceName?: string; noSubstitute?: true }
   | (VoiceUnavailable & { noSubstitute?: true; voiceName?: string });
 
 export interface VoiceCastItem { name: string; engine: string }
@@ -259,6 +259,12 @@ export function createShannonCoreVoiceClient(
     }
   }
 
+  /**
+   * Whether the head's settings chose the call voice (from `voiceCast`, or a refusal that said `noSubstitute`). Then a speech failure of any
+   * kind (a timeout, no audio, a 429) is not given to another voice either. Unknown (an older head, nothing read yet): VOICEPEAK, as before.
+   */
+  let callVoiceChosen = false;
+
   const client: ShannonCoreVoiceClient = {
     isBound,
 
@@ -360,7 +366,7 @@ export function createShannonCoreVoiceClient(
         clearTimeout(firstByteTimer);
         unlink();
         controller.abort();
-        return { status: 'unavailable', reason, ...(httpStatus === undefined ? {} : { httpStatus }) };
+        return { status: 'unavailable', reason, ...(httpStatus === undefined ? {} : { httpStatus }), ...(reason !== 'aborted' && callVoiceChosen ? { noSubstitute: true as const } : {}) };
       };
       let response: Response;
       try {
@@ -382,13 +388,15 @@ export function createShannonCoreVoiceClient(
       if (response.status !== 200 || !response.body) {
         // A refusal from a head whose settings chose the call voice says so: this line is dropped, not given to another voice.
         const refusal = await refusalOf(response);
+        if (refusal.noSubstitute) callVoiceChosen = true;
         unlink();
-        return { status: 'unavailable', reason: 'http', httpStatus: response.status, ...refusal };
+        // The head's own refusal names it; for any other failure (429 and the like) what this client knows of the cast decides.
+        return { status: 'unavailable', reason: 'http', httpStatus: response.status, ...(callVoiceChosen ? { noSubstitute: true as const } : {}), ...refusal };
       }
       if (!/^audio\/l16/i.test(contentType)) {
         void response.body.cancel().catch(() => undefined);
         unlink();
-        return { status: 'unavailable', reason: 'protocol', httpStatus: response.status };
+        return { status: 'unavailable', reason: 'protocol', httpStatus: response.status, ...(callVoiceChosen ? { noSubstitute: true as const } : {}) };
       }
       const headerMs = Number(response.headers.get('x-shannon-first-chunk-ms'));
       const voiceName = response.headers.get('x-shannon-voice-name')?.trim().slice(0, 40) || undefined;
@@ -417,6 +425,7 @@ export function createShannonCoreVoiceClient(
       return {
         status: 'ok',
         chunks: { [Symbol.asyncIterator]: () => chunks() },
+        ...(callVoiceChosen ? { noSubstitute: true as const } : {}),
         ...(Number.isFinite(headerMs) && response.headers.has('x-shannon-first-chunk-ms') ? { firstChunkHeaderMs: headerMs } : {}),
         ...(voiceName ? { voiceName } : {}),
       };
@@ -516,9 +525,9 @@ export function createShannonCoreVoiceClient(
         });
         const decoded = response.status === 200 || response.status === 404 ? await response.json().catch(() => null) as unknown : null;
         const state = castState(decoded);
-        if (response.status === 200 && state) return { status: 'ok' as const, ...state };
+        if (response.status === 200 && state) { callVoiceChosen = state.chosen; return { status: 'ok' as const, ...state }; }
         // 404 with the voices is a name the head does not have; a 404 without them is a head that has no cast yet.
-        if (response.status === 404 && state && isRecord(decoded) && decoded.error === 'UNKNOWN_VOICE') return { status: 'unknown' as const, ...state };
+        if (response.status === 404 && state && isRecord(decoded) && decoded.error === 'UNKNOWN_VOICE') { callVoiceChosen = state.chosen; return { status: 'unknown' as const, ...state }; }
         void response.body?.cancel().catch(() => undefined);
         return { status: 'unavailable' as const, reason: 'http' as const, httpStatus: response.status };
       } catch {

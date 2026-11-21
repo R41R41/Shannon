@@ -254,3 +254,77 @@ describe('warming the voice up', () => {
     expect(await warmCallVoice({ speech: async () => { throw new Error('down'); } })).toBe(false);
   });
 });
+
+describe('a call voice that is known to be chosen is not given to another voice on any failure', () => {
+  const audio = () => new Response(new Uint8Array([1, 0, 2, 0]), { status: 200, headers: { 'content-type': 'audio/l16;rate=24000;channels=1' } });
+
+  it('marks a 429, a wrong content type and a timeout once the cast says chosen', async () => {
+    let mode: 'cast' | '429' | 'type' | 'hang' = 'cast';
+    const { client } = clientFor((url, init) => {
+      if (url.endsWith('/cast')) return new Response(JSON.stringify(headState), { status: 200 });
+      if (mode === '429') return new Response(JSON.stringify({ error: 'BUSY' }), { status: 429 });
+      if (mode === 'type') return new Response('x', { status: 200, headers: { 'content-type': 'text/plain' } });
+      return new Promise<Response>((_resolve, reject) => init.signal?.addEventListener('abort', () => reject(new Error('aborted'))));
+    });
+    // before the cast is read: as before, no mark
+    mode = '429';
+    expect(await client.speech('x')).toEqual({ status: 'unavailable', reason: 'http', httpStatus: 429 });
+    await client.voiceCast();
+    expect(await client.speech('x')).toMatchObject({ status: 'unavailable', httpStatus: 429, noSubstitute: true });
+    mode = 'type';
+    expect(await client.speech('x')).toMatchObject({ status: 'unavailable', reason: 'protocol', noSubstitute: true });
+    mode = 'hang';
+    expect(await client.speech('x', { firstByteTimeoutMs: 30 })).toMatchObject({ status: 'unavailable', reason: 'timeout', noSubstitute: true });
+  });
+
+  it('does not mark a head whose cast says it is not chosen, or an aborted line', async () => {
+    const state = { ...headState, chosen: false };
+    let mode: 'cast' | '429' = 'cast';
+    const { client } = clientFor(url => (url.endsWith('/cast')
+      ? new Response(JSON.stringify(state), { status: 200 })
+      : mode === '429' ? new Response('{}', { status: 429 }) : audio()));
+    await client.voiceCast();
+    mode = '429';
+    expect(await client.speech('x')).toEqual({ status: 'unavailable', reason: 'http', httpStatus: 429 });
+    const controller = new AbortController();
+    controller.abort();
+    expect(await client.speech('x', { signal: controller.signal })).not.toHaveProperty('noSubstitute');
+  });
+
+  it('learns it from a head refusal that says so, and an older head (404 cast) stays unmarked', async () => {
+    let first = true;
+    const { client } = clientFor(() => {
+      if (first) { first = false; return new Response(JSON.stringify({ error: 'X', noSubstitute: true }), { status: 502 }); }
+      return new Response('{}', { status: 429 });
+    });
+    await client.speech('x');
+    expect(await client.speech('x')).toMatchObject({ httpStatus: 429, noSubstitute: true });
+    const older = clientFor(url => (url.endsWith('/cast') ? new Response('{"error":"NOT_FOUND"}', { status: 404 }) : new Response('{}', { status: 429 })));
+    await older.client.voiceCast();
+    expect(await older.client.speech('x')).toEqual({ status: 'unavailable', reason: 'http', httpStatus: 429 });
+  });
+
+  it('a chosen voice that gave no audio drops the sentence, and an ok line carries the mark', async () => {
+    const empty = clientFor(url => (url.endsWith('/cast')
+      ? new Response(JSON.stringify(headState), { status: 200 })
+      : new Response(new Uint8Array(0), { status: 200, headers: { 'content-type': 'audio/l16;rate=24000;channels=1' } })));
+    await empty.client.voiceCast();
+    const voicepeakWav = vi.fn(async () => wavMs(100));
+    const w = writer();
+    expect(await voiceSentence({ client: empty.client, voicepeakWav }, w, { text: 'こんにちは。' })).toBe('dropped');
+    expect(voicepeakWav).not.toHaveBeenCalled();
+    expect(w.end).toHaveBeenCalled();
+  });
+});
+
+describe('the fillers are voiced two at a time', () => {
+  it('never asks the head for more than two sounds at once', async () => {
+    const items = Array.from({ length: 8 }, (_, i) => ({ id: `f${i}`, text: `あ${i}。`, style: '' }));
+    const { speech, stats } = fakeSpeech({ delay: () => 15 });
+    const client = fakeVoiceClient({ speech });
+    (client as unknown as { fillers: unknown }).fillers = vi.fn(async () => ({ status: 'ok', items }));
+    const store = new SpeechFillerStore();
+    expect(await store.warmUp(client as never)).toBe(8);
+    expect(stats.max).toBe(2);
+  });
+});

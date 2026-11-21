@@ -46,6 +46,11 @@ export async function voiceSentence(
         writer.end();
         return 'aborted';
       }
+      if (speech.noSubstitute) {
+        deps.log?.(`speech returned no audio (voice=${speech.voiceName ?? '?'}); the call voice is chosen, so this sentence is dropped (not said in VOICEPEAK)`);
+        writer.end();
+        return 'dropped';
+      }
       deps.log?.('speech returned no audio; using VOICEPEAK for this sentence');
     } else if (spec.signal?.aborted || speech.reason === 'aborted') {
       writer.end();

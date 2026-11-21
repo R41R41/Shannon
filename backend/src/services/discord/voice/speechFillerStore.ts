@@ -21,6 +21,8 @@ export const NO_FILLERS: FillerSource = Object.freeze({ get: () => undefined, id
 
 const MAX_FILLERS = 24;
 const MAX_FILLER_BYTES = 24_000 * 2 * 8; // 8 s of audio is not a filler
+/** The head voices four sentences at once at most; a reply takes two of them, so the fillers take two, not more. */
+const FILLER_WORKERS = 2;
 const REFRESH_AFTER_MS = 30 * 60_000;
 
 export class SpeechFillerStore implements FillerSource {
@@ -80,7 +82,7 @@ export class SpeechFillerStore implements FillerSource {
         if (pcm) loaded.push({ id: item.id, text: item.text, pcm });
       }
     };
-    await Promise.all([worker(), worker(), worker()]);
+    await Promise.all(Array.from({ length: FILLER_WORKERS }, () => worker()));
     if (loaded.length > 0 && generation === this.generation) this.set(loaded);
     return this.items.size;
   }
