@@ -79,7 +79,7 @@ function makeSession(options: {
     stt,
     voicepeakWav: async () => wavMs(80),
     legacy,
-    postText: text => { posts.push(text); },
+    showHeard: ({ name, text }) => { posts.push(`${name}: ${text}`); },
     mouth,
     backchannel: false,
     log: line => logs.push(line),
@@ -99,7 +99,7 @@ function makeSession(options: {
 }
 
 describe('DcVoiceGuildSession: one person talks to Shannon', () => {
-  it('hears the utterance, asks the head, shows the transcript once she answers, plays the reply, posts it', async () => {
+  it('hears the utterance, asks the head, shows what was heard once she answers, plays the reply', async () => {
     const t = makeSession({ scenarios: { こんにちは: respond([say(0, 'やあ。'), say(1, 'どうしたの？'), finished('やあ。どうしたの？')], { id: 'un', text: 'うん。' }) } });
     t.speak('u1', 1);
     await waitFor(() => t.sessions.length > 0, 2_000, 'a reply to start');
@@ -107,7 +107,7 @@ describe('DcVoiceGuildSession: one person talks to Shannon', () => {
     await t.session.idle();
 
     expect(t.receiver.subscriptions[0]!.options.end).toEqual({ behavior: 1, duration: 600 });
-    expect(t.posts).toEqual(['🎤 name-u1: こんにちは', '🔊 シャノン: やあ。どうしたの？']);
+    expect(t.posts).toEqual(['name-u1: こんにちは']);
     expect(t.requests).toHaveLength(1);
     expect(t.requests[0]).toMatchObject({
       conversationId: 'discord:g1:t1', voiceChannelId: 'v1', sourceUserId: 'u1', sourceDisplayName: 'name-u1',
@@ -125,7 +125,7 @@ describe('DcVoiceGuildSession: one person talks to Shannon', () => {
     t.speak('u1', 1);
     await waitFor(() => t.legacy.mock.calls.length > 0, 2_000, 'the old path');
     expect(t.legacy.mock.calls[0]![0]).toMatchObject({ userId: 'u1', name: 'name-u1', text: 'こんにちは' });
-    expect(t.posts).toEqual(['🎤 name-u1: こんにちは']); // the old path always answers, so the transcript is posted as it takes the utterance; the reply it makes is its own
+    expect(t.posts).toEqual(['name-u1: こんにちは']); // the old path always answers, so what was heard is shown as it takes the utterance
     expect(t.sessions).toHaveLength(0);
   });
 
@@ -187,8 +187,7 @@ describe('DcVoiceGuildSession: several people', () => {
     expect(t.stt).toHaveBeenCalledTimes(2);
     await waitFor(() => t.sessions.length === 2, 2_000, 'second reply');
     await t.sessions[1]!.whenDone();
-    await waitFor(() => t.posts.filter(post => post.startsWith('🔊')).length === 2, 2_000, 'both replies posted');
-    expect(t.posts.filter(post => post.startsWith('🔊'))).toEqual(['🔊 シャノン: 一人目。', '🔊 シャノン: 二人目。']);
+    expect(t.posts).toEqual(['name-u1: こんにちは', 'name-u2: ねえ']);
   });
 
   it('joins what one waiting person says in a row', async () => {

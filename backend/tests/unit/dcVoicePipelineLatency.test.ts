@@ -93,7 +93,7 @@ describe('body-side pipeline latency (pretend head over HTTP)', () => {
       speakingNow: () => false, followsShannonTurn: () => false, participants: () => ['7', '8'], heard: () => [],
       situation: () => undefined, voicepeakWav: async () => { throw new Error('VOICEPEAK must not be needed'); },
       legacy: async () => { throw new Error('the old path must not be needed'); },
-      postText: () => undefined, log: line => logs.push(line),
+      showHeard: () => undefined, log: line => logs.push(line),
     }, item);
     loop.disable();
     audio.dispose();
