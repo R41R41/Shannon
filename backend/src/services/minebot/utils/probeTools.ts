@@ -430,6 +430,8 @@ export interface GazeAnswer {
   reason?: 'none' | 'unloaded'; range?: number;
   /** Only with `near`: the blocks of that name nearest to the look, nearest first (the one looked at directly, if it is of that name, is first). */
   near?: { name: string; blocks: GazeNearBlock[] };
+  /** Only with `near`: the first line of the text (the nearest block of that name, said short). */
+  brief?: string;
 }
 
 /** How far from the look a block of the asked name is still reported, and how many. */
@@ -509,10 +511,13 @@ export function probeGaze(read: BlockReader, input: GazeInput): GazeAnswer {
   if (!asked) return answer;
   const near = gazeNearBlocks(read, asked, input.eye, gazeDirection(input.yaw, input.pitch), answer.hit && answer.distance !== undefined ? answer.distance : null, Math.min(40, answer.range ?? GAZE_RANGE.default));
   for (const b of near.blocks) b.looked = !!answer.block && b.at.x === answer.block.at.x && b.at.y === answer.block.at.y && b.at.z === answer.block.at.z;
-  const text = near.blocks.length
-    ? `${answer.text}。視線の近くの ${near.name}（近い順）：${near.blocks.map(b => `${at(b.at)} ${b.looked ? '見ている物そのもの' : `視線から ${b.distance}m`}・${b.free ? `上に置ける（置く先 ${at(b.placeAt)}）` : '上はふさがっている'}`).join('、')}`
-    : `${answer.text}。視線の ${GAZE_NEAR.radius}m 以内に ${near.name} は無い`;
-  return { ...answer, text, near };
+  // The decisive fact is the first line: a long answer is kept in the history as its first 200 characters, the rest shown once.
+  const [first, second] = near.blocks;
+  const brief = first
+    ? `視線に一番近い ${near.name} は ${at(first.at)}（${first.looked ? '見ている物そのもの' : `視線から ${first.distance}m`}、${first.free ? `上に置ける。置く先 ${at(first.placeAt)}` : '上はふさがっている'}）${second ? `。次は ${at(second.at)} ${second.distance}m` : ''}`
+    : `視線の ${GAZE_NEAR.radius}m 以内に ${near.name} は無い`;
+  const list = near.blocks.map(b => `${at(b.at)} ${b.looked ? '見ている物そのもの' : `視線から ${b.distance}m`}・${b.free ? `上に置ける（置く先 ${at(b.placeAt)}）` : '上はふさがっている'}`).join('、');
+  return { ...answer, brief, text: `${brief}\n${answer.text}${first ? `。視線の近くの ${near.name}（近い順）：${list}` : ''}`, near };
 }
 
 function probeGazeLine(read: BlockReader, input: GazeInput): GazeAnswer {

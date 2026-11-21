@@ -222,3 +222,32 @@ describe('get-entity-look-direction names the compass the way mineflayer turns (
     expect(way.includes('西') ? dx < 0 : way.includes('東') ? dx > 0 : Math.abs(dx) < 1e-9).toBe(true);
   });
 });
+
+describe('gaze near: the first line says the nearest block (a long answer is kept as its first 200 characters)', () => {
+  it('starts with the nearest block of the name, and its first line is short enough to be kept', () => {
+    const eye: [number, number, number] = [0.5, 65.62, 0.5];
+    const read = world((x, y, z) => (x === 3 && y === 64 && z === 0) || (x === 5 && y === 64 && z === 4) ? PLANKS : flat(y));
+    const answer = probeGaze(read, { player: 'a', eye, ...lookAt(eye, [4.6, 64, 2.5]), near: 'oak_planks' });
+    const firstLine = answer.text.split('\n')[0];
+    expect(firstLine.length).toBeLessThanOrEqual(200);
+    expect(firstLine).toContain('視線に一番近い oak_planks は (3,64,0)');
+    expect(firstLine).toContain('置く先 (3,65,0)');
+    expect(answer.brief).toBe(firstLine);
+    expect(answer.text).toContain('の視線（');
+  });
+});
+
+describe('the probe skill takes near as its last parameter (runImpl is positional)', () => {
+  it('passes near from the declared parameters to the probe', async () => {
+    const { default: Probe } = await import('../../src/services/minebot/instantSkills/probe.js');
+    const stone = { name: 'stone', boundingBox: 'block' }, air = { name: 'air', boundingBox: 'empty' }, planks = { name: 'oak_planks', boundingBox: 'block' };
+    const bot: any = { username: 'Shannon', entity: { position: new Vec3(0.5, 64, 2.5), yaw: 0 }, game: { dimension: 'overworld' },
+      players: { Rai: { username: 'Rai', entity: { position: new Vec3(0.5, 64, 0.5), yaw: 0, pitch: 0 } } }, entities: {}, registry: { entitiesByName: {} },
+      blockAt: (p: Vec3) => { const x = Math.floor(p.x), y = Math.floor(p.y), z = Math.floor(p.z); return Math.abs(x) > 60 || Math.abs(z) > 60 ? null : x === 3 && y === 64 && z === 0 ? planks : y < 64 ? stone : air; } };
+    const skill: any = new (Probe as any)(bot);
+    const names = skill.params.map((p: any) => p.name);
+    expect(names.indexOf('near')).toBe(names.length - 1);
+    const out = await skill.runImpl('gaze', null, null, null, null, null, null, null, null, null, null, null, null, 'Rai', 'oak_planks');
+    expect(JSON.parse(out.result).near.blocks[0].at).toEqual({ x: 3, y: 64, z: 0 });
+  });
+});

@@ -83,8 +83,8 @@ class Probe extends InstantSkill {
   async runImpl(kind: string, to?: { x: number; y: number; z: number } | null, from?: { x: number; y: number; z: number } | null,
     target?: { x: number; y: number; z: number } | string | number | null, x?: number | null, z?: number | null, yFrom?: number | null, yTo?: number | null,
     radius?: number | null, at?: { x: number; y: number; z: number } | null, retreat?: { x: number; y: number; z: number } | null,
-    spawner?: { x: number; y: number; z: number } | null, range?: number | null, player?: string | null) {
-    const result = await runProbe(this.bot as any, { kind, to, from, target, x, z, yFrom, yTo, radius, at, retreat, spawner, range, player });
+    spawner?: { x: number; y: number; z: number } | null, range?: number | null, player?: string | null, near?: string | null) {
+    const result = await runProbe(this.bot as any, { kind, to, from, target, x, z, yFrom, yTo, radius, at, retreat, spawner, range, player, near });
     return result;
   }
 }
@@ -251,8 +251,8 @@ export async function runProbe(bot: any, input: ProbeInput): Promise<{ success: 
         const origin = bot.entity?.position;
         const ordered = loaded.sort((a, b) => (origin ? a[1].entity.position.distanceTo(origin) - b[1].entity.position.distanceTo(origin) : 0)).slice(0, 3);
         const gazes = ordered.map(([key, value]) => gazeOf(key, value.entity));
-        const lead = `${name ? 'マイクラ名 ' + name + ' の人は居ない' : '名前が無い'}。${here}。それぞれの視線：`;
-        const body = gazes.map(g => `【${g.player}】${g.text}`).join(' ');
+        const lead = `${name ? 'マイクラ名 ' + name + ' の人は居ない' : '名前が無い'}。${here}。` + (gazes.some(g => g.brief) ? gazes.map(g => `【${g.player}】${g.brief ?? ''}`).join(' ') : 'それぞれの視線：') + '\n';
+        const body = gazes.map(g => `【${g.player}】${g.brief ? g.text.slice(g.brief.length + 1) : g.text}`).join('\n');
         return answer({ ...(gazes.length === 1 ? gazes[0] : {}), v: 1, kind: 'gaze', text: lead + body, nameMatched: false, asked: name, players: others.map(([key]) => key), gazes } as any);
       }
       const entity = found[1]?.entity;
