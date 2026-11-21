@@ -74,7 +74,7 @@ class GetEntityLookDirection extends InstantSkill {
             const pos = entity.position;
 
             // 向き（yaw, pitch）
-            // Minecraft: yaw は水平方向（南=0, 西=90, 北=180, 東=-90）
+            // mineflayer の yaw（ラジアン）: 0=北(-z)、π/2=西、π=南、-π/2=東（F3 画面の数字とは南北が逆）
             // pitch は上下方向（-90=真上, 0=水平, 90=真下）
             const yaw = entity.yaw || 0;
             const pitch = entity.pitch || 0;
@@ -150,14 +150,14 @@ class GetEntityLookDirection extends InstantSkill {
         // yawを0-360に正規化
         const normalized = ((yawDegrees % 360) + 360) % 360;
 
-        if (normalized >= 337.5 || normalized < 22.5) return '南';
-        if (normalized >= 22.5 && normalized < 67.5) return '南西';
+        if (normalized >= 337.5 || normalized < 22.5) return '北';
+        if (normalized >= 22.5 && normalized < 67.5) return '北西';
         if (normalized >= 67.5 && normalized < 112.5) return '西';
-        if (normalized >= 112.5 && normalized < 157.5) return '北西';
-        if (normalized >= 157.5 && normalized < 202.5) return '北';
-        if (normalized >= 202.5 && normalized < 247.5) return '北東';
+        if (normalized >= 112.5 && normalized < 157.5) return '南西';
+        if (normalized >= 157.5 && normalized < 202.5) return '南';
+        if (normalized >= 202.5 && normalized < 247.5) return '南東';
         if (normalized >= 247.5 && normalized < 292.5) return '東';
-        if (normalized >= 292.5 && normalized < 337.5) return '南東';
+        if (normalized >= 292.5 && normalized < 337.5) return '北東';
         return '不明';
     }
 }

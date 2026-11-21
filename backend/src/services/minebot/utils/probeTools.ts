@@ -399,6 +399,129 @@ export function probeSight(read: BlockReader, eye: [number, number, number], tar
   return { v: 1, kind: 'sight', text, visible, reach, reachLimit, distance: round1(distance), between, target: { at: cell, name } };
 }
 
+// ===== gaze =====
+
+/** gaze: how far a person's look is followed. The first block on the line is the one looked at however far it is; the limit only says where "nothing" begins. */
+export const GAZE_RANGE = { default: 32, min: 1, max: 64 };
+export type GazeFace = 'up' | 'down' | 'north' | 'south' | 'east' | 'west';
+const GAZE_NORMAL: Record<GazeFace, [number, number, number]> = { up: [0, 1, 0], down: [0, -1, 0], north: [0, 0, -1], south: [0, 0, 1], east: [1, 0, 0], west: [-1, 0, 0] };
+const GAZE_OPPOSITE: Record<GazeFace, GazeFace> = { up: 'down', down: 'up', north: 'south', south: 'north', east: 'west', west: 'east' };
+const GAZE_FACE_JA: Record<GazeFace, string> = { up: '上の面', down: '下の面', north: '北の面', south: '南の面', east: '東の面', west: '西の面' };
+export interface GazeInput {
+  player: string;
+  /** The eye of the one who looks. */
+  eye: [number, number, number];
+  /** mineflayer's: radians, yaw 0 faces north and grows toward the west, pitch grows upward. */
+  yaw: number; pitch: number;
+  range?: number | null;
+  /** The body's own eye (for the distance she would have to reach). */
+  bodyEye?: [number, number, number] | null;
+  /** Creatures that may stand on the line (not the player, not the body, no items). */
+  creatures?: SightCreature[];
+}
+export interface GazeAnswer {
+  v: 1; kind: 'gaze'; found: true; text: string; player: string; eye: { x: number; y: number; z: number }; yaw: number; pitch: number; hit: boolean;
+  block?: { name: string; at: Cell }; face?: GazeFace; point?: { x: number; y: number; z: number }; distance?: number; fromBody?: number; reach?: boolean;
+  placeAt?: Cell; against?: GazeFace; above?: Cell; creature?: { id: number; name: string; distance: number };
+  reason?: 'none' | 'unloaded'; range?: number;
+}
+
+/** The unit vector a look has (mineflayer's yaw and pitch): yaw 0 is north (-z), pitch up is +y. */
+export function gazeDirection(yaw: number, pitch: number): [number, number, number] {
+  return [-Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), -Math.cos(yaw) * Math.cos(pitch)];
+}
+
+/** The ray against a box: the distance along it where it enters and through which axis, or null (also when the eye is inside the box). */
+function rayBox(eye: [number, number, number], dir: [number, number, number], lo: [number, number, number], hi: [number, number, number]): { t: number; axis: 0 | 1 | 2 } | null {
+  let tMin = -Infinity, tMax = Infinity, axis: 0 | 1 | 2 = 0;
+  for (const i of [0, 1, 2] as const) {
+    if (Math.abs(dir[i]) < 1e-12) { if (eye[i] < lo[i] || eye[i] > hi[i]) return null; continue; }
+    let t1 = (lo[i] - eye[i]) / dir[i], t2 = (hi[i] - eye[i]) / dir[i];
+    if (t1 > t2) [t1, t2] = [t2, t1];
+    if (t1 > tMin) { tMin = t1; axis = i; }
+    if (t2 < tMax) tMax = t2;
+    if (tMin > tMax) return null;
+  }
+  return tMin >= 0 ? { t: tMin, axis } : null;
+}
+
+const COMPASS_JA = ['北', '北東', '東', '南東', '南', '南西', '西', '北西'];
+/** "北東へ上向き", "真上": which way a look points, in words (pitch in F3's degrees, down is +). */
+function lookWords(dir: [number, number, number], pitchF3: number): string {
+  if (pitchF3 <= -80) return '真上';
+  if (pitchF3 >= 80) return '真下';
+  const way = COMPASS_JA[Math.round(((Math.atan2(dir[0], -dir[2]) * 180 / Math.PI + 360) % 360) / 45) % 8];
+  return `${way}へ${pitchF3 < -15 ? '上向き' : pitchF3 > 15 ? '下向き' : '水平'}`;
+}
+
+/**
+ * gaze: the first block on the line of someone's look, from their eye along their yaw and pitch: which block, which face, where, how far from
+ * them and from the body's eye, and the cell outside that face (where a block set against it would go). Walks the cells the line crosses and
+ * tests the block's real box (a slab, a cake or a carpet is lower than its cell). Water is looked through; a cell not loaded ends the line (said so).
+ */
+export function probeGaze(read: BlockReader, input: GazeInput): GazeAnswer {
+  const asked = Number(input.range);
+  const range = Math.max(GAZE_RANGE.min, Math.min(GAZE_RANGE.max, Number.isFinite(asked) && asked > 0 ? asked : GAZE_RANGE.default));
+  const { eye } = input, dir = gazeDirection(input.yaw, input.pitch);
+  // F3's numbers, so a person can read the same ones off their screen: yaw 0 south, 90 west, -90 east; pitch down is +.
+  const yawRaw = (((180 - input.yaw * 180 / Math.PI) + 180) % 360 + 360) % 360 - 180;
+  const yawF3 = Math.round((yawRaw === -180 ? 180 : yawRaw) * 10) / 10;
+  const pitchF3 = Math.round(-input.pitch * 180 / Math.PI * 10) / 10 || 0;
+  const base = { v: 1 as const, kind: 'gaze' as const, found: true as const, player: input.player, eye: { x: round1(eye[0]), y: round1(eye[1]), z: round1(eye[2]) }, yaw: yawF3, pitch: pitchF3 };
+  const who = `${input.player} の視線（${lookWords(dir, pitchF3)}）`;
+  // The nearest creature on the line, by its box, no farther than `limit`.
+  const creatureOn = (limit: number) => {
+    let best: { id: number; name: string; distance: number } | null = null;
+    for (const c of input.creatures ?? []) {
+      const w = (c.width ?? 0.6) / 2, h = c.height ?? 1.8;
+      const t = rayBox(eye, dir, [c.position.x - w, c.position.y, c.position.z - w], [c.position.x + w, c.position.y + h, c.position.z + w]);
+      if (t && t.t <= limit && (!best || t.t < best.distance)) best = { id: c.id, name: c.name, distance: round1(t.t) };
+    }
+    return best;
+  };
+  // Amanatides-Woo: the cells along the line, in order.
+  const cell = [Math.floor(eye[0]), Math.floor(eye[1]), Math.floor(eye[2])];
+  const step = dir.map(d => (d > 0 ? 1 : d < 0 ? -1 : 0));
+  const tDelta = dir.map(d => (d === 0 ? Infinity : Math.abs(1 / d)));
+  const tNext = dir.map((d, i) => (d === 0 ? Infinity : ((d > 0 ? cell[i] + 1 - eye[i] : eye[i] - cell[i]) / Math.abs(d))));
+  for (let guard = 0; guard < 4096; guard++) {
+    const block = read(cell[0], cell[1], cell[2]);
+    if (!block) {
+      const seen = creatureOn(Math.min(tNext[0], tNext[1], tNext[2]));
+      return { ...base, hit: false, reason: 'unloaded', range, ...(seen ? { creature: seen } : {}),
+        text: `${who}は、${at({ x: cell[0], y: cell[1], z: cell[2] })} から先が未ロードで読めない（そこまでの間は固いブロックに当たらない）` };
+    }
+    if (solidOf(block) && !isWater(block)) {
+      const top = Math.max(0.0625, Math.min(1, block.top ?? 1));
+      const hit = rayBox(eye, dir, [cell[0], cell[1], cell[2]], [cell[0] + 1, cell[1] + top, cell[2] + 1]);
+      if (hit && hit.t <= range) {
+        const face: GazeFace = hit.axis === 0 ? (dir[0] > 0 ? 'west' : 'east') : hit.axis === 1 ? (dir[1] > 0 ? 'down' : 'up') : (dir[2] > 0 ? 'north' : 'south');
+        const [nx, ny, nz] = GAZE_NORMAL[face];
+        const here: Cell = { x: cell[0], y: cell[1], z: cell[2] };
+        const point = { x: round1(eye[0] + dir[0] * hit.t), y: round1(eye[1] + dir[1] * hit.t), z: round1(eye[2] + dir[2] * hit.t) };
+        const fromBody = input.bodyEye ? round1(Math.hypot(point.x - input.bodyEye[0], point.y - input.bodyEye[1], point.z - input.bodyEye[2])) : undefined;
+        const reach = fromBody === undefined ? undefined : fromBody <= BLOCK_REACH;
+        const seen = creatureOn(hit.t);
+        const placeAt = { x: here.x + nx, y: here.y + ny, z: here.z + nz };
+        const above = { x: here.x, y: here.y + 1, z: here.z };
+        const text = `${who}の先は ${at(here)} の ${block.name} の${GAZE_FACE_JA[face]}（${input.player} の目から ${round1(hit.t)}m`
+          + `${fromBody === undefined ? '' : `、体の目から ${fromBody}m で${reach ? '届く' : `届かない（手は ${BLOCK_REACH}m まで）`}`}）。`
+          + `その面の外側のマスは ${at(placeAt)}${face === 'up' ? '' : `、真上のマスは ${at(above)}`}`
+          + (seen ? `。ただし手前 ${seen.distance}m に ${seen.name} #${seen.id} がいる` : '');
+        return { ...base, hit: true, block: { name: block.name, at: here }, face, point, distance: round1(hit.t), ...(fromBody === undefined ? {} : { fromBody, reach }),
+          placeAt, against: GAZE_OPPOSITE[face], above, ...(seen ? { creature: seen } : {}), text };
+      }
+    }
+    const axis = tNext[0] < tNext[1] ? (tNext[0] < tNext[2] ? 0 : 2) : (tNext[1] < tNext[2] ? 1 : 2);
+    if (!(tNext[axis] <= range)) break;
+    cell[axis] += step[axis];
+    tNext[axis] += tDelta[axis];
+  }
+  const seen = creatureOn(range);
+  return { ...base, hit: false, reason: 'none', range, ...(seen ? { creature: seen } : {}),
+    text: `${who}は ${range}m 先まで固いブロックに当たらない（空か水平線）${seen ? `。途中に ${seen.name} #${seen.id}（${seen.distance}m）がいる` : ''}` };
+}
+
 // ===== column =====
 
 export interface ColumnRun { top: number; bottom: number; name: string; n: number }

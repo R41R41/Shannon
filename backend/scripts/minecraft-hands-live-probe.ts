@@ -660,6 +660,130 @@ scene('portal', 'portal: ten obsidian, flint and steel, into the Nether', 150, a
   await s.cmd(`execute in minecraft:overworld run tp ${ACTOR} 0.5 ${FLOOR + 1} 0.5`);
 });
 
+// ---- talk: a person points at a block ("put it on this"), the body reads the look (probe gaze), sets a cake there or hands it over ------------------------------
+// No model. The person is a second bare client (`Pointer`) that is made to look; the body reads its look through the production road (NativeCommonFcaBody.execute, skill
+// probe), and the server's own answer is compared with the pointer client's own cursor (blockAtCursor). Then the act's place hand sets a cake where the look said, and
+// the drop hand throws one toward the pointer. A cake is an item that becomes a block, and it needs a floor under it.
+const POINTER = 'Pointer';
+const FACE_BY_NUMBER = ['down', 'up', 'north', 'south', 'west', 'east'];
+async function withPointer(run: (pointer: any) => Promise<void>): Promise<void> {
+  const pointer: any = await createProbeBot(port, POINTER);
+  pointer.on('error', () => { /* the lab is closing */ });
+  try { await run(pointer); } finally { try { closeProbeBot(pointer); } catch { /* gone */ } }
+}
+/** One probe call through the body's own road (the catalog's schema, the receipt): the parsed answer or the failure. */
+async function probeVia(args: Record<string, unknown>): Promise<{ ok: boolean; json: any; text: string }> {
+  const command: any = { schemaVersion: 1, id: `hands-${++commandNumber}`, serverId: 'hands-live-probe', connectionId: 'hands-live', kind: 'skill', skill: 'probe', arguments: args,
+    context: { ...context, ...madeStamp(body) }, lease: { id: 'hands-lease', generation: 1, holder: 'hands-task' }, deadlineAt: new Date(Date.now() + 30_000).toISOString() };
+  const receipt: any = await body.execute(command, new AbortController().signal);
+  let json: any = null;
+  try { json = JSON.parse(receipt?.result ?? ''); } catch { json = null; }
+  return { ok: receipt?.outcome === 'completed' && !!json, json, text: String(receipt?.result ?? receipt?.failureType ?? '').slice(0, 300) };
+}
+/** The pointer stands at `from` (feet) and looks at `to`; waits until the body's client has the new look of that player. */
+async function pointFrom(s: Scene, pointer: any, from: [number, number, number], to: [number, number, number]): Promise<void> {
+  await s.cmd(`tp ${POINTER} ${from[0]} ${from[1]} ${from[2]}`);
+  const settled = Date.now() + 5000;
+  while (Date.now() < settled && !(Math.abs(pointer.entity.position.x - from[0]) < 0.3 && Math.abs(pointer.entity.position.z - from[2]) < 0.3 && pointer.entity.onGround)) await sleep(100);
+  await sleep(500);
+  await pointer.lookAt(new Vec3(to[0], to[1], to[2]), true);
+  const want = pointer.entity.yaw as number;
+  const end = Date.now() + 4000;
+  while (Date.now() < end) {
+    const seen = actor.players?.[POINTER]?.entity;
+    if (seen && Math.abs(Math.atan2(Math.sin(seen.yaw - want), Math.cos(seen.yaw - want))) < 0.03 && Math.abs((seen.pitch ?? 0) - pointer.entity.pitch) < 0.03) break;
+    await sleep(100);
+  }
+  await sleep(300);
+}
+// The pointer client's own ray, by prismarine-world's raycast from its exact eye, yaw and pitch (not blockAtCursor: its answer differed from the library's raycast on a shallow top-face look).
+const cursorOf = (pointer: any, range = 48) => {
+  const p = pointer.entity;
+  const block = pointer.world.raycast(p.position.offset(0, p.eyeHeight, 0), new Vec3(-Math.sin(p.yaw) * Math.cos(p.pitch), Math.sin(p.pitch), -Math.cos(p.yaw) * Math.cos(p.pitch)), range);
+  return block ? { name: block.name as string, at: { x: block.position.x, y: block.position.y, z: block.position.z }, face: FACE_BY_NUMBER[block.face] as string } : null;
+};
+
+scene('talk_gaze_place', 'gaze: read where a person points (top face, side face, far, sky, nobody) and set a cake there', 150, async s => {
+  s.watch = ['cake'];
+  await s.reset(); await s.give({ cake: 2 });
+  await s.arena([`setblock 4 ${FLOOR + 1} 0 minecraft:oak_planks`, `setblock 4 ${FLOOR + 1} 6 minecraft:oak_log`, fill(10, FLOOR + 1, -3, 10, FLOOR + 3, 3, 'stone')], true,
+    [[4, FLOOR + 1, 0, 'oak_planks']]);
+  await withPointer(async pointer => {
+    await s.cmd(`gamemode creative ${POINTER}`);
+    const planks = { x: 4, y: FLOOR + 1, z: 0 };
+    const cases: Array<{ label: string; from: [number, number, number]; to: [number, number, number]; block?: string; face?: string }> = [
+      { label: 'top face from 3 m', from: [7.0, FLOOR + 1, 1.5], to: [4.5, FLOOR + 1.95, 0.5], block: 'oak_planks', face: 'up' },
+      { label: 'west face from 12 m', from: [-7.5, FLOOR + 1, 0.5], to: [3.99, FLOOR + 1.5, 0.5], block: 'oak_planks', face: 'west' },
+      { label: 'south face', from: [4.5, FLOOR + 1, 5.5], to: [4.5, FLOOR + 1.5, 1.0], block: 'oak_planks', face: 'south' },
+      { label: 'oak log from the side', from: [1.5, FLOOR + 1, 6.5], to: [3.9, FLOOR + 1.5, 6.5], block: 'oak_log', face: 'west' },
+      { label: 'stone wall at 6 m', from: [4.5, FLOOR + 1, -1.5], to: [9.9, FLOOR + 2.5, -1.5], block: 'stone', face: 'west' },
+    ];
+    for (const c of cases) {
+      await pointFrom(s, pointer, c.from, c.to);
+      const said = await probeVia({ kind: 'gaze', player: POINTER });
+      const own = cursorOf(pointer);
+      const seenBody = actor.players?.[POINTER]?.entity, p0 = pointer.entity;
+      s.notes.push(`${c.label}: pointer's own pos ${[p0.position.x, p0.position.y, p0.position.z].map((n: number) => n.toFixed(2))} yaw ${p0.yaw.toFixed(3)} pitch ${p0.pitch.toFixed(3)} eye ${p0.eyeHeight}; the body sees pos ${[seenBody.position.x, seenBody.position.y, seenBody.position.z].map((n: number) => n.toFixed(2))} yaw ${seenBody.yaw.toFixed(3)} pitch ${seenBody.pitch.toFixed(3)} eye ${seenBody.eyeHeight}`);
+      const got = said.json?.hit ? { name: said.json.block.name, at: said.json.block.at, face: said.json.face } : null;
+      s.notes.push(`${c.label}: gaze ${JSON.stringify(got)} | pointer's own cursor ${JSON.stringify(own)} | ${String(said.json?.text ?? said.text).slice(0, 200)}`);
+      s.check(`gaze (${c.label}): as intended (${c.block} ${c.face})`, !!got && got.name === c.block && got.face === c.face, JSON.stringify(got));
+      s.check(`gaze (${c.label}): same as the pointer's own cursor`, !!got && !!own && JSON.stringify(got) === JSON.stringify(own), `${JSON.stringify(got)} vs ${JSON.stringify(own)}`);
+    }
+    // Sky and nobody.
+    await pointFrom(s, pointer, [8.5, FLOOR + 1, 2.5], [8.5, FLOOR + 40, 2.5]);
+    const sky = await probeVia({ kind: 'gaze', player: POINTER });
+    s.check('gaze (sky): nothing hit, said so', sky.ok && sky.json.hit === false, sky.json?.text ?? sky.text);
+    const nobody = await probeVia({ kind: 'gaze', player: 'NoSuchPerson' });
+    s.check('gaze (unknown name): a failure that names who is here', !nobody.ok && /Pointer/u.test(nobody.text), nobody.text);
+
+    // Set the cake where she looks: the top of the planks (placeAt, against down), then beside the log (placeAt of the side face, against east).
+    await pointFrom(s, pointer, [7.0, FLOOR + 1, 1.5], [4.5, FLOOR + 1.95, 0.5]);
+    const top = (await probeVia({ kind: 'gaze', player: POINTER })).json;
+    const first = await s.act('place cake on top (placeAt of the top face)', { hands: [{ do: 'place', block: 'cake', at: [top.placeAt], face: top.against }] }, 40);
+    s.expectOk(first);
+    s.check('server: a cake stands on the planks', (await ask(`execute if block ${top.placeAt.x} ${top.placeAt.y} ${top.placeAt.z} minecraft:cake`)).includes('Test passed'), `placeAt ${JSON.stringify(top.placeAt)}`);
+    s.check('server: the pack gave one cake', (first.packDelta.cake ?? 0) === -1, JSON.stringify(first.packDelta));
+    await pointFrom(s, pointer, [1.5, FLOOR + 1, 6.5], [3.9, FLOOR + 1.5, 6.5]);
+    const side = (await probeVia({ kind: 'gaze', player: POINTER })).json;
+    const second = await s.act('place cake beside the log (placeAt of the side face)', { hands: [{ do: 'place', block: 'cake', at: [side.placeAt], face: side.against }] }, 40);
+    s.expectOk(second);
+    s.check('server: a cake stands beside the log', (await ask(`execute if block ${side.placeAt.x} ${side.placeAt.y} ${side.placeAt.z} minecraft:cake`)).includes('Test passed'), `placeAt ${JSON.stringify(side.placeAt)}`);
+    s.check('server: no cake lies on the ground as an item (it did not pop off)', !(await ask('execute if entity @e[type=minecraft:item]')).includes('Test passed'), '');
+  });
+});
+
+scene('talk_cake_far_and_hand_over', 'a cake set at a point 9 m off (the hand walks in), and handed to a person (go near, drop toward)', 120, async s => {
+  s.watch = ['cake'];
+  await s.reset(); await s.give({ cake: 2 });
+  await s.arena([`setblock 9 ${FLOOR + 1} 0 minecraft:oak_planks`], true, [[9, FLOOR + 1, 0, 'oak_planks']]);
+  await withPointer(async pointer => {
+    await s.cmd(`gamemode creative ${POINTER}`);
+    const refused = await s.act('place cake 9 m away (no go first)', { hands: [{ do: 'place', block: 'cake', at: [cellAt(9, FLOOR + 2, 0)], face: 'down' }] }, 40);
+    s.check('place 9 m off, without going: says out_of_reach (the hand does not walk that far)', !refused.ok && /out_of_reach|届かない/u.test(`${refused.failLine} ${refused.failureType}`), refused.failLine);
+    const far = await s.act('go near, then place cake 9 m away', { hands: [{ do: 'go', to: cellAt(6, FLOOR + 1, 0), seconds: 30 }, { do: 'place', block: 'cake', at: [cellAt(9, FLOOR + 2, 0)], face: 'down' }] }, 60);
+    s.expectOk(far);
+    s.check('server: the far cake stands', (await ask(`execute if block 9 ${FLOOR + 2} 0 minecraft:cake`)).includes('Test passed'), JSON.stringify(far.packDelta));
+    // The person stands 7 m off; the body walks up to 2 m and throws.
+    await s.cmd(`tp ${POINTER} -6.5 ${FLOOR + 1} 6.5`);
+    await sleep(1200);
+    const pointerCell = { x: Math.floor(pointer.entity.position.x), y: FLOOR + 1, z: Math.floor(pointer.entity.position.z) };
+    const hand = await s.act('go near the person and drop toward them', { hands: [
+      { do: 'go', to: pointerCell, range: 2.5, seconds: 30 },
+      { do: 'drop', items: [{ item: 'cake', count: 1 }], target: POINTER },
+    ] }, 60);
+    s.expectOk(hand);
+    await sleep(2500);
+    const inPocket = (await ask(`clear ${POINTER} minecraft:cake 0`, 10_000, true));
+    const held = /\[json \{"with":\[\{"":(\d+)\}/u.exec(inPocket)?.[1];
+    const lying = (await ask('execute if entity @e[type=minecraft:item,nbt={Item:{id:"minecraft:cake"}}]')).includes('Test passed');
+    const inventoryRaw = await ask(`data get entity ${POINTER} Inventory`);
+    const itemsRaw = await ask('execute as @e[type=minecraft:item] run say item here');
+    s.notes.push(`raw: clear says ${JSON.stringify(inPocket).slice(0, 220)} | inventory ${JSON.stringify(inventoryRaw).slice(0, 200)} | items ${JSON.stringify(itemsRaw).slice(0, 120)}`);
+    s.notes.push(`after the hand-over: the person holds ${held ?? 0} cake, a cake item lies on the ground: ${lying}`);
+    s.check('server: the cake left the body and reached the person (or lies near them)', (hand.packDelta.cake ?? 0) <= -1 && (Number(held ?? 0) >= 1 || lying), `pack ${JSON.stringify(hand.packDelta)}, person ${held ?? 0}, lying ${lying}; ${hand.lines.join(' | ').slice(0, 300)}`);
+  });
+});
+
 // ---- run -----------------------------------------------------------------------------------------------------------------------------------
 const wanted = (process.env.MINECRAFT_HANDS_SCENES ?? '').split(',').map(name => name.trim()).filter(Boolean);
 // MINECRAFT_HANDS_REPEAT=<n>: the chosen scenes n times over, in turn (to count how often one fails; run 41 fixes: mine's lost drop).

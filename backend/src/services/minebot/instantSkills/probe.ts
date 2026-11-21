@@ -7,7 +7,7 @@ import { Vec3 } from 'vec3';
 import { CustomBot, InstantSkill } from '../types.js';
 import { digMsWithBestTool } from '../utils/bestToolDigTime.js';
 import { bodyReader, feetCell, type Cell } from '../utils/localMap.js';
-import { eyeOf, probeAround, probeColumn, probePath, probeHistory, probeSight, type AroundEntity, type SightCreature } from '../utils/probeTools.js';
+import { eyeOf, probeAround, probeColumn, probeGaze, probePath, probeHistory, probeSight, GAZE_RANGE, type AroundEntity, type SightCreature } from '../utils/probeTools.js';
 import { handsNear } from '../utils/handHistory.js';
 import { planRoute, summarizeRoute } from '../utils/routePlan.js';
 import { routeOptionsOf } from '../utils/routeBudget.js';
@@ -25,6 +25,7 @@ import { laneProbeFields, LANE_PROJECTION_NOTE } from '../utils/huntLane.js';
  *   column  one column as runs of blocks, the dangers first (a drop of more than three, water, lava, sand and gravel);
  *   around  the creatures within a radius (id, where, height, seen, facing her, closing) and the dangerous blocks round her;
  *   history the act's hands and stops at a place (newest first);
+ *   gaze    the first block on the line of a player's look (player: the Minecraft name): which block and face, the cell outside it, the distances;
  *   scan    what the loaded chunks hold (logs, a village, water, lava pools, structures, stems, a fortress, spawners, portals).
  *   frames  the stronghold's end portal frames within `radius` blocks of (x, z), or the next points of the 16-block rings to walk (S2: the same as find-structure stronghold);
  *   camp    the Nether's blaze spawner, the cells within three blocks of it to stand on (a floor, two open cells, no edge, no fire) and the hideouts (footings no blaze of it can see; to go to when
@@ -33,7 +34,7 @@ import { laneProbeFields, LANE_PROJECTION_NOTE } from '../utils/huntLane.js';
  *   route   the way to `to` with walking, cuts (level, stair, shaft) and laid blocks, shortest, nothing dug that a liquid is over or lava beside; the blocks it digs and lays, before the body moves.
  * The answer is JSON: { v: 1, kind, text, ... } with the sentence first, the dangerous facts said as they are.
  */
-export const PROBE_KINDS = ['path', 'sight', 'column', 'around', 'history', 'scan', 'worksite', 'frames', 'camp', 'lane', 'den', 'bedsite', 'roofsite', 'route'] as const;
+export const PROBE_KINDS = ['path', 'sight', 'column', 'around', 'history', 'scan', 'worksite', 'frames', 'camp', 'lane', 'den', 'bedsite', 'roofsite', 'route', 'gaze'] as const;
 const Pos = z.object({ x: z.number(), y: z.number(), z: z.number() }).strict();
 
 const DESCRIPTION = '調べる（読むだけ・決まった計算）。kind: path（to へ掘らず置かずに歩いて行けるか。行けるなら道の点、行けないなら切れ目と立てる所）/ '
@@ -41,6 +42,7 @@ const DESCRIPTION = '調べる（読むだけ・決まった計算）。kind: pa
   + 'around（radius 内の生き物と危ないブロック）/ history（at の radius 内の最近の手と止まり）/ scan（読み込み済みの範囲の目印。radius はチャンク）。'
   + 'worksite（target: 目的物、to: 作業位置、retreat: 帰還先。接近・呼吸・取得・逆向きの道を別々に確認）/ '
   + 'frames（要塞のエンドポータルの枠。x・z=探す中心（既定は足）、radius=ブロック16〜128（既定64）。枠が無ければ16ブロック刻みの輪の次に歩く点）/ '
+  + 'gaze（player のマイクラ名。その人の目から視線の先へ線を引き、最初に当たるブロックの名前・座標・当たった面・距離と、その面の外側のマス placeAt（place の at）と against を返す。「この上に置いて」の「この」を知る。range 既定 ' + GAZE_RANGE.default + '・最大 ' + GAZE_RANGE.max + ' ブロック。読むだけ）/ '
   + 'route（to への最短の道を掘る数・置く数つきで見積る。動く前の目安で、go は別の探索で歩くので数は多少ずれる）/ camp（ネザーのブレイズの湧き場と、その3m以内で縁・火の無い野営向きの足場と、湧き場から見えない隠れ場所）。'
   + 'lane（' + LANE_PROJECTION_NOTE + 'spawner の四方向のレーン計画。省略時は近い湧き場。丸石・建築順・支え・生き物・待ち場からの距離と危険。build の standAtCell は cells の足マス参照、group は同じ立ち位置で最大6マス、末尾の walk は from（既定は足）からの歩数、立ち位置なしは全て null。facts 末尾の standFact は standFacts の参照で noStand・blockedByCreature・fireNear。目から4.3以内で視線が通り、火・液体・マグマ・縁を避ける。計画のマスを避け、先行設置が成功した地形も含め四方向・上下1段までを2000マス探索し、歩数・従来順位の順に立ち位置を選ぶ。着けない場合は noStand: unreachable。実地形を確認して go で立ち位置へ→同じ group の place、占有マスは組の末尾で再確認。fireNear は立ち位置なしなら null、安全なら false。読むだけ）。'
   + 'bedsite（target:#id。エンドの現在phase2進入から、実在庫かつ黒曜石12個以内のベッド配置候補・施工セル・立場を読む。初回はpacket_history_pending。施工や起爆はしない）。'
@@ -60,7 +62,7 @@ class Probe extends InstantSkill {
     this.description = DESCRIPTION;
     this.maxDurationMs = 30_000;
     this.params = [
-      { name: 'kind', type: 'json', schema: z.enum(PROBE_KINDS), description: 'path・sight・column・around・history・scan・worksite・frames・camp・lane・den・bedsite・roofsite・route', required: true },
+      { name: 'kind', type: 'json', schema: z.enum(PROBE_KINDS), description: 'path・sight・column・around・history・scan・worksite・frames・camp・lane・den・bedsite・roofsite・route・gaze', required: true },
       { name: 'to', type: 'json', schema: Pos, description: 'path: 行きたいマス' },
       { name: 'from', type: 'json', schema: Pos, description: 'path・route・sight・lane: 出発・目の位置の足のマス（既定は足）' },
       { name: 'target', type: 'json', schema: z.union([Pos, z.string().max(64), z.number()]), description: 'sight: ブロック {x,y,z} か生き物 "#id"' },
@@ -72,15 +74,16 @@ class Probe extends InstantSkill {
       { name: 'at', type: 'json', schema: Pos, description: 'history: 場所（既定は足）' },
       { name: 'retreat', type: 'json', schema: Pos, description: 'worksite: 帰還先（逆向きの道を別に調べる）' },
       { name: 'spawner', type: 'json', schema: Pos, description: 'lane: 湧き場のマス（省略時はネザーの読み込み済みの範囲の近い湧き場）' },
-      { name: 'range', type: 'number', description: 'route: to にどこまで近づけばよいか（m、既定 0）' },
+      { name: 'range', type: 'number', description: 'route: to にどこまで近づけばよいか（m、既定 0）/ gaze: 視線をたどる最長のブロック数（既定 32、最大 64）' },
+      { name: 'player', type: 'string', description: 'gaze: 視線を読むプレイヤーのマイクラ名' },
     ];
   }
 
   async runImpl(kind: string, to?: { x: number; y: number; z: number } | null, from?: { x: number; y: number; z: number } | null,
     target?: { x: number; y: number; z: number } | string | number | null, x?: number | null, z?: number | null, yFrom?: number | null, yTo?: number | null,
     radius?: number | null, at?: { x: number; y: number; z: number } | null, retreat?: { x: number; y: number; z: number } | null,
-    spawner?: { x: number; y: number; z: number } | null, range?: number | null) {
-    const result = await runProbe(this.bot as any, { kind, to, from, target, x, z, yFrom, yTo, radius, at, retreat, spawner, range });
+    spawner?: { x: number; y: number; z: number } | null, range?: number | null, player?: string | null) {
+    const result = await runProbe(this.bot as any, { kind, to, from, target, x, z, yFrom, yTo, radius, at, retreat, spawner, range, player });
     return result;
   }
 }
@@ -92,6 +95,7 @@ export interface ProbeInput {
   radius?: number | null; at?: { x: number; y: number; z: number } | null;
   spawner?: { x: number; y: number; z: number } | null;
   range?: number | null;
+  player?: string | null;
 }
 
 /** A creature named as the contract does: "#12", "12" or 12 (an id), else the nearest of that name. */
@@ -215,6 +219,29 @@ export async function runProbe(bot: any, input: ProbeInput): Promise<{ success: 
       const creature: SightCreature = { id: Number(entity.id), name: String(entity.username ?? entity.name ?? 'unknown'), position: entity.position,
         height: entity.height, width: entity.width };
       return answer(probeSight(read, eye, { creature }));
+    }
+    case 'gaze': {
+      const name = typeof input.player === 'string' ? input.player.trim().replace(/^@/u, '') : '';
+      if (!name) return bad('gaze には player（見ている人のマイクラ名）が要る');
+      const players = Object.entries(bot.players ?? {}) as Array<[string, any]>;
+      const found = players.find(([key, value]) => key.toLowerCase() === name.toLowerCase() || String(value?.username ?? '').toLowerCase() === name.toLowerCase());
+      if (found && found[0] === bot.username) return bad('gaze の player は自分以外（見ている人）を指定する。自分自身の視線は読まない');
+      if (!found) {
+        const others = players.filter(([key]) => key !== bot.username).map(([key]) => key);
+        return { success: false, result: `プレイヤー ${name} はサーバーにいない（${others.length ? '今いるのは ' + others.join('・') : '体のほかに誰もいない'}）`, failureType: 'not_found' };
+      }
+      const entity = found[1]?.entity;
+      if (!entity?.position) return { success: false, result: `${found[0]} は離れていて体の世界に読み込まれていない（目の位置が分からず、視線を読めない）`, failureType: 'unloaded' };
+      const eyeHeight = typeof entity.eyeHeight === 'number' ? entity.eyeHeight : 1.62;
+      const looker: [number, number, number] = [entity.position.x, entity.position.y + eyeHeight, entity.position.z];
+      const creatures: SightCreature[] = [];
+      for (const other of Object.values(bot.entities ?? {}) as any[]) {
+        if (!other?.position || other === entity || other === bot.entity || other.name === 'item' || other.name === 'experience_orb' || other.type === 'projectile' || other.name === 'arrow') continue;
+        if (other.position.distanceTo(entity.position) > (typeof input.range === 'number' && input.range > 0 ? Math.min(GAZE_RANGE.max, input.range) : GAZE_RANGE.default)) continue;
+        creatures.push({ id: Number(other.id), name: String(other.username ?? other.name ?? 'unknown'), position: other.position, height: other.height, width: other.width });
+      }
+      return answer(probeGaze(read, { player: found[0], eye: looker, yaw: Number(entity.yaw) || 0, pitch: Number(entity.pitch) || 0, range: input.range,
+        bodyEye: bot.entity?.position ? eyeOf(bot.entity.position) : null, creatures }));
     }
     case 'column': {
       const cx = typeof input.x === 'number' ? Math.floor(input.x) : feet.x, cz = typeof input.z === 'number' ? Math.floor(input.z) : feet.z;
