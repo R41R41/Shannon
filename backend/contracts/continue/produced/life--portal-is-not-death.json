@@ -1,8 +1,8 @@
 {
  "producedBy": "backend/scripts/minecraft-continue-lab-probe.ts",
  "bench": "B",
- "bodyRevision": "ff0751ef96c83bd5561c888c7015ec3663ebf96a",
- "madeAt": "2026-11-21T20:29:20.430Z",
+ "bodyRevision": "e0ea9717615ea19c1171fe0207eea4444db08df7",
+ "madeAt": "2026-11-21T21:27:08.315Z",
  "answers": "life/portal-is-not-death",
  "fixtureSha256": "476bf80b606d56aaee42c54b9a091b15366d25bdb639a2cc7623069beab374cd",
  "output": {
@@ -10,24 +10,24 @@
   "netherLife": {
    "life": 3,
    "advancedBy": "death",
-   "deathEpoch": "de-2c830a31",
+   "deathEpoch": "de-44faaef9",
    "deathSeq": 2,
-   "since": "2026-11-21T20:28:53.098Z",
+   "since": "2026-11-21T21:26:41.369Z",
    "alive": true,
-   "diedAt": "2026-11-21T20:28:53.098Z",
+   "diedAt": "2026-11-21T21:26:41.369Z",
    "dimension": "the_nether",
-   "dimensionSince": "2026-11-21T20:29:06.972Z"
+   "dimensionSince": "2026-11-21T21:26:55.246Z"
   },
   "afterDeathLife": {
    "life": 4,
    "advancedBy": "death",
-   "deathEpoch": "de-2c830a31",
+   "deathEpoch": "de-44faaef9",
    "deathSeq": 3,
-   "since": "2026-11-21T20:29:15.754Z",
+   "since": "2026-11-21T21:27:03.622Z",
    "alive": true,
-   "diedAt": "2026-11-21T20:29:15.754Z",
+   "diedAt": "2026-11-21T21:27:03.622Z",
    "dimension": "overworld",
-   "dimensionSince": "2026-11-21T20:29:19.829Z"
+   "dimensionSince": "2026-11-21T21:27:07.228Z"
   },
   "oldCommand": {
    "failureType": "dimension_changed",

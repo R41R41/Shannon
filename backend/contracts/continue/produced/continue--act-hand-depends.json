@@ -1,8 +1,8 @@
 {
  "producedBy": "backend/scripts/lab/continue-produce.ts",
  "bench": "offline",
- "bodyRevision": "ff0751ef96c83bd5561c888c7015ec3663ebf96a",
- "madeAt": "2026-11-21T19:16:27.572Z",
+ "bodyRevision": "e0ea9717615ea19c1171fe0207eea4444db08df7",
+ "madeAt": "2026-11-21T21:20:56.601Z",
  "answers": "continue/act-hand-depends",
  "fixtureSha256": "c3dec58dfcc48becde35e2e95e4371f7f62a4558b6412e1b9cb3a26a484bb8ac",
  "substitute": "a dig out of reach stands for the go that stops stuck",

@@ -1,24 +1,24 @@
 {
  "producedBy": "backend/scripts/lab/continue-produce.ts",
  "bench": "offline",
- "bodyRevision": "ff0751ef96c83bd5561c888c7015ec3663ebf96a",
- "madeAt": "2026-11-21T19:16:27.627Z",
+ "bodyRevision": "e0ea9717615ea19c1171fe0207eea4444db08df7",
+ "madeAt": "2026-11-21T21:20:56.658Z",
  "answers": "life/life-file-unreadable",
  "fixtureSha256": "dd356b68b467a9bf20eb3da2000d3e5454d3206cacc7fc467e09c5dcbb64339e",
  "output": {
   "missing": {
    "life": 1,
-   "deathEpoch": "de-2a0038ce",
+   "deathEpoch": "de-2d926c6c",
    "deathSeq": 0,
-   "since": "2026-11-21T19:16:27.626Z",
+   "since": "2026-11-21T21:20:56.657Z",
    "alive": true,
    "dimension": "overworld",
-   "dimensionSince": "2026-11-21T19:16:27.626Z"
+   "dimensionSince": "2026-11-21T21:20:56.657Z"
   },
   "corrupt": {
    "life": 1793164759174,
    "advancedBy": "file_unreadable",
-   "deathEpoch": "de-45f74f43",
+   "deathEpoch": "de-fc28aada",
    "deathSeq": 0,
    "since": "2026-10-28T05:19:19.174Z",
    "alive": true,

@@ -1,28 +1,28 @@
 {
  "producedBy": "backend/scripts/minecraft-continue-lab-probe.ts",
  "bench": "B",
- "bodyRevision": "ff0751ef96c83bd5561c888c7015ec3663ebf96a",
- "madeAt": "2026-11-21T20:25:17.349Z",
+ "bodyRevision": "e0ea9717615ea19c1171fe0207eea4444db08df7",
+ "madeAt": "2026-11-21T21:23:03.339Z",
  "answers": "control/different-target",
  "fixtureSha256": "39cb40c64e870cad75d543996fbe60300a2f1b7360fa88618c4c7911a1012ce9",
  "output": {
-  "reflexTarget": 40,
-  "actTarget": 39,
+  "reflexTarget": 34,
+  "actTarget": 33,
   "handover": null,
   "unit": {
    "goal": "done",
    "end": "finished",
    "released": true,
-   "startedAt": "2026-11-21T20:25:13.221Z"
+   "startedAt": "2026-11-21T21:22:58.232Z"
   },
   "bodyTimes": {
-   "acceptedAt": "2026-11-21T20:25:13.221Z",
-   "startedAt": "2026-11-21T20:25:17.283Z",
-   "reflexWaitMs": 4051,
-   "lockAt": "2026-11-21T20:25:17.284Z",
-   "firstMotorAt": "2026-11-21T20:25:17.287Z",
-   "motorOps": 4,
-   "endedAt": "2026-11-21T20:25:17.341Z"
+   "acceptedAt": "2026-11-21T21:22:58.232Z",
+   "startedAt": "2026-11-21T21:23:02.625Z",
+   "reflexWaitMs": 4393,
+   "lockAt": "2026-11-21T21:23:02.625Z",
+   "firstMotorAt": "2026-11-21T21:23:02.629Z",
+   "motorOps": 19,
+   "endedAt": "2026-11-21T21:23:03.328Z"
   }
  }
 }
