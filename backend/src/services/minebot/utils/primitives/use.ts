@@ -43,7 +43,7 @@ const CREATURE_REACH_M = 4;
 const CREATURE_APPROACH_MS = 10_000;
 /** What gives milk to a bucket, and how long the milk is waited for after the click (the pack changes when the server's answer comes). */
 const MILK_GIVERS = new Set(['cow', 'mooshroom', 'goat']);
-const MILK_WAIT_MS = 1500;
+const MILK_WAIT_MS = 3000;
 
 const BEDS = /_bed$/u;
 const WORKED = /(_door|_trapdoor|_fence_gate|^lever|_button)$/u;

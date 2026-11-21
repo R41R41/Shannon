@@ -195,6 +195,7 @@ export class CommonFcaUiModBridge implements CommonFcaObserver {
   private queueTimer?: ReturnType<typeof setInterval>;
   private queueReading = false;
   private queueFails = 0;
+  private queueAgain = false;
   private queueTick = 0;
   private readonly push: (route: string, value: unknown) => Promise<void>;
   private readonly now: () => number;
@@ -250,7 +251,9 @@ export class CommonFcaUiModBridge implements CommonFcaObserver {
 
   private async readQueue(force = false): Promise<void> {
     const source = this.queueSource;
-    if (this.closed || !source || this.queueReading) return;
+    if (this.closed || !source) return;
+    // A read asked for while one is under way is made once more when it ends (what it shows may be older than the operation).
+    if (this.queueReading) { if (force) this.queueAgain = true; return; }
     // An older mind has no queue: after a few failed reads in a row the poll slows down (a read that works brings it back).
     this.queueTick++;
     if (!force && this.queueFails >= QUEUE_FAILS_BEFORE_SLOW && this.queueTick % 10 !== 0) return;
@@ -258,13 +261,20 @@ export class CommonFcaUiModBridge implements CommonFcaObserver {
     try {
       const answer = await source.snapshot(this.queueState?.rev).catch(() => null);
       if (this.closed) return;
-      if (!answer) { this.queueFails++; return; }
+      if (!answer) {
+        // Her mind gone for good (restarted, or an older one): the list shown is not hers any more, so the mod's tab goes.
+        if (++this.queueFails === QUEUE_FAILS_BEFORE_SLOW && this.queueState) { this.queueState = null; void this.push('/task_list', this.taskList()); }
+        return;
+      }
       this.queueFails = 0;
       if ('unchanged' in answer) return;
       if (this.queueState && answer.rev === this.queueState.rev && JSON.stringify(answer) === JSON.stringify(this.queueState)) return;
       this.queueState = answer;
       void this.push('/task_list', this.taskList());
-    } finally { this.queueReading = false; }
+    } finally {
+      this.queueReading = false;
+      if (this.queueAgain) { this.queueAgain = false; void this.readQueue(true); }
+    }
   }
 
   // ===== The control loop's view =====

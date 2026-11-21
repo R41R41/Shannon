@@ -94,29 +94,41 @@ describe('the mod\'s controls on her mind\'s queue', () => {
     expect(order).toHaveLength(1);
   });
 
+  it('shares one id between the same request pressed twice with none sent, and refuses a move that names no place', async () => {
+    const { controls, order } = setup();
+    await controls.queueAction('add', { goal: 'ケーキを作って' });
+    await controls.queueAction('add', { goal: 'ケーキを作って' });
+    await controls.queueAction('add', { goal: '木を集めて' });
+    const ids = order.map(line => JSON.parse(line.slice('add:'.length)).requestId);
+    expect(ids[0]).toBe(ids[1]);
+    expect(ids[2]).not.toBe(ids[0]);
+    expect(await controls.queueAction('move', { id: 'w1' })).toMatchObject({ success: false, status: 400 });
+    expect(order).toHaveLength(3);
+  });
+
   it('clips a goal to 120 characters', async () => {
     const { controls, order } = setup();
     await controls.queueAction('add', { goal: 'あ'.repeat(300) });
     expect(JSON.parse(order[0].slice('add:'.length)).goal).toHaveLength(120);
   });
 
-  it('stops the commands first for stop, and for what puts the running request down, but not for what leaves it alone', async () => {
+  it('puts the running request down in her mind first and stops the commands after, for stop, and for what puts the running request down, but not for what leaves it alone', async () => {
     const stop = setup();
     await stop.controls.queueAction('stop', {});
-    expect(stop.order).toEqual(['abort', 'stop:{}']);
+    expect(stop.order).toEqual(['stop:{}', 'abort']);
     const hold = setup();
     await hold.controls.queueAction('hold', { id: 'task-run' });
-    expect(hold.order).toEqual(['abort', 'hold:{"id":"run"}']);
+    expect(hold.order).toEqual(['hold:{"id":"run"}', 'abort']);
     const other = setup();
     await other.controls.queueAction('hold', { id: 'w1' });
     await other.controls.queueAction('cancel', { id: 'w2' });
     expect(other.order).toEqual(['hold:{"id":"w1"}', 'cancel:{"id":"w2"}']);
     const now = setup();
     await now.controls.queueAction('cancel', {});
-    expect(now.order).toEqual(['abort', 'cancel:{}']);
+    expect(now.order).toEqual(['cancel:{}', 'abort']);
     const startOther = setup();
     await startOther.controls.queueAction('start', { id: 'w2' });
-    expect(startOther.order).toEqual(['abort', 'start:{"id":"w2"}']);
+    expect(startOther.order).toEqual(['start:{"id":"w2"}', 'abort']);
     const startRunning = setup();
     await startRunning.controls.queueAction('start', { id: 'run' });
     expect(startRunning.order).toEqual(['start:{"id":"run"}']);
@@ -138,7 +150,7 @@ describe('the mod\'s controls on her mind\'s queue', () => {
   it('cancels a request that runs before it deletes it, with the commands stopped', async () => {
     const { controls, order } = setup({}, op => (op === 'delete' && !order.includes('cancel:{"id":"run"}') ? { ok: false, code: 'running' } : { ok: true, code: 'ok' }));
     expect(await controls.queueAction('delete', { id: 'run' })).toMatchObject({ success: true });
-    expect(order).toEqual(['delete:{"id":"run"}', 'abort', 'cancel:{"id":"run"}', 'delete:{"id":"run"}']);
+    expect(order).toEqual(['delete:{"id":"run"}', 'cancel:{"id":"run"}', 'abort', 'delete:{"id":"run"}']);
     const idle = setup();
     expect(await idle.controls.queueAction('delete', { id: 'w1' })).toMatchObject({ success: true });
     expect(idle.order).toEqual(['delete:{"id":"w1"}']);
@@ -165,7 +177,7 @@ describe('the mod\'s controls on her mind\'s queue', () => {
   it('maps the quick orders: stop holds the list (commands first), resume starts it, cancel stays the direct stop of the shown task', async () => {
     const stop = setup();
     expect(await stop.controls.command('STOP', 'Rai1241')).toMatchObject({ success: true });
-    expect(stop.order).toEqual(['abort', 'stop:{}']);
+    expect(stop.order).toEqual(['stop:{}', 'abort']);
     expect(stop.told).toEqual(['止まったよ。']);
     expect(stop.said).toEqual([]);
     const resume = setup();

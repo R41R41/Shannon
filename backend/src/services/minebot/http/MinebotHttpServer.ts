@@ -531,8 +531,8 @@ export class MinebotHttpServer {
                 // A request named: that one is resumed (from held or stopped). None: the list is started (the first that waits begins).
                 if (typeof taskId === 'string' && taskId) {
                     const resumed = await this.fca.queueAction('resume', { id: taskId.slice(0, 64) }, isPlayerName(sender) ? sender : undefined);
-                    // Her mind has no queue or could not be reached: the button means what it meant before.
-                    if (resumed.status !== 501 && resumed.status !== 503) return this.fcaReply(res, resumed);
+                    // Her mind has no queue, could not be reached, or does not know the row (an older one's): the button means what it meant before.
+                    if (resumed.status !== 501 && resumed.status !== 503 && resumed.status !== 404) return this.fcaReply(res, resumed);
                 }
                 // The mod sends no name here: with exactly one other player on the server it is that player.
                 return this.fcaReply(res, await this.fca.command('RESUME', isPlayerName(sender) ? sender : ''));
