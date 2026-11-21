@@ -132,7 +132,7 @@ describe('the voice-only recording', () => {
   const audio = (overrides: Partial<SessionAudio> = {}): SessionAudio => {
     const pcm = Buffer.alloc(48_000 * 4); // one second, 48 kHz stereo
     for (let i = 0; i < 48_000; i += 1) { pcm.writeInt16LE(3000, i * 4); pcm.writeInt16LE(1000, i * 4 + 2); }
-    return { kind: 'reply', reason: 'completed', startedAt: Date.UTC(2026, 10, 29, 5, 12, 33, 412), endedAt: Date.UTC(2026, 10, 29, 5, 12, 34, 412), playedMs: 1000, spokenText: 'やあ', pcm, ...overrides };
+    return { kind: 'reply', reason: 'completed', startedAt: Date.UTC(2026, 0, 15, 5, 12, 33, 412), endedAt: Date.UTC(2026, 0, 15, 5, 12, 34, 412), playedMs: 1000, spokenText: 'やあ', pcm, ...overrides };
   };
 
   it('writes nothing without a folder', () => {
@@ -144,13 +144,13 @@ describe('the voice-only recording', () => {
     const dir = fresh();
     const recorder = createSpeechRecorder({ dir, maxBytes: 10_000_000 })!;
     recorder.handle(audio());
-    recorder.handle(audio({ kind: 'mouth', startedAt: Date.UTC(2026, 10, 29, 5, 13, 0, 5), spokenText: '独り言' }));
+    recorder.handle(audio({ kind: 'mouth', startedAt: Date.UTC(2026, 0, 15, 5, 13, 0, 5), spokenText: '独り言' }));
     await recorder.idle();
     const files = readdirSync(dir).sort();
     expect(files).toEqual([
       'index.jsonl',
-      'shannon-voice_2026-11-29T05-12-33.412Z_reply.wav',
-      'shannon-voice_2026-11-29T05-13-00.005Z_mouth.wav',
+      'shannon-voice_2026-01-15T05-12-33.412Z_reply.wav',
+      'shannon-voice_2026-01-15T05-13-00.005Z_mouth.wav',
     ]);
     const wav = readFileSync(path.join(dir, files[1]!));
     expect(wav.toString('ascii', 0, 4)).toBe('RIFF');
@@ -160,7 +160,7 @@ describe('the voice-only recording', () => {
     expect(wav.readInt16LE(44)).toBe(2000); // (3000 + 1000) / 2
     const lines = readFileSync(path.join(dir, 'index.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
     expect(lines).toHaveLength(2);
-    expect(lines[0]).toMatchObject({ kind: 'reply', startedAt: '2026-11-29T05:12:33.412Z', text: 'やあ', reason: 'completed' });
+    expect(lines[0]).toMatchObject({ kind: 'reply', startedAt: '2026-01-15T05:12:33.412Z', text: 'やあ', reason: 'completed' });
   });
 
   it('stops writing once the folder is full, and says so once', async () => {
@@ -250,7 +250,7 @@ describe('the game subtitle', () => {
 });
 
 describe('the speaker minecraft name', () => {
-  const request = { requestId: 'r1', conversationId: 'discord:1:2', voiceChannelId: '9', sourceUserId: '7', sourceDisplayName: 'ライ', userMessage: 'こんにちは', observedAt: '2026-11-29T00:00:00.000Z', participants: ['7'], heard: [], followsShannonTurn: false, speakingNow: false };
+  const request = { requestId: 'r1', conversationId: 'discord:1:2', voiceChannelId: '9', sourceUserId: '7', sourceDisplayName: 'ライ', userMessage: 'こんにちは', observedAt: '2026-01-15T00:00:00.000Z', participants: ['7'], heard: [], followsShannonTurn: false, speakingNow: false };
   it('rides in the one-head body under who, and only when known', () => {
     expect(converseVoiceBody({ ...request, speakerMinecraftName: 'Rai1241' }).who).toEqual({ userId: '7', displayName: 'ライ', speakerMinecraftName: 'Rai1241' });
     expect(converseVoiceBody(request).who).toEqual({ userId: '7', displayName: 'ライ' });
@@ -261,5 +261,7 @@ describe('the speaker minecraft name', () => {
     expect(minecraftNameOf('RYO07010', table)).toBe('Rai1241');
     expect(minecraftNameOf(' ヤミー ', table)).toBe('yummy34');
     expect(minecraftNameOf('知らない人', table)).toBeUndefined();
+    expect(minecraftNameOf('constructor', {})).toBeUndefined();
+    expect(minecraftNameOf('toString', table)).toBeUndefined();
   });
 });

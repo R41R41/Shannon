@@ -61,3 +61,20 @@ export async function superviseDisconnect(deps: ReconnectDeps): Promise<'recover
   deps.giveUp();
   return 'gave_up';
 }
+
+const supervised = new WeakSet<object>();
+
+/**
+ * One supervisor per connection at a time. A rejoin that fails drops the connection to `Disconnected` again while the first
+ * supervisor is still counting its attempts; a second one would get its own 5 attempts and rejoin on top of the first.
+ * Returns undefined when this connection is already supervised (that `Disconnected` is part of the run in progress).
+ */
+export async function superviseDisconnectOnce(deps: ReconnectDeps): Promise<Awaited<ReturnType<typeof superviseDisconnect>> | undefined> {
+  if (supervised.has(deps.connection)) return undefined;
+  supervised.add(deps.connection);
+  try {
+    return await superviseDisconnect(deps);
+  } finally {
+    supervised.delete(deps.connection);
+  }
+}
