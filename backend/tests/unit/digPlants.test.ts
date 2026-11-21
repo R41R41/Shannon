@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { makeHandsSim, type Ground, type HandsSim } from '../helpers/handsSim.js';
-import { dig } from '../../src/services/minebot/utils/primitives/dig.js';
+import { dig, isBreakablePlant } from '../../src/services/minebot/utils/primitives/dig.js';
 import type { StepContext } from '../../src/services/minebot/utils/primitives/common.js';
 
 // A dig that names a plant (sugar cane, grass) used to be passed by as "already open" (',' on the map): no cane, no wheat seeds.
@@ -79,5 +79,16 @@ describe('dig: plants named by the planner are broken', () => {
     const out = await drive(sim, dig(ctxOf(sim), { at: [{ x: 4, y: FLOOR, z: 0 }], plants: true, collect: false }));
     expect(out.ok).toBe(true);
     expect(out.goal).toBe('already');
+  });
+});
+
+describe('isBreakablePlant', () => {
+  const walk = { boundingBox: 'empty', hardness: 0, diggable: true };
+  it('takes a plant and leaves air, water, lava, markers, undiggable and solid cells', () => {
+    expect(isBreakablePlant({ ...walk, name: 'short_grass' })).toBe(true);
+    for (const name of ['air', 'water', 'lava', 'light']) expect(isBreakablePlant({ ...walk, name })).toBe(false);
+    expect(isBreakablePlant({ ...walk, name: 'bubble_column', diggable: false })).toBe(false);
+    expect(isBreakablePlant({ ...walk, name: 'portal', hardness: -1 })).toBe(false);
+    expect(isBreakablePlant({ ...walk, name: 'snow', boundingBox: 'block' })).toBe(false);
   });
 });

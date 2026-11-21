@@ -473,7 +473,7 @@ async function digCells(ctx: StepContext, args: DigArgs, tally: DigTally): Promi
     if (wanted.length) {
       const picked = await pickup(ctx, { ids: wanted.map(entity => entity.id), canDig: [] });
       done.push(picked.text);
-    } else if (plantWords.length) done.push('落ちた物は無かった（草や花は壊しても何も落とさないことが多い）');
+    } else if (plantWords.length) done.push(fellCells.length ? '落ちた物は見つからなかった（探す範囲の外に散ったかもしれない。周りを見て落ちた物を pickup する）' : '落ちた物は無かった（草や花は壊しても何も落とさないことが多い）');
   }
   for (const water of pouredCells.splice(0)) await takeWaterBack(ctx, water);
   if (refusedBurn.length) {
@@ -488,7 +488,7 @@ async function digCells(ctx: StepContext, args: DigArgs, tally: DigTally): Promi
 /** A block the walk passes through that grows (a plant, not air, water, lava or an invisible marker): what `plants` lets a dig break. */
 export function isBreakablePlant(block: any): boolean {
   const name = String(block?.name ?? '');
-  if (!block || !isAirLike(block) || block.boundingBox === 'block') return false;
+  if (!block || !isAirLike(block) || block.boundingBox === 'block' || block.diggable === false) return false;
   return !['air', 'cave_air', 'void_air', 'water', 'lava', 'light', 'structure_void'].includes(name) && block.hardness !== null && !(block.hardness < 0);
 }
 
