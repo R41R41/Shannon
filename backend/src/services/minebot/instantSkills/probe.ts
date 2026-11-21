@@ -42,7 +42,7 @@ const DESCRIPTION = '調べる（読むだけ・決まった計算）。kind: pa
   + 'around（radius 内の生き物と危ないブロック）/ history（at の radius 内の最近の手と止まり）/ scan（読み込み済みの範囲の目印。radius はチャンク）。'
   + 'worksite（target: 目的物、to: 作業位置、retreat: 帰還先。接近・呼吸・取得・逆向きの道を別々に確認）/ '
   + 'frames（要塞のエンドポータルの枠。x・z=探す中心（既定は足）、radius=ブロック16〜128（既定64）。枠が無ければ16ブロック刻みの輪の次に歩く点）/ '
-  + 'gaze（player のマイクラ名。その人の目から視線の先へ線を引き、最初に当たるブロックの名前・座標・当たった面・距離と、その面の外側のマス placeAt（place の at）と against を返す。「この上に置いて」の「この」を知る。range 既定 ' + GAZE_RANGE.default + '・最大 ' + GAZE_RANGE.max + ' ブロック。読むだけ）/ '
+  + 'gaze（player のマイクラ名。その人の目から視線の先へ線を引き、最初に当たるブロックの名前・座標・当たった面・距離と、その面の外側のマス placeAt（place の at）と against を返す。「この上に置いて」の「この」を知る。player が合わない・空なら断らず、今いる人（近い順 3 人まで）それぞれの視線を gazes に返す。near=ブロックの名前（oak_planks。名前が完全に合う物を先に、無い時だけ名前に含む物。planks で全種）を足すと、視線の点（当たらなければ視線の線）に近い順にその名前のブロックを数個、位置・視線からの距離・上に置けるか・置く先も返す（見ている物そのものが先頭）。range 既定 ' + GAZE_RANGE.default + '・最大 ' + GAZE_RANGE.max + ' ブロック。読むだけ）/ '
   + 'route（to への最短の道を掘る数・置く数つきで見積る。動く前の目安で、go は別の探索で歩くので数は多少ずれる）/ camp（ネザーのブレイズの湧き場と、その3m以内で縁・火の無い野営向きの足場と、湧き場から見えない隠れ場所）。'
   + 'lane（' + LANE_PROJECTION_NOTE + 'spawner の四方向のレーン計画。省略時は近い湧き場。丸石・建築順・支え・生き物・待ち場からの距離と危険。build の standAtCell は cells の足マス参照、group は同じ立ち位置で最大6マス、末尾の walk は from（既定は足）からの歩数、立ち位置なしは全て null。facts 末尾の standFact は standFacts の参照で noStand・blockedByCreature・fireNear。目から4.3以内で視線が通り、火・液体・マグマ・縁を避ける。計画のマスを避け、先行設置が成功した地形も含め四方向・上下1段までを2000マス探索し、歩数・従来順位の順に立ち位置を選ぶ。着けない場合は noStand: unreachable。実地形を確認して go で立ち位置へ→同じ group の place、占有マスは組の末尾で再確認。fireNear は立ち位置なしなら null、安全なら false。読むだけ）。'
   + 'bedsite（target:#id。エンドの現在phase2進入から、実在庫かつ黒曜石12個以内のベッド配置候補・施工セル・立場を読む。初回はpacket_history_pending。施工や起爆はしない）。'
@@ -75,15 +75,16 @@ class Probe extends InstantSkill {
       { name: 'retreat', type: 'json', schema: Pos, description: 'worksite: 帰還先（逆向きの道を別に調べる）' },
       { name: 'spawner', type: 'json', schema: Pos, description: 'lane: 湧き場のマス（省略時はネザーの読み込み済みの範囲の近い湧き場）' },
       { name: 'range', type: 'number', description: 'route: to にどこまで近づけばよいか（m、既定 0）/ gaze: 視線をたどる最長のブロック数（既定 32、最大 64）' },
-      { name: 'player', type: 'string', description: 'gaze: 視線を読むプレイヤーのマイクラ名' },
+      { name: 'player', type: 'string', description: 'gaze: 視線を読むプレイヤーのマイクラ名（合わない・空なら、今いる人（近い順に 3 人まで）それぞれの視線を返す）' },
+      { name: 'near', type: 'string', description: 'gaze: ブロックの名前（oak_planks など）。視線の点に近い順にその名前のブロックの位置・視線からの距離・上に置けるかも返す' },
     ];
   }
 
   async runImpl(kind: string, to?: { x: number; y: number; z: number } | null, from?: { x: number; y: number; z: number } | null,
     target?: { x: number; y: number; z: number } | string | number | null, x?: number | null, z?: number | null, yFrom?: number | null, yTo?: number | null,
     radius?: number | null, at?: { x: number; y: number; z: number } | null, retreat?: { x: number; y: number; z: number } | null,
-    spawner?: { x: number; y: number; z: number } | null, range?: number | null, player?: string | null) {
-    const result = await runProbe(this.bot as any, { kind, to, from, target, x, z, yFrom, yTo, radius, at, retreat, spawner, range, player });
+    spawner?: { x: number; y: number; z: number } | null, range?: number | null, player?: string | null, near?: string | null) {
+    const result = await runProbe(this.bot as any, { kind, to, from, target, x, z, yFrom, yTo, radius, at, retreat, spawner, range, player, near });
     return result;
   }
 }
@@ -96,6 +97,7 @@ export interface ProbeInput {
   spawner?: { x: number; y: number; z: number } | null;
   range?: number | null;
   player?: string | null;
+  near?: string | null;
 }
 
 /** A creature named as the contract does: "#12", "12" or 12 (an id), else the nearest of that name. */
@@ -221,27 +223,49 @@ export async function runProbe(bot: any, input: ProbeInput): Promise<{ success: 
       return answer(probeSight(read, eye, { creature }));
     }
     case 'gaze': {
+      const gazeLeadOf = (g: any) => {
+        const cell = (c: { x: number; y: number; z: number }) => `${c.x},${c.y},${c.z}`;
+        const nearest = g.near?.blocks?.[0];
+        const seen = g.hit && g.block ? `${String(g.block.name).slice(0, 14)}(${cell(g.block.at)})` : g.reason === 'unloaded' ? '読めない' : '何も見ていない';
+        return `${String(g.player).slice(0, 12)}→${seen}${nearest ? `・近い${g.near.match === 'partial' ? String(nearest.name).slice(0, 14) : ''}${nearest.looked ? '＝それ' : `(${cell(nearest.at)})`}` : ''}`;
+      };
       const name = typeof input.player === 'string' ? input.player.trim().replace(/^@/u, '') : '';
-      if (!name) return bad('gaze には player（見ている人のマイクラ名）が要る');
+      const near = typeof input.near === 'string' && input.near.trim() ? input.near.trim() : null;
       const players = Object.entries(bot.players ?? {}) as Array<[string, any]>;
-      const found = players.find(([key, value]) => key.toLowerCase() === name.toLowerCase() || String(value?.username ?? '').toLowerCase() === name.toLowerCase());
+      const found = name ? players.find(([key, value]) => key.toLowerCase() === name.toLowerCase() || String(value?.username ?? '').toLowerCase() === name.toLowerCase()) : undefined;
       if (found && found[0] === bot.username) return bad('gaze の player は自分以外（見ている人）を指定する。自分自身の視線は読まない');
+      const rangeOf = typeof input.range === 'number' && input.range > 0 ? Math.min(GAZE_RANGE.max, input.range) : GAZE_RANGE.default;
+      const gazeOf = (key: string, entity: any) => {
+        const eyeHeight = typeof entity.eyeHeight === 'number' ? entity.eyeHeight : 1.62;
+        const looker: [number, number, number] = [entity.position.x, entity.position.y + eyeHeight, entity.position.z];
+        const creatures: SightCreature[] = [];
+        for (const other of Object.values(bot.entities ?? {}) as any[]) {
+          if (!other?.position || other === entity || other === bot.entity || other.name === 'item' || other.name === 'experience_orb' || other.type === 'projectile' || other.name === 'arrow') continue;
+          if (other.position.distanceTo(entity.position) > rangeOf) continue;
+          creatures.push({ id: Number(other.id), name: String(other.username ?? other.name ?? 'unknown'), position: other.position, height: other.height, width: other.width });
+        }
+        return probeGaze(read, { player: key, eye: looker, yaw: Number(entity.yaw) || 0, pitch: Number(entity.pitch) || 0, range: input.range, near,
+          bodyEye: bot.entity?.position ? eyeOf(bot.entity.position) : null, creatures });
+      };
       if (!found) {
-        const others = players.filter(([key]) => key !== bot.username).map(([key]) => key);
-        return { success: false, result: `プレイヤー ${name} はサーバーにいない（${others.length ? '今いるのは ' + others.join('・') : '体のほかに誰もいない'}）`, failureType: 'not_found' };
+        // No such name (a display name, a nickname, "#2", nothing): not an error. Say who is here and answer for each of them, nearest to the body first, at most three; the head chooses.
+        const others = players.filter(([key]) => key !== bot.username);
+        const loaded = others.filter(([, value]) => value?.entity?.position);
+        const here = others.length ? '今いるのは ' + others.map(([key]) => key).join('・') : '体のほかに誰もいない';
+        if (!others.length) return { success: false, result: `プレイヤー ${name || '（名前なし）'} はサーバーにいない（${here}）`, failureType: 'not_found' };
+        if (!loaded.length) return { success: false, result: `${name ? name + ' という名前の人は居ない。' : ''}${here}。どの人も離れていて体の世界に読み込まれていない（目の位置が分からず、視線を読めない）`, failureType: 'unloaded' };
+        const origin = bot.entity?.position;
+        const ordered = loaded.sort((a, b) => (origin ? a[1].entity.position.distanceTo(origin) - b[1].entity.position.distanceTo(origin) : 0)).slice(0, 3);
+        const gazes = ordered.map(([key, value]) => gazeOf(key, value.entity));
+        // The history keeps a long answer as its first line cut at 200 characters, so the first line holds every person in one short piece each
+        // (name, the block looked at, the nearest of `near`); the long text follows.
+        const lead = '合う人なし：' + gazes.map(gazeLeadOf).join('／') + '\n' + `${name ? 'マイクラ名 ' + name + ' の人は居ない' : '名前が無い'}。${here}。\n`;
+        const body = gazes.map(g => `【${g.player}】${g.brief ? g.text.slice(g.brief.length + 1) : g.text}`).join('\n');
+        return answer({ ...(gazes.length === 1 ? gazes[0] : {}), v: 1, kind: 'gaze', text: lead + body, nameMatched: false, asked: name, players: others.map(([key]) => key), gazes } as any);
       }
       const entity = found[1]?.entity;
       if (!entity?.position) return { success: false, result: `${found[0]} は離れていて体の世界に読み込まれていない（目の位置が分からず、視線を読めない）`, failureType: 'unloaded' };
-      const eyeHeight = typeof entity.eyeHeight === 'number' ? entity.eyeHeight : 1.62;
-      const looker: [number, number, number] = [entity.position.x, entity.position.y + eyeHeight, entity.position.z];
-      const creatures: SightCreature[] = [];
-      for (const other of Object.values(bot.entities ?? {}) as any[]) {
-        if (!other?.position || other === entity || other === bot.entity || other.name === 'item' || other.name === 'experience_orb' || other.type === 'projectile' || other.name === 'arrow') continue;
-        if (other.position.distanceTo(entity.position) > (typeof input.range === 'number' && input.range > 0 ? Math.min(GAZE_RANGE.max, input.range) : GAZE_RANGE.default)) continue;
-        creatures.push({ id: Number(other.id), name: String(other.username ?? other.name ?? 'unknown'), position: other.position, height: other.height, width: other.width });
-      }
-      return answer(probeGaze(read, { player: found[0], eye: looker, yaw: Number(entity.yaw) || 0, pitch: Number(entity.pitch) || 0, range: input.range,
-        bodyEye: bot.entity?.position ? eyeOf(bot.entity.position) : null, creatures }));
+      return answer(gazeOf(found[0], entity));
     }
     case 'column': {
       const cx = typeof input.x === 'number' ? Math.floor(input.x) : feet.x, cz = typeof input.z === 'number' ? Math.floor(input.z) : feet.z;

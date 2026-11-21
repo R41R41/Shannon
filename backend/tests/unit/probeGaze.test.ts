@@ -138,17 +138,76 @@ describe('probe kind gaze on a body', () => {
     expect(json).toMatchObject({ v: 1, kind: 'gaze', found: true, hit: true, player: 'Rai', block: { name: 'oak_planks', at: { x: 3, y: 64, z: 0 } }, face: 'up', placeAt: { x: 3, y: 65, z: 0 }, against: 'down' });
     expect(json.fromBody).toBeGreaterThan(0);
   });
-  it('says why when it cannot read: no name, nobody of that name (and who is there), not loaded, herself', async () => {
-    expect((await runProbe(bot, { kind: 'gaze' })).failureType).toBe('invalid_input');
-    const nobody = await runProbe(bot, { kind: 'gaze', player: 'Ghost' });
-    expect(nobody).toMatchObject({ success: false, failureType: 'not_found' });
-    expect(nobody.result).toContain('Rai');
-    expect(nobody.result).not.toContain('Shannon');
-    expect((await runProbe(bot, { kind: 'gaze', player: 'Faraway' })).failureType).toBe('unloaded');
+  it('a name that matches nobody (a display name, #2, empty) is not refused: who is here and each look, nearest to the body first', async () => {
+    const eyeAt: [number, number, number] = [0.5, 64 + 1.62, 0.5];
+    const look = lookAt(eyeAt, [3.5, 65, 0.5]);
+    bot.players.Rai.entity.yaw = look.yaw; bot.players.Rai.entity.pitch = look.pitch;
+    for (const player of ['Ghost', '#2', '', undefined]) {
+      const response = await runProbe(bot, { kind: 'gaze', player: player as any });
+      expect(response.success, String(player)).toBe(true);
+      const json = JSON.parse(response.result);
+      expect(json).toMatchObject({ nameMatched: false, players: ['Rai', 'Faraway'] });
+      expect(json.text).toContain('今いるのは Rai・Faraway');
+      expect(json.gazes).toHaveLength(1);
+      // One person who can be read: that look is also the top level.
+      expect(json).toMatchObject({ player: 'Rai', hit: true, block: { name: 'oak_planks' }, placeAt: { x: 3, y: 65, z: 0 } });
+    }
+  });
+  it('several people: at most three looks, the nearest to the body first', async () => {
+    const many: any = { ...bot, players: { ...bot.players } };
+    for (const [n, x] of [['B1', 9], ['B2', 4], ['B3', 6], ['B4', 12]] as const) many.players[n] = { username: n, entity: { position: new Vec3(x, 64, 2.5), yaw: 0, pitch: 0 } };
+    const json = JSON.parse((await runProbe(many, { kind: 'gaze', player: 'ユウ' })).result);
+    expect(json.gazes.map((g: any) => g.player)).toEqual(['Rai', 'B2', 'B3']);
+    expect(json.players).toHaveLength(6);
+    expect(json.player).toBeUndefined();
+  });
+  it('says why when it cannot read: nobody else, not loaded, herself', async () => {
+    const alone: any = { ...bot, players: { Shannon: bot.players.Shannon } };
+    expect(await runProbe(alone, { kind: 'gaze', player: 'Ghost' })).toMatchObject({ success: false, failureType: 'not_found' });
+    const away: any = { ...bot, players: { Shannon: bot.players.Shannon, Faraway: { username: 'Faraway' } } };
+    expect((await runProbe(away, { kind: 'gaze', player: 'Faraway' })).failureType).toBe('unloaded');
+    expect((await runProbe(away, { kind: 'gaze', player: 'Ghost' })).failureType).toBe('unloaded');
     const herself = await runProbe(bot, { kind: 'gaze', player: 'shannon' });
     expect(herself).toMatchObject({ success: false, failureType: 'invalid_input' });
     expect(herself.result).toContain('自分');
-    expect(herself.result).not.toContain('サーバーにいない');
+  });
+  it('near: the blocks of that name nearest the look, the one looked at first, and whether the top is free', async () => {
+    const eyeAt: [number, number, number] = [0.5, 64 + 1.62, 0.5];
+    // Looking at the grass beside the plank at (3,64,0): the plank is 0.5 away, the farther one (3,64,5) comes after.
+    const look = lookAt(eyeAt, [4.6, 64, 2.5]);
+    bot.players.Rai.entity.yaw = look.yaw; bot.players.Rai.entity.pitch = look.pitch;
+    const json = JSON.parse((await runProbe(bot, { kind: 'gaze', player: 'Rai', near: 'oak_planks' })).result);
+    expect(json.near.name).toBe('oak_planks');
+    expect(json.near.blocks[0]).toMatchObject({ at: { x: 3, y: 64, z: 0 }, placeAt: { x: 3, y: 65, z: 0 }, free: true, looked: false });
+    expect(json.near.blocks[0].distance).toBeLessThan(2);
+    expect(json.text).toContain('視線の近くの oak_planks');
+    expect(JSON.parse((await runProbe(bot, { kind: 'gaze', player: 'Rai' })).result).near).toBeUndefined();
+  });
+});
+
+describe('probeGaze near on fixed blocks', () => {
+  const eye: [number, number, number] = [0.5, 65.62, 0.5];
+  const plank = (cells: Array<[number, number, number]>) => world((x, y, z) => cells.some(c => c[0] === x && c[1] === y && c[2] === z) ? PLANKS : flat(y));
+  it('looking straight at one: it is first, distance 0, looked', () => {
+    const read = plank([[3, 64, 0], [3, 64, 4]]);
+    const answer = probeGaze(read, { player: 'a', eye, ...lookAt(eye, [3.5, 65, 0.5]), near: 'oak_planks' });
+    expect(answer.near!.blocks[0]).toMatchObject({ at: { x: 3, y: 64, z: 0 }, distance: 0, looked: true, free: true });
+    expect(answer.near!.blocks[1]).toMatchObject({ at: { x: 3, y: 64, z: 4 }, looked: false });
+  });
+  it('looking at the ground beside one: nearest first; a covered one is not free; none within range is said', () => {
+    const read = plank([[3, 64, 0], [3, 65, 0], [8, 64, 0], [3, 64, 5]]);
+    const answer = probeGaze(read, { player: 'a', eye, ...lookAt(eye, [6.5, 64, 0.5]), near: 'planks' });
+    const blocks = answer.near!.blocks;
+    expect(blocks.map(b => b.at)).toContainEqual({ x: 8, y: 64, z: 0 });
+    expect(blocks[0].distance).toBeLessThanOrEqual(blocks[blocks.length - 1].distance);
+    expect(blocks.find(b => b.at.x === 3 && b.at.y === 64 && b.at.z === 0)).toMatchObject({ free: false });
+    expect(probeGaze(plank([[40, 64, 40]]), { player: 'a', eye, ...lookAt(eye, [6.5, 64, 0.5]), near: 'oak_planks' }).near!.blocks).toEqual([]);
+  });
+  it('looking at the sky: the line is the anchor', () => {
+    const read = plank([[8, 69, 0]]);
+    const answer = probeGaze(read, { player: 'a', eye, yaw: rad(-90), pitch: rad(20), near: 'oak_planks' });
+    expect(answer.hit).toBe(false);
+    expect(answer.near!.blocks[0]).toMatchObject({ at: { x: 8, y: 69, z: 0 } });
   });
 });
 
@@ -162,4 +221,101 @@ describe('get-entity-look-direction names the compass the way mineflayer turns (
     expect(way.includes('北') ? dz < 0 : way.includes('南') ? dz > 0 : Math.abs(dz) < 1e-9).toBe(true);
     expect(way.includes('西') ? dx < 0 : way.includes('東') ? dx > 0 : Math.abs(dx) < 1e-9).toBe(true);
   });
+});
+
+describe('gaze near: the first line says the nearest block (a long answer is kept as its first 200 characters)', () => {
+  it('starts with the nearest block of the name, and its first line is short enough to be kept', () => {
+    const eye: [number, number, number] = [0.5, 65.62, 0.5];
+    const read = world((x, y, z) => (x === 3 && y === 64 && z === 0) || (x === 5 && y === 64 && z === 4) ? PLANKS : flat(y));
+    const answer = probeGaze(read, { player: 'a', eye, ...lookAt(eye, [4.6, 64, 2.5]), near: 'oak_planks' });
+    const firstLine = answer.text.split('\n')[0];
+    expect(firstLine.length).toBeLessThanOrEqual(200);
+    expect(firstLine).toContain('視線に一番近い oak_planks は (3,64,0)');
+    expect(firstLine).toContain('置く先 (3,65,0)');
+    expect(answer.brief).toBe(firstLine);
+    expect(answer.text).toContain('の視線（');
+  });
+});
+
+describe('the probe skill takes near as its last parameter (runImpl is positional)', () => {
+  it('passes near from the declared parameters to the probe', async () => {
+    const { default: Probe } = await import('../../src/services/minebot/instantSkills/probe.js');
+    const stone = { name: 'stone', boundingBox: 'block' }, air = { name: 'air', boundingBox: 'empty' }, planks = { name: 'oak_planks', boundingBox: 'block' };
+    const bot: any = { username: 'Shannon', entity: { position: new Vec3(0.5, 64, 2.5), yaw: 0 }, game: { dimension: 'overworld' },
+      players: { Rai: { username: 'Rai', entity: { position: new Vec3(0.5, 64, 0.5), yaw: 0, pitch: 0 } } }, entities: {}, registry: { entitiesByName: {} },
+      blockAt: (p: Vec3) => { const x = Math.floor(p.x), y = Math.floor(p.y), z = Math.floor(p.z); return Math.abs(x) > 60 || Math.abs(z) > 60 ? null : x === 3 && y === 64 && z === 0 ? planks : y < 64 ? stone : air; } };
+    const skill: any = new (Probe as any)(bot);
+    const names = skill.params.map((p: any) => p.name);
+    expect(names.indexOf('near')).toBe(names.length - 1);
+    const out = await skill.runImpl('gaze', null, null, null, null, null, null, null, null, null, null, null, null, 'Rai', 'oak_planks');
+    expect(JSON.parse(out.result).near.blocks[0].at).toEqual({ x: 3, y: 64, z: 0 });
+  });
+});
+
+describe('gaze near: a whole name is matched before a part of a name', () => {
+  const eye: [number, number, number] = [0.5, 65.62, 0.5];
+  const DARK: MapBlock = { name: 'dark_oak_planks', solid: true };
+  const cells = (list: Array<[number, number, number, MapBlock]>) => world((x, y, z) => list.find(c => c[0] === x && c[1] === y && c[2] === z)?.[3] ?? flat(y));
+  it('oak_planks is first when a dark_oak_planks is nearer the look; the answer says the name matched whole', () => {
+    const read = cells([[3, 64, 5, PLANKS], [7, 64, 0, DARK]]);
+    const answer = probeGaze(read, { player: 'a', eye, ...lookAt(eye, [6.5, 64, 0.5]), near: 'oak_planks' });
+    expect(answer.near!.match).toBe('exact');
+    expect(answer.near!.blocks.map(b => b.name)).toEqual(['oak_planks']);
+    expect(answer.near!.blocks[0].at).toEqual({ x: 3, y: 64, z: 5 });
+    expect(answer.brief).toContain('視線に一番近い oak_planks は (3,64,5)');
+  });
+  it('with no oak_planks in range the dark one is returned, and the answer says it is a part of a name', () => {
+    const read = cells([[7, 64, 0, DARK]]);
+    const answer = probeGaze(read, { player: 'a', eye, ...lookAt(eye, [6.5, 64, 0.5]), near: 'oak_planks' });
+    expect(answer.near!.match).toBe('partial');
+    expect(answer.near!.blocks[0]).toMatchObject({ name: 'dark_oak_planks', at: { x: 7, y: 64, z: 0 } });
+    expect(answer.brief).toContain('oak_planks という名前のブロックは無く');
+    expect(answer.brief).toContain('dark_oak_planks は (7,64,0)');
+  });
+  it('"planks" finds every kind of plank', () => {
+    const read = cells([[3, 64, 5, PLANKS], [7, 64, 0, DARK]]);
+    const answer = probeGaze(read, { player: 'a', eye, ...lookAt(eye, [6.5, 64, 0.5]), near: 'planks' });
+    expect(answer.near!.match).toBe('partial');
+    expect(answer.near!.blocks.map(b => b.name).sort()).toEqual(['dark_oak_planks', 'oak_planks']);
+    expect(answer.near!.blocks[0].name).toBe('dark_oak_planks');
+  });
+});
+
+describe('gaze with a name that matches nobody: every person is in the first line (the history keeps a long answer as its first 200 characters)', () => {
+  const stone = { name: 'stone', boundingBox: 'block' }, air = { name: 'air', boundingBox: 'empty' }, planks = { name: 'oak_planks', boundingBox: 'block' };
+  const mk = (): any => {
+    const bot: any = {
+      username: 'Shannon', entity: { position: new Vec3(0.5, 64, 2.5), yaw: 0 }, game: { dimension: 'overworld' },
+      players: { Shannon: { username: 'Shannon', entity: { position: new Vec3(0.5, 64, 2.5) } } },
+      entities: {}, registry: { entitiesByName: {} },
+      blockAt: (p: Vec3) => {
+        const x = Math.floor(p.x), y = Math.floor(p.y), z = Math.floor(p.z);
+        if (Math.abs(x) > 60 || Math.abs(z) > 60) return null;
+        return (x === 3 && y === 64 && z === 0) || (x === 9 && y === 64 && z === 4) ? planks : y < 64 ? stone : air;
+      },
+    };
+    const eyeAt: [number, number, number] = [0.5, 64 + 1.62, 0.5];
+    // Three people at different places, each looking a little off the plank at (3,64,0).
+    for (const [n, x, z, to] of [['Yuu_Seven', 1, 0, [4.6, 64, 2.5]], ['Alexander_16chr', 2, 1, [6.5, 64, 0.5]], ['Rai', 3, 2, [3.5, 65, 0.5]]] as const) {
+      const look = (() => { const e: [number, number, number] = [x + 0.5, 65.62, z + 0.5]; const dx = to[0] - e[0], dy = to[1] - e[1], dz = to[2] - e[2]; return { yaw: Math.atan2(-dx, -dz), pitch: Math.atan2(dy, Math.hypot(dx, dz)) }; })();
+      bot.players[n] = { username: n, entity: { position: new Vec3(x + 0.5, 64, z + 0.5), yaw: look.yaw, pitch: look.pitch } };
+    }
+    void eyeAt;
+    return bot;
+  };
+  for (const withNear of [true, false]) {
+    it(`three people, near ${withNear ? 'given' : 'not given'}: the kept part has each name and the coordinates`, async () => {
+      const json = JSON.parse((await runProbe(mk(), { kind: 'gaze', player: 'ユウ', ...(withNear ? { near: 'oak_planks' } : {}) })).result);
+      expect(json.gazes).toHaveLength(3);
+      const firstLine: string = json.text.split('\n')[0];
+      expect(firstLine.length).toBeLessThanOrEqual(200);
+      const kept = json.text.length > 400 ? firstLine.slice(0, 200) : json.text;
+      for (const g of json.gazes) {
+        expect(kept).toContain(String(g.player).slice(0, 12));
+        if (g.block) expect(kept).toContain(`(${g.block.at.x},${g.block.at.y},${g.block.at.z})`);
+        if (withNear && g.near?.blocks[0] && !g.near.blocks[0].looked) expect(kept).toContain(`(${g.near.blocks[0].at.x},${g.near.blocks[0].at.y},${g.near.blocks[0].at.z})`);
+      }
+      expect(json.text).toContain('今いるのは');
+    });
+  }
 });
