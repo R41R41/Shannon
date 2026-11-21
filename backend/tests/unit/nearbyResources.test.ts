@@ -71,13 +71,17 @@ describe('nearby resources', () => {
     const built = worldWith([[7, 39, 5, 'water'], ...cane(6, 5, 3), ...cane(6, 6, 1), ...cane(30, 20, 2), [31, 39, 31, 'stone'], [31, 40, 31, 'wheat']]);
     const list = nearbyResources(bodyIn(built, new Vec3(0.5, 40, 0.5)), 1_000);
     const entry = list.find(item => item.purpose === 'plant' && item.kind === 'sugar_cane')!;
-    expect(entry).toMatchObject({ count: 3, range: 48 });
+    expect(entry).toMatchObject({ count: 3, range: 96 });
     expect(entry.sites[0]).toMatchObject({ x: 6, y: 40, z: 5 });
     expect(entry.sites[0].note).toContain('高さ 3 段');
     expect(entry.sites[0].note).toContain('水に接する');
-    expect(entry.sites[2].note).toContain('水に接しない');
+    // The stand next to it (6,6) is the same field: not named again; the far one is.
+    expect(entry.sites).toHaveLength(2);
+    expect(entry.sites[1]).toMatchObject({ x: 30, z: 20 });
+    expect(entry.sites[1].note).toContain('水に接しない');
     expect(list.find(item => item.purpose === 'plant' && item.kind === 'wheat')).toMatchObject({ count: 1 });
-    expect(nearbyResources(bodyIn(worldWith([[3, 39, 3, 'stone']]), new Vec3(0.5, 40, 0.5)), 1_000).some(item => item.purpose === 'plant')).toBe(false);
+    // No cane: said as none within its range (and no other plant is said).
+    expect(nearbyResources(bodyIn(worldWith([[3, 39, 3, 'stone']]), new Vec3(0.5, 40, 0.5)), 1_000).filter(item => item.purpose === 'plant')).toEqual([{ purpose: 'plant', kind: 'sugar_cane', count: 0, range: 96, sites: [] }]);
   });
 
   it('groups cane hits by column with the lowest cane as the root', () => {

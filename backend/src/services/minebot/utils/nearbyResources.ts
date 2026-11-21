@@ -39,6 +39,8 @@ export const ANIMAL_M = 48;
 export const VILLAGE_M = 128;
 export const LAVA_M = 96;
 export const PLANT_M = 48;
+/** Sugar cane is scarce and a request's one hard material, so it is looked for farther (nearest first, its own scan of hits). */
+export const CANE_M = 96;
 const PLANT_HITS = 256;
 const PLANTS = ['sugar_cane', 'wheat', 'carrots', 'potatoes', 'beetroots', 'pumpkin', 'melon', 'sweet_berry_bush'];
 const LAVA_HITS = 2048;
@@ -184,7 +186,7 @@ function computeList(bot: Body, feet: Cell, now: number): NearbyResource[] {
     try {
       const names = village ? PLANTS.filter(name => !CROPS.includes(name)) : PLANTS;
       // One walk, one query per kind: a big field of wheat near the body must not use up the hits a cane beyond it needs.
-      const scans = scanLoadedBlocksMany(bot as never, names.map(name => ({ names: [name], maxDistance: PLANT_M, maxHits: PLANT_HITS })));
+      const scans = scanLoadedBlocksMany(bot as never, names.map(name => ({ names: [name], maxDistance: name === 'sugar_cane' ? CANE_M : PLANT_M, maxHits: PLANT_HITS })));
       const hits = scans.flatMap(scan => scan.hits);
       const touchesWater = (cell: Cell): boolean => {
         try {
@@ -193,11 +195,20 @@ function computeList(bot: Body, feet: Cell, now: number): NearbyResource[] {
       };
       for (const name of names) {
         const kindHits = hits.filter(hit => hit.name === name);
-        if (!kindHits.length) continue;
+        if (!kindHits.length) {
+          // A cane that is not there is said (「なし」 within its range), so the head does not look for it among the water.
+          if (name === 'sugar_cane') list.push({ purpose: 'plant', kind: name, count: 0, range: CANE_M, sites: [] });
+          continue;
+        }
         if (name === 'sugar_cane') {
-          const stands = caneStandsOf(kindHits);
-          list.push({ purpose: 'plant', kind: name, count: stands.length, range: PLANT_M,
-            sites: stands.slice(0, SITES).map(stand => ({ ...stand.root, note: `根元・高さ ${stand.height} 段・${touchesWater(stand.root) ? '水に接する' : '水に接しない'}` })) });
+          // The stands of one field lie side by side: a stand is named only when no named one is within SAME_PLACE_M (as the other kinds' places are).
+          const stands = caneStandsOf(kindHits), named: NearbyResource['sites'] = [];
+          for (const stand of stands) {
+            if (named.some(at => Math.hypot(at.x - stand.root.x, at.y - stand.root.y, at.z - stand.root.z) <= SAME_PLACE_M)) continue;
+            named.push({ ...stand.root, note: `根元・高さ ${stand.height} 段・${touchesWater(stand.root) ? '水に接する' : '水に接しない'}` });
+            if (named.length >= SITES) break;
+          }
+          list.push({ purpose: 'plant', kind: name, count: stands.length, range: CANE_M, sites: named });
           continue;
         }
         const age = MATURE_AGE[name];

@@ -23,7 +23,7 @@ const names = (hand: Record<string, any>): string | null => ((hand.canDig ?? [])
 export function approachProblem(hand: Record<string, any>): string | null {
   if (hand.maxDig !== undefined && (!Number.isInteger(hand.maxDig) || hand.maxDig < 0 || hand.maxDig > 200)) return 'maxDig は 0〜200 の整数';
   if (hand.canDig === undefined) return hand.maxDig !== undefined ? 'maxDig は canDig と一緒に書く（canDig が無ければ掘って近づかない）' : null;
-  if (!Array.isArray(hand.canDig) || hand.canDig.length < 1 || hand.canDig.length > 12) return 'canDig は 1〜12 個（書かなければ「しない」）';
+  if (!Array.isArray(hand.canDig) || hand.canDig.length < 1 || hand.canDig.length > 12) return `canDig は 1〜12 個（書かなければ「しない」）。今は ${Array.isArray(hand.canDig) ? hand.canDig.length : 0} 個${Array.isArray(hand.canDig) && hand.canDig.length > 12 ? `で ${hand.canDig.length - 12} 個多い。減らして出し直す` : ''}`;
   return names(hand);
 }
 
