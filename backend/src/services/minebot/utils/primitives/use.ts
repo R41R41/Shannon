@@ -7,6 +7,7 @@ import { noteSpawnBed } from '../ownedBlocks.js';
 import { blockAt, cellNow, cellText, DIRECTION_JA, DIRECTIONS, eyeDistance, findItem, guard, inventoryCount, isAirLike, letGo, placeText, stopped,
   StepStopped, USE_REACH, wait, waitUntil, type StepContext, type StepOutcome } from './common.js';
 import { goWith, walkMovements } from './walk.js';
+import { composterLevel, composterText, growthOf, growthText } from './growthReading.js';
 import pathfinder from 'mineflayer-pathfinder';
 import { BED_HALF_WAIT_MS } from './place.js';
 import { fillFromStand } from './fillStand.js';
@@ -452,10 +453,27 @@ export async function use(ctx: StepContext, args: UseArgs): Promise<StepOutcome>
   // Anything else on the block (seeds on farmland, bone meal on a crop, an item on a block that takes it).
   const count = name ? inventoryCount(bot, name) : 0;
   const before = block.name;
+  const grownBefore = growthOf(bot, block), levelBefore = composterLevel(block);
   await guard(ctx, Promise.resolve(bot.activateBlock(block, new Vec3(0, 1, 0))), 3000);
+  // The answer comes as a block update and a pack update, a moment after the click: a crop's stage or a composter's level moving, or the item
+  // count falling, is waited for (at most 1.2 s) so the line says what the click did. A full grown crop and a full composter hold still.
+  const moved = () => (grownBefore !== null && growthOf(bot, blockAt(bot, cell))?.age !== grownBefore.age)
+    || (levelBefore !== null && composterLevel(blockAt(bot, cell)) !== levelBefore)
+    || (!!name && inventoryCount(bot, name) !== count);
+  await waitUntil(ctx, moved, 1200);
   await wait(ctx, 300);
+  const nowBlock = blockAt(bot, cell);
   const above = blockAt(bot, { x: cell.x, y: cell.y + 1, z: cell.z });
-  return { ok: true, text: `${name ?? '素手'} を ${cellText(cell)} の ${before} に使った（今 ${cellNow(bot, cell)}、上 ${above?.name ?? '未ロード'}${name ? `、${name} 残り${inventoryCount(bot, name)}（前は${count}）` : ''}）`, at: cell };
+  const stock = name ? `、${name} 残り${inventoryCount(bot, name)}（前は${count}）` : '';
+  let said = '';
+  if (grownBefore) {
+    const spent = name === 'bone_meal' ? (count > inventoryCount(bot, name) ? '骨粉を使った: ' : '骨粉は減らなかった: ') : '';
+    said = `。${spent}${before} の${growthText(grownBefore, growthOf(bot, nowBlock))}`;
+  } else if (levelBefore !== null) {
+    const levelAfter = composterLevel(nowBlock);
+    said = `。${composterText(levelBefore, levelAfter, levelBefore === 8 && levelAfter === 0)}`;
+  }
+  return { ok: true, text: `${name ?? '素手'} を ${cellText(cell)} の ${before} に使った（今 ${cellNow(bot, cell)}、上 ${above?.name ?? '未ロード'}${stock}）${said}`, at: cell };
 }
 
 /**
