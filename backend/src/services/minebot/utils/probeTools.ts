@@ -418,12 +418,56 @@ export interface GazeInput {
   bodyEye?: [number, number, number] | null;
   /** Creatures that may stand on the line (not the player, not the body, no items). */
   creatures?: SightCreature[];
+  /** A block name (oak_planks): also answer the blocks of that name nearest to where the look lands (or to its line when it lands on nothing). */
+  near?: string | null;
 }
+/** One block of the asked name near the look: where, how far from the point looked at, the cell above it and whether a block can be set there. */
+export interface GazeNearBlock { name: string; at: Cell; distance: number; placeAt: Cell; free: boolean; looked: boolean }
 export interface GazeAnswer {
   v: 1; kind: 'gaze'; found: true; text: string; player: string; eye: { x: number; y: number; z: number }; yaw: number; pitch: number; hit: boolean;
   block?: { name: string; at: Cell }; face?: GazeFace; point?: { x: number; y: number; z: number }; distance?: number; fromBody?: number; reach?: boolean;
   placeAt?: Cell; against?: GazeFace; above?: Cell; creature?: { id: number; name: string; distance: number };
   reason?: 'none' | 'unloaded'; range?: number;
+  /** Only with `near`: the blocks of that name nearest to the look, nearest first (the one looked at directly, if it is of that name, is first). */
+  near?: { name: string; blocks: GazeNearBlock[] };
+}
+
+/** How far from the look a block of the asked name is still reported, and how many. */
+export const GAZE_NEAR = { radius: 6, count: 5 };
+
+/** The distance from a point to a block's cell box. */
+function pointToCell(p: [number, number, number], c: Cell): number {
+  return Math.hypot(Math.max(c.x - p[0], 0, p[0] - (c.x + 1)), Math.max(c.y - p[1], 0, p[1] - (c.y + 1)), Math.max(c.z - p[2], 0, p[2] - (c.z + 1)));
+}
+
+/**
+ * gaze near: the blocks named `name` (exact, or any whose name contains it: "planks" finds oak_planks) within GAZE_NEAR.radius of where the look lands,
+ * nearest first. When the look lands on nothing, the line itself is the anchor (sampled every 2 m up to where it ends). A person says "this plank" and
+ * looks a little off; the nearest plank to the look is the one meant, and the body reads that by geometry so the head need not read the map for it.
+ */
+function gazeNearBlocks(read: BlockReader, name: string, eye: [number, number, number], dir: [number, number, number], hitAt: number | null, lineEnd: number): { name: string; blocks: GazeNearBlock[] } {
+  const wanted = name.trim().toLowerCase().replace(/^minecraft:/u, '');
+  const anchors: Array<[number, number, number]> = [];
+  if (hitAt !== null) anchors.push([eye[0] + dir[0] * hitAt, eye[1] + dir[1] * hitAt, eye[2] + dir[2] * hitAt]);
+  else for (let t = 1; t <= lineEnd; t += 2) anchors.push([eye[0] + dir[0] * t, eye[1] + dir[1] * t, eye[2] + dir[2] * t]);
+  const found = new Map<string, GazeNearBlock>();
+  const radius = GAZE_NEAR.radius;
+  for (const a of anchors) {
+    for (let x = Math.floor(a[0] - radius); x <= Math.floor(a[0] + radius); x++) for (let y = Math.floor(a[1] - radius); y <= Math.floor(a[1] + radius); y++) for (let z = Math.floor(a[2] - radius); z <= Math.floor(a[2] + radius); z++) {
+      const k = key(x, y, z);
+      if (found.has(k)) continue;
+      const block = read(x, y, z);
+      if (!block || !(block.name === wanted || block.name.includes(wanted))) continue;
+      const cell = { x, y, z };
+      let best = Infinity;
+      for (const b of anchors) best = Math.min(best, pointToCell(b, cell));
+      if (best > radius) continue;
+      const above = read(x, y + 1, z);
+      found.set(k, { name: block.name, at: cell, distance: round1(best), placeAt: { x, y: y + 1, z }, free: !!above && !solidOf(above) && !isWater(above) && !isLava(above), looked: false });
+    }
+  }
+  const blocks = [...found.values()].sort((p, q) => p.distance - q.distance || p.at.y - q.at.y || p.at.x - q.at.x || p.at.z - q.at.z).slice(0, GAZE_NEAR.count);
+  return { name: wanted, blocks };
 }
 
 /** The unit vector a look has (mineflayer's yaw and pitch): yaw 0 is north (-z), pitch up is +y. */
@@ -460,6 +504,18 @@ function lookWords(dir: [number, number, number], pitchF3: number): string {
  * tests the block's real box (a slab, a cake or a carpet is lower than its cell). Water is looked through; a cell not loaded ends the line (said so).
  */
 export function probeGaze(read: BlockReader, input: GazeInput): GazeAnswer {
+  const answer = probeGazeLine(read, input);
+  const asked = typeof input.near === 'string' ? input.near.trim() : '';
+  if (!asked) return answer;
+  const near = gazeNearBlocks(read, asked, input.eye, gazeDirection(input.yaw, input.pitch), answer.hit && answer.distance !== undefined ? answer.distance : null, Math.min(40, answer.range ?? GAZE_RANGE.default));
+  for (const b of near.blocks) b.looked = !!answer.block && b.at.x === answer.block.at.x && b.at.y === answer.block.at.y && b.at.z === answer.block.at.z;
+  const text = near.blocks.length
+    ? `${answer.text}。視線の近くの ${near.name}（近い順）：${near.blocks.map(b => `${at(b.at)} ${b.looked ? '見ている物そのもの' : `視線から ${b.distance}m`}・${b.free ? `上に置ける（置く先 ${at(b.placeAt)}）` : '上はふさがっている'}`).join('、')}`
+    : `${answer.text}。視線の ${GAZE_NEAR.radius}m 以内に ${near.name} は無い`;
+  return { ...answer, text, near };
+}
+
+function probeGazeLine(read: BlockReader, input: GazeInput): GazeAnswer {
   const asked = Number(input.range);
   const range = Math.max(GAZE_RANGE.min, Math.min(GAZE_RANGE.max, Number.isFinite(asked) && asked > 0 ? asked : GAZE_RANGE.default));
   const { eye } = input, dir = gazeDirection(input.yaw, input.pitch);

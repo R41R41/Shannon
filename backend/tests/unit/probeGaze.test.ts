@@ -138,17 +138,76 @@ describe('probe kind gaze on a body', () => {
     expect(json).toMatchObject({ v: 1, kind: 'gaze', found: true, hit: true, player: 'Rai', block: { name: 'oak_planks', at: { x: 3, y: 64, z: 0 } }, face: 'up', placeAt: { x: 3, y: 65, z: 0 }, against: 'down' });
     expect(json.fromBody).toBeGreaterThan(0);
   });
-  it('says why when it cannot read: no name, nobody of that name (and who is there), not loaded, herself', async () => {
-    expect((await runProbe(bot, { kind: 'gaze' })).failureType).toBe('invalid_input');
-    const nobody = await runProbe(bot, { kind: 'gaze', player: 'Ghost' });
-    expect(nobody).toMatchObject({ success: false, failureType: 'not_found' });
-    expect(nobody.result).toContain('Rai');
-    expect(nobody.result).not.toContain('Shannon');
-    expect((await runProbe(bot, { kind: 'gaze', player: 'Faraway' })).failureType).toBe('unloaded');
+  it('a name that matches nobody (a display name, #2, empty) is not refused: who is here and each look, nearest to the body first', async () => {
+    const eyeAt: [number, number, number] = [0.5, 64 + 1.62, 0.5];
+    const look = lookAt(eyeAt, [3.5, 65, 0.5]);
+    bot.players.Rai.entity.yaw = look.yaw; bot.players.Rai.entity.pitch = look.pitch;
+    for (const player of ['Ghost', '#2', '', undefined]) {
+      const response = await runProbe(bot, { kind: 'gaze', player: player as any });
+      expect(response.success, String(player)).toBe(true);
+      const json = JSON.parse(response.result);
+      expect(json).toMatchObject({ nameMatched: false, players: ['Rai', 'Faraway'] });
+      expect(json.text).toContain('今いるのは Rai・Faraway');
+      expect(json.gazes).toHaveLength(1);
+      // One person who can be read: that look is also the top level.
+      expect(json).toMatchObject({ player: 'Rai', hit: true, block: { name: 'oak_planks' }, placeAt: { x: 3, y: 65, z: 0 } });
+    }
+  });
+  it('several people: at most three looks, the nearest to the body first', async () => {
+    const many: any = { ...bot, players: { ...bot.players } };
+    for (const [n, x] of [['B1', 9], ['B2', 4], ['B3', 6], ['B4', 12]] as const) many.players[n] = { username: n, entity: { position: new Vec3(x, 64, 2.5), yaw: 0, pitch: 0 } };
+    const json = JSON.parse((await runProbe(many, { kind: 'gaze', player: 'ユウ' })).result);
+    expect(json.gazes.map((g: any) => g.player)).toEqual(['Rai', 'B2', 'B3']);
+    expect(json.players).toHaveLength(6);
+    expect(json.player).toBeUndefined();
+  });
+  it('says why when it cannot read: nobody else, not loaded, herself', async () => {
+    const alone: any = { ...bot, players: { Shannon: bot.players.Shannon } };
+    expect(await runProbe(alone, { kind: 'gaze', player: 'Ghost' })).toMatchObject({ success: false, failureType: 'not_found' });
+    const away: any = { ...bot, players: { Shannon: bot.players.Shannon, Faraway: { username: 'Faraway' } } };
+    expect((await runProbe(away, { kind: 'gaze', player: 'Faraway' })).failureType).toBe('unloaded');
+    expect((await runProbe(away, { kind: 'gaze', player: 'Ghost' })).failureType).toBe('unloaded');
     const herself = await runProbe(bot, { kind: 'gaze', player: 'shannon' });
     expect(herself).toMatchObject({ success: false, failureType: 'invalid_input' });
     expect(herself.result).toContain('自分');
-    expect(herself.result).not.toContain('サーバーにいない');
+  });
+  it('near: the blocks of that name nearest the look, the one looked at first, and whether the top is free', async () => {
+    const eyeAt: [number, number, number] = [0.5, 64 + 1.62, 0.5];
+    // Looking at the grass beside the plank at (3,64,0): the plank is 0.5 away, the farther one (3,64,5) comes after.
+    const look = lookAt(eyeAt, [4.6, 64, 2.5]);
+    bot.players.Rai.entity.yaw = look.yaw; bot.players.Rai.entity.pitch = look.pitch;
+    const json = JSON.parse((await runProbe(bot, { kind: 'gaze', player: 'Rai', near: 'oak_planks' })).result);
+    expect(json.near.name).toBe('oak_planks');
+    expect(json.near.blocks[0]).toMatchObject({ at: { x: 3, y: 64, z: 0 }, placeAt: { x: 3, y: 65, z: 0 }, free: true, looked: false });
+    expect(json.near.blocks[0].distance).toBeLessThan(2);
+    expect(json.text).toContain('視線の近くの oak_planks');
+    expect(JSON.parse((await runProbe(bot, { kind: 'gaze', player: 'Rai' })).result).near).toBeUndefined();
+  });
+});
+
+describe('probeGaze near on fixed blocks', () => {
+  const eye: [number, number, number] = [0.5, 65.62, 0.5];
+  const plank = (cells: Array<[number, number, number]>) => world((x, y, z) => cells.some(c => c[0] === x && c[1] === y && c[2] === z) ? PLANKS : flat(y));
+  it('looking straight at one: it is first, distance 0, looked', () => {
+    const read = plank([[3, 64, 0], [3, 64, 4]]);
+    const answer = probeGaze(read, { player: 'a', eye, ...lookAt(eye, [3.5, 65, 0.5]), near: 'oak_planks' });
+    expect(answer.near!.blocks[0]).toMatchObject({ at: { x: 3, y: 64, z: 0 }, distance: 0, looked: true, free: true });
+    expect(answer.near!.blocks[1]).toMatchObject({ at: { x: 3, y: 64, z: 4 }, looked: false });
+  });
+  it('looking at the ground beside one: nearest first; a covered one is not free; none within range is said', () => {
+    const read = plank([[3, 64, 0], [3, 65, 0], [8, 64, 0], [3, 64, 5]]);
+    const answer = probeGaze(read, { player: 'a', eye, ...lookAt(eye, [6.5, 64, 0.5]), near: 'planks' });
+    const blocks = answer.near!.blocks;
+    expect(blocks.map(b => b.at)).toContainEqual({ x: 8, y: 64, z: 0 });
+    expect(blocks[0].distance).toBeLessThanOrEqual(blocks[blocks.length - 1].distance);
+    expect(blocks.find(b => b.at.x === 3 && b.at.y === 64 && b.at.z === 0)).toMatchObject({ free: false });
+    expect(probeGaze(plank([[40, 64, 40]]), { player: 'a', eye, ...lookAt(eye, [6.5, 64, 0.5]), near: 'oak_planks' }).near!.blocks).toEqual([]);
+  });
+  it('looking at the sky: the line is the anchor', () => {
+    const read = plank([[8, 69, 0]]);
+    const answer = probeGaze(read, { player: 'a', eye, yaw: rad(-90), pitch: rad(20), near: 'oak_planks' });
+    expect(answer.hit).toBe(false);
+    expect(answer.near!.blocks[0]).toMatchObject({ at: { x: 8, y: 69, z: 0 } });
   });
 });
 
