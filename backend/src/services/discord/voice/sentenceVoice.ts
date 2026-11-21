@@ -1,7 +1,10 @@
 /**
- * dc-voice: voice one sentence into a playback segment. The head's ElevenLabs voice first; when it fails before any
+ * dc-voice: voice one sentence into a playback segment. The head's call voice first; when it fails before any
  * audio (HTTP error, timeout, unreadable), VOICEPEAK says that sentence instead. A stream that breaks after some audio
  * is kept as it is (saying the sentence again would double it).
+ *
+ * Except when the head's settings chose the call voice (its refusal says `noSubstitute`): the voice of the call is one of
+ * her candidates, and VOICEPEAK is another person. That sentence is not said, and the reason goes to the log.
  */
 import type { ShannonCoreVoiceClient } from '../../integration/shannonCoreVoiceClient.js';
 import { wavToPcm48kStereo } from './pcm.js';
@@ -12,9 +15,11 @@ export interface SentenceVoiceDeps {
   /** VOICEPEAK: text -> WAV. */
   voicepeakWav: (text: string) => Promise<Buffer>;
   log?: (message: string) => void;
+  /** Called at the first audio of a sentence: the head's name of the voice (when it says) and the ms from asking to that first sound. */
+  onVoice?: (info: { voiceName?: string; firstChunkMs: number }) => void;
 }
 
-export type SentenceVoiceOutcome = 'head' | 'voicepeak' | 'failed' | 'aborted';
+export type SentenceVoiceOutcome = 'head' | 'voicepeak' | 'dropped' | 'failed' | 'aborted';
 
 export async function voiceSentence(
   deps: SentenceVoiceDeps,
@@ -22,10 +27,14 @@ export async function voiceSentence(
   spec: { text: string; voiceText?: string; style?: string; signal?: AbortSignal },
 ): Promise<SentenceVoiceOutcome> {
   try {
+    const askedAt = performance.now();
     const speech = await deps.client.speech(spec.voiceText ?? spec.text, { style: spec.style, signal: spec.signal });
     if (speech.status === 'ok') {
       let bytes = 0;
       for await (const chunk of speech.chunks) {
+        if (bytes === 0 && chunk.length > 0) {
+          deps.onVoice?.({ ...(speech.voiceName ? { voiceName: speech.voiceName } : {}), firstChunkMs: performance.now() - askedAt });
+        }
         bytes += chunk.length;
         writer.writeMono24k(chunk);
       }
@@ -41,6 +50,11 @@ export async function voiceSentence(
     } else if (spec.signal?.aborted || speech.reason === 'aborted') {
       writer.end();
       return 'aborted';
+    } else if (speech.noSubstitute) {
+      deps.log?.(`speech unavailable (${speech.reason}${speech.httpStatus ? ` ${speech.httpStatus}` : ''}, voice=${speech.voiceName ?? '?'}, ${Array.from(spec.text).length} chars); `
+        + 'the call voice is chosen, so this sentence is dropped (not said in VOICEPEAK)');
+      writer.end();
+      return 'dropped';
     } else {
       deps.log?.(`speech unavailable (${speech.reason}${speech.httpStatus ? ` ${speech.httpStatus}` : ''}); using VOICEPEAK for this sentence`);
     }

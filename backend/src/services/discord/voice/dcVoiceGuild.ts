@@ -15,6 +15,7 @@ import { BackchannelMonitor } from './backchannel.js';
 import { BargeInMonitor } from './bargeIn.js';
 import { SpeakerTracker } from './speakerTracker.js';
 import { voiceSentence } from './sentenceVoice.js';
+import { getVoiceTimingStats } from './voiceCast.js';
 import { TurnQueue, type HeardEntry, type TurnItem } from './turnQueue.js';
 import { UtteranceCollector, type ReceiverLike, type Utterance } from './utteranceCollector.js';
 import type { FillerSource } from './speechFillerStore.js';
@@ -193,7 +194,10 @@ export class DcVoiceGuildSession implements MouthHost {
     const writer = session.addSegment(text, 'line');
     const controller = new AbortController();
     void voiceSentence(
-      { client: this.deps.client, voicepeakWav: this.deps.voicepeakWav, log: this.deps.warn },
+      {
+        client: this.deps.client, voicepeakWav: this.deps.voicepeakWav, log: this.deps.warn,
+        onVoice: (info) => getVoiceTimingStats().recordSynthesis(info.voiceName, info.firstChunkMs),
+      },
       writer,
       { text, style: tags, signal: controller.signal },
     ).then(() => session.finish(), () => session.finish());

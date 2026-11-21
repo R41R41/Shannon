@@ -24,6 +24,8 @@ export interface TurnMetrics {
   /** last audio packet -> everything finished. */
   totalMs?: number;
   path: TurnPath;
+  /** The head's name of the call voice that spoke the reply (when it says). */
+  voice?: string;
   respond: boolean;
   inChars?: number;
   outChars?: number;
@@ -48,6 +50,7 @@ export function formatTurnLog(metrics: TurnMetrics): string {
     `inChars=${number(metrics.inChars)}`,
     `outChars=${number(metrics.outChars)}`,
   ];
+  if (metrics.voice) parts.push(`voice=${metrics.voice}`);
   if (metrics.note) parts.push(`note=${metrics.note}`);
   return parts.join(' ');
 }

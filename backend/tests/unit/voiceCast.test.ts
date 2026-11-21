@@ -1,0 +1,241 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { SpeechFillerStore } from '../../src/services/discord/voice/speechFillerStore.js';
+import { SpeechPlayer } from '../../src/services/discord/voice/speechPlayer.js';
+import { voiceSentence } from '../../src/services/discord/voice/sentenceVoice.js';
+import type { TurnItem } from '../../src/services/discord/voice/turnQueue.js';
+import {
+  VoiceTimingStats, formatVoiceCastReply, isVoiceCastOwner, timingLine,
+} from '../../src/services/discord/voice/voiceCast.js';
+import { runDcVoiceTurn, type DcVoiceTurnEnv } from '../../src/services/llm/voice/dcVoiceTurn.js';
+import {
+  createShannonCoreVoiceClient, type VoiceCastState, type VoiceTurnLine,
+} from '../../src/services/integration/shannonCoreVoiceClient.js';
+import {
+  FakeAudio, audioMs, fakeSpeech, fakeVoiceClient, scriptedTurn, sleep, wavMs, type SpeechPlan,
+} from '../helpers/dcVoiceFakes.js';
+
+const token = 'a'.repeat(32);
+const configuration = {
+  url: 'http://127.0.0.1:4319/v1/platform/turns',
+  token,
+  bindingsJson: JSON.stringify([{ platform: 'discord', conversationIdPrefix: 'discord:111:', ownerUserId: '333' }]),
+  timeoutMs: 3_000,
+};
+const STATE: VoiceCastState = {
+  current: 'kid-el', defaultName: 'kid-el', chosen: true,
+  items: [{ name: 'kid-el', engine: 'eleven' }, { name: 'kid-gm', engine: 'gemini' }, { name: 'mosaku', engine: 'eleven' }],
+};
+const headState = { current: 'kid-el', default: 'kid-el', chosen: true, items: STATE.items };
+
+const clientFor = (make: (url: string, init: RequestInit) => Response | Promise<Response>) => {
+  const fetcher = vi.fn(async (url: string | URL | Request, init?: RequestInit) => make(String(url), init ?? {}));
+  return { fetcher, client: createShannonCoreVoiceClient(configuration, fetcher as typeof fetch)! };
+};
+
+describe('the client: the call voice', () => {
+  it('reads the voices with no name, and changes with a name', async () => {
+    const { client, fetcher } = clientFor(() => new Response(JSON.stringify(headState), { status: 200 }));
+    expect(await client.voiceCast()).toEqual({ status: 'ok', ...STATE });
+    expect(fetcher.mock.calls[0]![0]).toBe('http://127.0.0.1:4319/v1/platform/voice/cast');
+    expect(JSON.parse(String(fetcher.mock.calls[0]![1]!.body))).toEqual({});
+    await client.voiceCast('kid-gm');
+    expect(JSON.parse(String(fetcher.mock.calls[1]![1]!.body))).toEqual({ name: 'kid-gm' });
+  });
+
+  it('tells a name the head does not have from a head that has no cast', async () => {
+    const unknown = clientFor(() => new Response(JSON.stringify({ error: 'UNKNOWN_VOICE', ...headState }), { status: 404 }));
+    expect(await unknown.client.voiceCast('nobody')).toEqual({ status: 'unknown', ...STATE });
+    const older = clientFor(() => new Response('{"error":"NOT_FOUND"}', { status: 404 }));
+    expect(await older.client.voiceCast('kid-gm')).toEqual({ status: 'unavailable', reason: 'http', httpStatus: 404 });
+    const down = clientFor(() => { throw new Error('down'); });
+    expect(await down.client.voiceCast()).toMatchObject({ status: 'unavailable' });
+  });
+
+  it('carries the voice name of a line, and the head\'s refusal to let another voice say it', async () => {
+    const ok = clientFor(() => new Response(new Uint8Array([1, 0, 2, 0]), {
+      status: 200, headers: { 'content-type': 'audio/l16;rate=24000;channels=1', 'x-shannon-voice-name': 'kid-gm' },
+    }));
+    const spoken = await ok.client.speech('x');
+    expect(spoken).toMatchObject({ status: 'ok', voiceName: 'kid-gm' });
+    const refused = clientFor(() => new Response(JSON.stringify({ error: 'GEMINI_SPEECH_FAILED', voice: 'kid-gm', noSubstitute: true }), { status: 502 }));
+    expect(await refused.client.speech('x')).toEqual({ status: 'unavailable', reason: 'http', httpStatus: 502, noSubstitute: true, voiceName: 'kid-gm' });
+    const plain = clientFor(() => new Response(JSON.stringify({ error: 'ELEVEN_SPEECH_FAILED' }), { status: 502 }));
+    expect(await plain.client.speech('x')).toEqual({ status: 'unavailable', reason: 'http', httpStatus: 502 });
+  });
+});
+
+function writer() {
+  return { index: 0, writeMono24k: vi.fn(), writeStereo48k: vi.fn(), end: vi.fn() };
+}
+
+describe('one sentence in the chosen call voice', () => {
+  it('is not said in VOICEPEAK when the head refuses it for a chosen voice, and the reason is logged', async () => {
+    const { speech } = fakeSpeech({ fail: () => true, noSubstitute: true, voiceName: 'kid-gm' });
+    const voicepeakWav = vi.fn(async () => wavMs(100));
+    const log = vi.fn();
+    const w = writer();
+    const outcome = await voiceSentence({ client: { speech }, voicepeakWav, log }, w, { text: 'こんにちは。' });
+    expect(outcome).toBe('dropped');
+    expect(voicepeakWav).not.toHaveBeenCalled();
+    expect(w.end).toHaveBeenCalled();
+    expect(log.mock.calls[0]![0]).toContain('voice=kid-gm');
+    expect(log.mock.calls[0]![0]).toContain('dropped');
+    expect(log.mock.calls[0]![0]).not.toContain('こんにちは');
+  });
+
+  it('is still said in VOICEPEAK when no voice was chosen (the head says nothing of it)', async () => {
+    const { speech } = fakeSpeech({ fail: () => true });
+    const voicepeakWav = vi.fn(async () => wavMs(100));
+    const outcome = await voiceSentence({ client: { speech }, voicepeakWav }, writer(), { text: 'こんにちは。' });
+    expect(outcome).toBe('voicepeak');
+    expect(voicepeakWav).toHaveBeenCalledWith('こんにちは。');
+  });
+
+  it('reports the voice and the time to the first sound once', async () => {
+    const { speech } = fakeSpeech({ voiceName: 'mosaku', delay: () => 30, ms: () => 300 });
+    const seen: Array<{ voiceName?: string; firstChunkMs: number }> = [];
+    await voiceSentence({ client: { speech }, voicepeakWav: async () => wavMs(10), onVoice: info => seen.push(info) }, writer(), { text: 'うん。' });
+    expect(seen).toHaveLength(1);
+    expect(seen[0]!.voiceName).toBe('mosaku');
+    expect(seen[0]!.firstChunkMs).toBeGreaterThanOrEqual(25);
+  });
+});
+
+describe('the fillers when the voice changes', () => {
+  const fillers = { status: 'ok' as const, items: [{ id: 'un', text: 'うん。', style: '' }, { id: 'he', text: 'へえ。', style: '' }] };
+
+  it('drops the old voice\'s sounds at once and keeps only those voiced after the change', async () => {
+    let voice = 'old';
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const client = fakeVoiceClient({
+      speech: async (text) => {
+        const made = voice;
+        if (made === 'old' && text === 'へえ。') await gate;
+        async function* chunks() { yield made === 'old' ? audioMs(100, 1) : audioMs(100, 2); }
+        return { status: 'ok', chunks: { [Symbol.asyncIterator]: () => chunks() } };
+      },
+    });
+    (client as unknown as { fillers: unknown }).fillers = vi.fn(async () => fillers);
+    const store = new SpeechFillerStore();
+    const first = store.warmUp(client as never);
+    await sleep(20); // 'うん。' of the old voice is made, 'へえ。' waits at the gate
+    voice = 'new';
+    const second = store.restart(client as never);
+    expect(store.size).toBe(0);
+    release();
+    await Promise.all([first, second]);
+    expect(store.size).toBe(2);
+    expect(store.get('un')!.pcm.readInt16LE(0)).toBe(2);
+    expect(store.get('he')!.pcm.readInt16LE(0)).toBe(2);
+  });
+
+  it('leaves no filler when the new voice cannot be made, rather than the old voice\'s', async () => {
+    const store = new SpeechFillerStore();
+    store.set([{ id: 'un', text: 'うん。', pcm: audioMs(100, 1) }]);
+    const client = fakeVoiceClient({ speech: async () => ({ status: 'unavailable', reason: 'http', httpStatus: 502 }) });
+    (client as unknown as { fillers: unknown }).fillers = vi.fn(async () => fillers);
+    expect(await store.restart(client as never)).toBe(0);
+    expect(store.get('un')).toBeUndefined();
+  });
+});
+
+describe('the numbers and the reply of voice_cast', () => {
+  it('averages the last 20 first sounds per voice name, apart from the others', () => {
+    const stats = new VoiceTimingStats();
+    for (let index = 0; index < 25; index += 1) stats.recordReply('kid-el', index < 5 ? 10_000 : 2_000);
+    stats.recordReply('kid-gm', 3_000);
+    stats.recordReply(undefined, 99);
+    stats.recordSynthesis('kid-el', 500);
+    expect(stats.summary('kid-el')).toEqual({ reply: { averageMs: 2_000, count: 20 }, synthesis: { averageMs: 500, count: 1 } });
+    expect(stats.summary('kid-gm').reply).toEqual({ averageMs: 3_000, count: 1 });
+    expect(stats.summary('mosaku')).toEqual({ reply: null, synthesis: null });
+  });
+
+  it('says the average and the count of the voice, or that it is not measured yet', () => {
+    const stats = new VoiceTimingStats();
+    expect(timingLine(stats, 'kid-el')).toContain('まだ測っていません');
+    stats.recordReply('kid-el', 2_400);
+    stats.recordReply('kid-el', 2_600);
+    stats.recordSynthesis('kid-el', 900);
+    expect(timingLine(stats, 'kid-el')).toBe('この声の直近の最初の音まで：平均 2.5 秒（2 回）、声の合成だけでは：平均 0.9 秒（1 回）');
+  });
+
+  it('lists the voices with the one in use and the default, and answers a change with the number of the new voice', () => {
+    const stats = new VoiceTimingStats();
+    stats.recordReply('kid-gm', 3_400);
+    const look = formatVoiceCastReply({ ...STATE, current: 'kid-gm' }, stats);
+    expect(look).toContain('いまの通話の声：**kid-gm**（Gemini）');
+    expect(look).toContain('・kid-gm（Gemini）　← 今、最初の音まで平均 3.4 秒（1 回）');
+    expect(look).toContain('・kid-el（ElevenLabs）　← 既定');
+    expect(look).toContain('・mosaku（ElevenLabs）');
+    const changed = formatVoiceCastReply({ ...STATE, current: 'kid-gm' }, stats, { changed: true, fillersRedone: true });
+    expect(changed).toContain('通話の声を **kid-gm**（Gemini）に切り替えました。相づちをこの声で取り直しています。');
+    expect(changed).toContain('この声の直近の最初の音まで：平均 3.4 秒（1 回）');
+    expect(changed).not.toContain('候補：');
+  });
+
+  it('lets only the owner of a binding use it', () => {
+    expect(isVoiceCastOwner(configuration.bindingsJson, '333')).toBe(true);
+    expect(isVoiceCastOwner(configuration.bindingsJson, '444')).toBe(false);
+    expect(isVoiceCastOwner('', '333')).toBe(false);
+    expect(isVoiceCastOwner('not json', '333')).toBe(false);
+  });
+});
+
+describe('a reply by a named voice', () => {
+  const audios: FakeAudio[] = [];
+  afterEach(() => { for (const audio of audios.splice(0)) audio.dispose(); });
+
+  function setup(speechPlan: SpeechPlan, lines: VoiceTurnLine[]) {
+    const audio = new FakeAudio().auto(2);
+    audios.push(audio);
+    const player = new SpeechPlayer({ port: audio.port, createResource: audio.createResource, pollMs: 2 });
+    const { speech } = fakeSpeech(speechPlan);
+    const client = fakeVoiceClient({ turn: (async () => scriptedTurn({ respond: true, filler: null }, lines)) as never, speech });
+    const logs: string[] = [];
+    const warns: string[] = [];
+    const voicepeakWav = vi.fn(async (_text: string) => wavMs(100));
+    const stats = { recordReply: vi.fn(), recordSynthesis: vi.fn() };
+    const now = Date.now();
+    const item: TurnItem = {
+      userId: '7', name: 'ライ', text: 'こんにちは', startedAt: now - 2_000, endAt: now, queuedAt: now,
+      sttMs: 300, utteranceMs: 1_500, endpointMs: 610, parts: 1,
+    };
+    const env: DcVoiceTurnEnv = {
+      conversationId: 'discord:1:2', voiceChannelId: '9', client, fillers: new SpeechFillerStore(), player, voiceStats: stats,
+      speakingNow: () => false, followsShannonTurn: () => false, participants: () => ['8'], heard: () => [], situation: () => undefined,
+      voicepeakWav, legacy: vi.fn(async () => undefined), postText: () => undefined,
+      log: line => logs.push(line), warn: line => warns.push(line), drainMs: 300,
+    };
+    return { env, item, logs, warns, voicepeakWav, stats };
+  }
+  const sentence = (index: number, text: string): VoiceTurnLine => ({ type: 'sentence', index, text });
+  const done: VoiceTurnLine = { type: 'done', reply: 'x', threadId: 't', duplicate: false };
+
+  it('counts the first sentence\'s time under the voice name and writes the name in the log', async () => {
+    const t = setup({ voiceName: 'kid-gm', ms: () => 100 }, [sentence(0, '一文目。'), sentence(1, '二文目。'), done]);
+    await runDcVoiceTurn(t.env, t.item);
+    expect(t.stats.recordReply).toHaveBeenCalledTimes(1);
+    expect(t.stats.recordReply.mock.calls[0]![0]).toBe('kid-gm');
+    expect(t.stats.recordReply.mock.calls[0]![1]).toBeGreaterThan(0);
+    expect(t.stats.recordSynthesis).toHaveBeenCalledTimes(2);
+    expect(t.logs[0]).toMatch(/ path=head voice=kid-gm respond=true|voice=kid-gm/);
+  });
+
+  it('counts nothing for a head that does not name its voice', async () => {
+    const t = setup({ ms: () => 100 }, [sentence(0, '一文目。'), done]);
+    await runDcVoiceTurn(t.env, t.item);
+    expect(t.stats.recordReply).not.toHaveBeenCalled();
+    expect(t.logs[0]).not.toContain('voice=');
+  });
+
+  it('drops the one sentence the chosen voice could not make, says the others, and does not say it in VOICEPEAK', async () => {
+    const t = setup({ voiceName: 'kid-gm', noSubstitute: true, fail: text => text === '失敗。', ms: () => 100 }, [
+      sentence(0, '正常。'), sentence(1, '失敗。'), sentence(2, 'また正常。'), done,
+    ]);
+    await runDcVoiceTurn(t.env, t.item);
+    expect(t.voicepeakWav).not.toHaveBeenCalled();
+    expect(t.warns.some(line => line.includes('dropped') && line.includes('voice=kid-gm'))).toBe(true);
+  });
+});

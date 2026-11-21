@@ -94,8 +94,21 @@ export type VoiceTurnOpenResult =
   | { status: 'rate_limited' }
   | VoiceUnavailable;
 
+/**
+ * `voiceName`: the head's name of the voice that made the line (`x-shannon-voice-name`; none from an older head).
+ * `noSubstitute`: a failure of a call voice the settings chose: the line is dropped, not said in another voice (VOICEPEAK).
+ */
 export type VoiceSpeechResult =
-  | { status: 'ok'; chunks: AsyncIterable<Buffer>; firstChunkHeaderMs?: number }
+  | { status: 'ok'; chunks: AsyncIterable<Buffer>; firstChunkHeaderMs?: number; voiceName?: string }
+  | (VoiceUnavailable & { noSubstitute?: true; voiceName?: string });
+
+export interface VoiceCastItem { name: string; engine: string }
+export interface VoiceCastState { current: string; defaultName: string; chosen: boolean; items: VoiceCastItem[] }
+
+/** `POST /v1/platform/voice/cast`: the call voice read (no name) or changed (a name). `unknown`: the head has no voice of that name. */
+export type VoiceCastResult =
+  | ({ status: 'ok' } & VoiceCastState)
+  | ({ status: 'unknown' } & VoiceCastState)
   | VoiceUnavailable;
 
 /**
@@ -156,6 +169,8 @@ export interface ShannonCoreVoiceClient {
   /** `wav`: 16 kHz, mono, 16 bit; up to 30 s. `durationMs` is the utterance's length; `speakerId` the Discord user id. */
   transcribe(wav: Buffer, durationMs: number, speakerId?: string, options?: { signal?: AbortSignal; timeoutMs?: number }): Promise<VoiceTranscribeResult>;
   fillers(options?: { signal?: AbortSignal }): Promise<{ status: 'ok'; items: VoiceFillerItem[] } | VoiceUnavailable>;
+  /** The call voice (`voice_cast`): no name reads it, a name changes it. Kept by the head in memory. */
+  voiceCast(name?: string, options?: { signal?: AbortSignal }): Promise<VoiceCastResult>;
   say(body: { text?: string; facts?: string[]; source: string; key?: string; priority?: MouthPriority; maxWaitMs?: number; tags?: string }, options?: { signal?: AbortSignal }): Promise<{ status: 'ok'; id: string; accepted: boolean } | VoiceUnavailable>;
   mouthPoll(waitMs: number, options?: { signal?: AbortSignal }): Promise<{ status: 'ok'; items: MouthQueueItem[] } | VoiceUnavailable>;
   mouthResult(result: { id: string; status: MouthResultStatus }, options?: { signal?: AbortSignal }): Promise<{ status: 'ok' } | VoiceUnavailable>;
@@ -365,9 +380,10 @@ export function createShannonCoreVoiceClient(
       clearTimeout(firstByteTimer);
       const contentType = response.headers.get('content-type') ?? '';
       if (response.status !== 200 || !response.body) {
-        void response.body?.cancel().catch(() => undefined);
+        // A refusal from a head whose settings chose the call voice says so: this line is dropped, not given to another voice.
+        const refusal = await refusalOf(response);
         unlink();
-        return { status: 'unavailable', reason: 'http', httpStatus: response.status };
+        return { status: 'unavailable', reason: 'http', httpStatus: response.status, ...refusal };
       }
       if (!/^audio\/l16/i.test(contentType)) {
         void response.body.cancel().catch(() => undefined);
@@ -375,6 +391,7 @@ export function createShannonCoreVoiceClient(
         return { status: 'unavailable', reason: 'protocol', httpStatus: response.status };
       }
       const headerMs = Number(response.headers.get('x-shannon-first-chunk-ms'));
+      const voiceName = response.headers.get('x-shannon-voice-name')?.trim().slice(0, 40) || undefined;
       const reader = response.body.getReader();
       const idleTimeoutMs = options.idleTimeoutMs ?? SPEECH_IDLE_TIMEOUT_MS;
       async function* chunks(): AsyncGenerator<Buffer> {
@@ -401,6 +418,7 @@ export function createShannonCoreVoiceClient(
         status: 'ok',
         chunks: { [Symbol.asyncIterator]: () => chunks() },
         ...(Number.isFinite(headerMs) && response.headers.has('x-shannon-first-chunk-ms') ? { firstChunkHeaderMs: headerMs } : {}),
+        ...(voiceName ? { voiceName } : {}),
       };
     },
 
@@ -479,6 +497,30 @@ export function createShannonCoreVoiceClient(
           items.push({ id: raw.id.trim(), text: raw.text.trim(), style: typeof raw.style === 'string' ? raw.style : '' });
         }
         return { status: 'ok' as const, items };
+      } catch {
+        return { status: 'unavailable' as const, reason: link.reason() };
+      } finally {
+        link.dispose();
+      }
+    },
+
+    async voiceCast(name, options = {}) {
+      const link = linkAbort(options.signal, smallTimeoutMs);
+      try {
+        const response = await fetcher(endpoint('cast'), {
+          method: 'POST',
+          headers: jsonHeaders,
+          body: JSON.stringify(name === undefined ? {} : { name: name.slice(0, 40) }),
+          redirect: 'error',
+          signal: link.signal,
+        });
+        const decoded = response.status === 200 || response.status === 404 ? await response.json().catch(() => null) as unknown : null;
+        const state = castState(decoded);
+        if (response.status === 200 && state) return { status: 'ok' as const, ...state };
+        // 404 with the voices is a name the head does not have; a 404 without them is a head that has no cast yet.
+        if (response.status === 404 && state && isRecord(decoded) && decoded.error === 'UNKNOWN_VOICE') return { status: 'unknown' as const, ...state };
+        void response.body?.cancel().catch(() => undefined);
+        return { status: 'unavailable' as const, reason: 'http' as const, httpStatus: response.status };
       } catch {
         return { status: 'unavailable' as const, reason: link.reason() };
       } finally {
@@ -665,6 +707,32 @@ function parseMouthItem(raw: unknown): MouthQueueItem | null {
 
 export function defaultMaxWait(priority: MouthPriority): number {
   return priority === 'low' ? 4_000 : priority === 'high' ? 3_000 : 8_000;
+}
+
+/** What a failed speech answer says about the voice: `noSubstitute` and the name. Never throws; a body that does not come soon is not read. */
+async function refusalOf(response: Response): Promise<{ noSubstitute?: true; voiceName?: string }> {
+  try {
+    const text = await Promise.race([
+      response.text(),
+      new Promise<string>(resolve => { const timer = setTimeout(() => resolve(''), 1_000); timer.unref?.(); }),
+    ]);
+    const decoded = JSON.parse(text.slice(0, 4_000)) as unknown;
+    if (!isRecord(decoded)) return {};
+    const voiceName = typeof decoded.voice === 'string' && decoded.voice.trim() ? decoded.voice.trim().slice(0, 40) : undefined;
+    return { ...(decoded.noSubstitute === true ? { noSubstitute: true as const } : {}), ...(voiceName ? { voiceName } : {}) };
+  } catch {
+    void response.body?.cancel().catch(() => undefined);
+    return {};
+  }
+}
+
+function castState(value: unknown): VoiceCastState | null {
+  if (!isRecord(value) || typeof value.current !== 'string' || !Array.isArray(value.items)) return null;
+  const items: VoiceCastItem[] = [];
+  for (const raw of value.items.slice(0, 24)) {
+    if (isRecord(raw) && bounded(raw.name, 40)) items.push({ name: raw.name.trim(), engine: typeof raw.engine === 'string' ? raw.engine.slice(0, 20) : '' });
+  }
+  return { current: value.current.slice(0, 40), defaultName: typeof value.default === 'string' ? value.default.slice(0, 40) : value.current.slice(0, 40), chosen: value.chosen === true, items };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

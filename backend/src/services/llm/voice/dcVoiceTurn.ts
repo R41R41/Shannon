@@ -24,6 +24,7 @@ import type { PlaybackReport, PlaybackSession, SpeechPlayer } from '../../discor
 import type { HeardEntry, TurnItem, TurnRunResult } from '../../discord/voice/turnQueue.js';
 import { voiceSentence } from '../../discord/voice/sentenceVoice.js';
 import { formatTurnLog, type TurnMetrics, type TurnPath } from '../../discord/voice/dcVoiceMetrics.js';
+import { getVoiceTimingStats, type VoiceTimingStats } from '../../discord/voice/voiceCast.js';
 
 export interface DcVoiceTurnEnv {
   conversationId: string;
@@ -31,6 +32,8 @@ export interface DcVoiceTurnEnv {
   /** The conversation's channel name, when known (one head titles a conversation nobody bound by it). */
   title?(): string | undefined;
   client: Pick<ShannonCoreVoiceClient, 'turn' | 'speech' | 'said'>;
+  /** Where the first sound of a reply is counted per call voice (`voice_cast` shows it); default: the shared one. */
+  voiceStats?: Pick<VoiceTimingStats, 'recordReply' | 'recordSynthesis'>;
   fillers: FillerSource;
   player: Pick<SpeechPlayer, 'open'>;
   /** Whether Shannon is speaking right now. */
@@ -102,7 +105,17 @@ export async function runDcVoiceTurn(env: DcVoiceTurnEnv, item: TurnItem): Promi
     respond: false,
     inChars: item.text.length,
   };
-  const finishLog = () => env.log?.(formatTurnLog(metrics));
+  const voiceStats = env.voiceStats ?? getVoiceTimingStats();
+  /** The call voice of this reply: the name the head gave to the first sentence it voiced. */
+  const spoken: { voice?: string } = {};
+  const finishLog = () => {
+    if (spoken.voice) {
+      metrics.voice = spoken.voice;
+      // The first sentence, not a filler: a filler's sound says nothing of the voice.
+      if (metrics.firstSentenceMs !== undefined) voiceStats.recordReply(spoken.voice, metrics.firstSentenceMs);
+    }
+    env.log?.(formatTurnLog(metrics));
+  };
   let heardPosted = false;
   /** What she heard, once, when it is known she answers. The old path reads the channel's latest messages, so this comes first there too. */
   const postHeard = () => {
@@ -263,7 +276,13 @@ export async function runDcVoiceTurn(env: DcVoiceTurnEnv, item: TurnItem): Promi
           if (state.stopped) continue;
           const writer = playback.addSegment(line.text, 'sentence');
           jobs.push(limiter.run(() => voiceSentence(
-            { client: env.client, voicepeakWav: env.voicepeakWav, log: env.warn },
+            {
+              client: env.client, voicepeakWav: env.voicepeakWav, log: env.warn,
+              onVoice: (info) => {
+                spoken.voice ??= info.voiceName;
+                voiceStats.recordSynthesis(info.voiceName, info.firstChunkMs);
+              },
+            },
             writer,
             { text: line.text, voiceText: line.voiceText, signal: speechController.signal },
           )));

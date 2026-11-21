@@ -407,6 +407,15 @@ export class DiscordBot extends BaseClient {
           .setName('generate_fillers')
           .setDescription('フィラー音声を生成する（初回のみ必要）'),
         new SlashCommandBuilder()
+          .setName('voice_cast')
+          .setDescription('通話の声を見る・替える（持ち主だけ）')
+          .addStringOption(option =>
+            option
+              .setName('voice')
+              .setDescription('声の名前。省くと、いまの声と候補を表示')
+              .setRequired(false)
+          ),
+        new SlashCommandBuilder()
           .setName('voice_mode')
           .setDescription('音声モードを切り替える（chat / minebot）')
           .addStringOption(option =>
@@ -635,6 +644,12 @@ export class DiscordBot extends BaseClient {
           case 'generate_fillers':
             if (interaction.isChatInputCommand()) {
               await this.voiceManager.handleGenerateFillers(interaction);
+            }
+            break;
+
+          case 'voice_cast':
+            if (interaction.isChatInputCommand()) {
+              await this.voiceManager.handleVoiceCast(interaction);
             }
             break;
 

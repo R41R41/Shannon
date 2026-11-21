@@ -9,6 +9,7 @@ import type { PlayerPort, ResourceLike } from '../../src/services/discord/voice/
 import type {
   ShannonCoreVoiceClient,
   VoiceSpeechResult,
+  VoiceCastResult,
   VoiceTurnDecision,
   VoiceTurnLine,
   VoiceTurnOpenResult,
@@ -126,6 +127,10 @@ export interface SpeechPlan {
   value?: (text: string) => number;
   /** Make a call fail before any audio (HTTP error). */
   fail?: (text: string) => boolean;
+  /** The head's name of the voice that answers (`x-shannon-voice-name`); none by default (an older head). */
+  voiceName?: string;
+  /** A failure comes with `noSubstitute` (the settings chose the call voice: the line is not said in another voice). */
+  noSubstitute?: boolean;
 }
 
 /** A client whose `speech` answers from the plan and tracks how many requests were in flight at once. */
@@ -138,7 +143,12 @@ export function fakeSpeech(plan: SpeechPlan = {}) {
     stats.max = Math.max(stats.max, inflight);
     try {
       await sleep(plan.delay?.(text) ?? 0);
-      if (plan.fail?.(text)) return { status: 'unavailable', reason: 'http', httpStatus: 503 };
+      if (plan.fail?.(text)) {
+        return {
+          status: 'unavailable', reason: 'http', httpStatus: 503,
+          ...(plan.noSubstitute ? { noSubstitute: true as const } : {}), ...(plan.voiceName ? { voiceName: plan.voiceName } : {}),
+        };
+      }
       const ms = plan.ms?.(text) ?? 200;
       async function* chunks(): AsyncGenerator<Buffer> {
         const total = audioMs(ms, plan.value?.(text) ?? 1);
@@ -147,7 +157,7 @@ export function fakeSpeech(plan: SpeechPlan = {}) {
           await sleep(1);
         }
       }
-      return { status: 'ok', chunks: { [Symbol.asyncIterator]: () => chunks() } };
+      return { status: 'ok', chunks: { [Symbol.asyncIterator]: () => chunks() }, ...(plan.voiceName ? { voiceName: plan.voiceName } : {}) };
     } finally {
       inflight -= 1;
     }
@@ -158,8 +168,11 @@ export function fakeSpeech(plan: SpeechPlan = {}) {
 type Client = ShannonCoreVoiceClient;
 type Impl<K extends keyof Client> = (...args: Parameters<Client[K]>) => ReturnType<Client[K]>;
 
-export function fakeVoiceClient(parts: { [K in 'turn' | 'speech' | 'said' | 'wording' | 'mouthPoll' | 'mouthResult']?: Impl<K> } = {}) {
+export function fakeVoiceClient(parts: { [K in 'turn' | 'speech' | 'said' | 'wording' | 'mouthPoll' | 'mouthResult' | 'voiceCast']?: Impl<K> } = {}) {
   return {
+    voiceCast: vi.fn<Parameters<Client['voiceCast']>, ReturnType<Client['voiceCast']>>(
+      parts.voiceCast ?? (async () => ({ status: 'unavailable', reason: 'http', httpStatus: 404 } as VoiceCastResult)),
+    ),
     turn: vi.fn<Parameters<Client['turn']>, ReturnType<Client['turn']>>(
       parts.turn ?? (async () => ({ status: 'unavailable', reason: 'http', httpStatus: 503 } as VoiceTurnOpenResult)),
     ),

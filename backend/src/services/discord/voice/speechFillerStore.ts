@@ -27,6 +27,8 @@ export class SpeechFillerStore implements FillerSource {
   private readonly items = new Map<string, StoredFiller>();
   private loadedAt = 0;
   private loading: Promise<number> | null = null;
+  /** Counts the times the store was emptied: a load that began before is of the old voice, and is not kept. */
+  private generation = 0;
 
   constructor(private readonly now: () => number = Date.now) {}
 
@@ -47,25 +49,39 @@ export class SpeechFillerStore implements FillerSource {
     if (!options.force && this.items.size > 0 && this.now() - this.loadedAt < REFRESH_AFTER_MS) {
       return Promise.resolve(this.items.size);
     }
-    this.loading = this.load(client, options.signal).finally(() => { this.loading = null; });
-    return this.loading;
+    const run: Promise<number> = this.load(client, options.signal).finally(() => { if (this.loading === run) this.loading = null; });
+    this.loading = run;
+    return run;
+  }
+
+  /**
+   * The voice changed (`voice_cast`): the sounds of the old voice are dropped now, a load in progress is not kept, and the
+   * list is voiced again. Until it is ready there are no fillers, which is what a turn does without them.
+   */
+  restart(client: ShannonCoreVoiceClient, options: { signal?: AbortSignal } = {}): Promise<number> {
+    this.generation += 1;
+    this.items.clear();
+    this.loadedAt = 0;
+    this.loading = null;
+    return this.warmUp(client, { ...options, force: true });
   }
 
   private async load(client: ShannonCoreVoiceClient, signal?: AbortSignal): Promise<number> {
+    const generation = this.generation;
     const list = await client.fillers({ signal });
-    if (list.status !== 'ok') return this.items.size;
+    if (list.status !== 'ok' || generation !== this.generation) return this.items.size;
     const wanted = list.items.slice(0, MAX_FILLERS);
     const loaded: StoredFiller[] = [];
     let next = 0;
     const worker = async (): Promise<void> => {
-      while (next < wanted.length && !signal?.aborted) {
+      while (next < wanted.length && !signal?.aborted && generation === this.generation) {
         const item = wanted[next++]!;
         const pcm = await this.voice(client, item, signal);
         if (pcm) loaded.push({ id: item.id, text: item.text, pcm });
       }
     };
     await Promise.all([worker(), worker(), worker()]);
-    if (loaded.length > 0) this.set(loaded);
+    if (loaded.length > 0 && generation === this.generation) this.set(loaded);
     return this.items.size;
   }
 

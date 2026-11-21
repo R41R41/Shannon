@@ -68,6 +68,7 @@ import { createGameSubtitle } from './gameSubtitle.js';
 import { createSpeechRecorder } from './speechRecorder.js';
 import { superviseDisconnect } from './voiceReconnect.js';
 import { getSpeechFillerStore, NO_FILLERS } from './speechFillerStore.js';
+import { formatVoiceCastReply, getVoiceTimingStats, isVoiceCastOwner } from './voiceCast.js';
 import type { TurnItem } from './turnQueue.js';
 import { getVoiceMouth } from './voiceMouth.js';
 
@@ -456,6 +457,42 @@ export class VoiceManager implements VoiceGateway {
     await interaction.deferReply({ flags: 64 });
     const count = await generateAllFillers();
     await interaction.editReply(`フィラー音声を ${count} 個生成しました。`);
+  }
+
+  /**
+   * `/voice_cast`: with no name, the call voice and its candidates; with a name, changes it (the head keeps the choice in memory).
+   * Only the owner of the bridge's binding may. After a change the fillers are taken again in the new voice at once.
+   */
+  async handleVoiceCast(interaction: ChatInputCommandInteraction): Promise<void> {
+    if (!isVoiceCastOwner(config.shannonCoreBridge.bindingsJson, interaction.user.id)) {
+      await interaction.reply({ content: '通話の声を替えられるのは、持ち主だけです。', ephemeral: true });
+      return;
+    }
+    await interaction.deferReply({ flags: 64 });
+    const client = await getConfiguredShannonCoreVoiceClient();
+    if (!client) {
+      await interaction.editReply('声の切り替えは、いま使えません（ボイスの接続が有効ではありません）。');
+      return;
+    }
+    const name = interaction.options.getString('voice')?.trim() || undefined;
+    const result = await client.voiceCast(name);
+    if (result.status === 'unavailable') {
+      await interaction.editReply(result.httpStatus === 404
+        ? '頭がまだ声の切り替えに対応していません。'
+        : `頭に届きませんでした（${result.reason}${result.httpStatus ? ` ${result.httpStatus}` : ''}）。声はそのままです。`);
+      return;
+    }
+    const stats = getVoiceTimingStats();
+    if (result.status === 'unknown') {
+      await interaction.editReply(`その名前の声はありません。\n${formatVoiceCastReply(result, stats)}`);
+      return;
+    }
+    const changed = name !== undefined;
+    const redo = changed && config.dcVoice.filler;
+    // The old voice's fillers are dropped now; the new ones are voiced in the background.
+    if (redo) void getSpeechFillerStore().restart(client).catch(() => undefined);
+    if (changed) logger.info(`[DcVoice] call voice changed to ${result.current} by ${interaction.user.id}`, 'cyan');
+    await interaction.editReply(formatVoiceCastReply(result, stats, { changed, fillersRedone: redo }));
   }
 
   handleVoiceModeCommand(guildId: string, mode: 'chat' | 'minebot'): void {
