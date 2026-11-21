@@ -6,7 +6,7 @@
  * - `isVoiceCastOwner`: who may use it.
  */
 import { validatedBindings } from '../../integration/shannonCoreBridge.js';
-import type { VoiceCastState } from '../../integration/shannonCoreVoiceClient.js';
+import type { ShannonCoreVoiceClient, VoiceCastState } from '../../integration/shannonCoreVoiceClient.js';
 
 const KEEP_LAST = 20;
 
@@ -94,6 +94,25 @@ export function formatVoiceCastReply(
     lines.push('切り替えは `/voice_cast voice:名前`。サーバーを再起動すると既定に戻ります。');
   }
   return lines.join('\n');
+}
+
+/** The sound made to warm the voice up: a few characters, never played. */
+export const WARM_UP_TEXT = 'うん。';
+
+/**
+ * One short synthesis, read and thrown away, so the voice's first connection is made before a person is waiting (ElevenLabs can take
+ * seconds the first time). Done when she joins a call and when the voice is changed. Never throws; true when audio came.
+ */
+export async function warmCallVoice(client: Pick<ShannonCoreVoiceClient, 'speech'>, signal?: AbortSignal): Promise<boolean> {
+  try {
+    const speech = await client.speech(WARM_UP_TEXT, { signal });
+    if (speech.status !== 'ok') return false;
+    let bytes = 0;
+    for await (const chunk of speech.chunks) bytes += chunk.length;
+    return bytes > 0;
+  } catch {
+    return false;
+  }
 }
 
 /** Only the owner of a binding (the Discord user the bridge is bound to) may change her voice. */

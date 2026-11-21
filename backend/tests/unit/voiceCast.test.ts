@@ -4,7 +4,7 @@ import { SpeechPlayer } from '../../src/services/discord/voice/speechPlayer.js';
 import { voiceSentence } from '../../src/services/discord/voice/sentenceVoice.js';
 import type { TurnItem } from '../../src/services/discord/voice/turnQueue.js';
 import {
-  VoiceTimingStats, formatVoiceCastReply, isVoiceCastOwner, timingLine,
+  VoiceTimingStats, WARM_UP_TEXT, formatVoiceCastReply, isVoiceCastOwner, timingLine, warmCallVoice,
 } from '../../src/services/discord/voice/voiceCast.js';
 import { runDcVoiceTurn, type DcVoiceTurnEnv } from '../../src/services/llm/voice/dcVoiceTurn.js';
 import {
@@ -237,5 +237,20 @@ describe('a reply by a named voice', () => {
     await runDcVoiceTurn(t.env, t.item);
     expect(t.voicepeakWav).not.toHaveBeenCalled();
     expect(t.warns.some(line => line.includes('dropped') && line.includes('voice=kid-gm'))).toBe(true);
+  });
+});
+
+describe('warming the voice up', () => {
+  it('asks for one short sound, reads it and throws it away', async () => {
+    const { speech, stats } = fakeSpeech({ ms: () => 100 });
+    expect(await warmCallVoice({ speech })).toBe(true);
+    expect(stats.calls).toEqual([{ text: WARM_UP_TEXT, style: undefined }]);
+    expect(Array.from(WARM_UP_TEXT).length).toBeLessThanOrEqual(4);
+  });
+
+  it('never throws, and says false when the voice could not be made', async () => {
+    const { speech } = fakeSpeech({ fail: () => true });
+    expect(await warmCallVoice({ speech })).toBe(false);
+    expect(await warmCallVoice({ speech: async () => { throw new Error('down'); } })).toBe(false);
   });
 });

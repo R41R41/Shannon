@@ -68,7 +68,7 @@ import { createGameSubtitle } from './gameSubtitle.js';
 import { createSpeechRecorder } from './speechRecorder.js';
 import { superviseDisconnectOnce } from './voiceReconnect.js';
 import { getSpeechFillerStore, NO_FILLERS } from './speechFillerStore.js';
-import { formatVoiceCastReply, getVoiceTimingStats, isVoiceCastOwner } from './voiceCast.js';
+import { formatVoiceCastReply, getVoiceTimingStats, isVoiceCastOwner, warmCallVoice } from './voiceCast.js';
 import type { TurnItem } from './turnQueue.js';
 import { getVoiceMouth } from './voiceMouth.js';
 
@@ -492,6 +492,8 @@ export class VoiceManager implements VoiceGateway {
     const redo = changed && config.dcVoice.filler;
     // The old voice's fillers are dropped now; the new ones are voiced in the background.
     if (redo) void getSpeechFillerStore().restart(client).catch(() => undefined);
+    // The fillers being voiced again warm the voice up already; without them one short sound does.
+    else if (changed) void warmCallVoice(client);
     if (changed) logger.info(`[DcVoice] call voice changed to ${result.current} by ${interaction.user.id}`, 'cyan');
     await interaction.editReply(formatVoiceCastReply(result, stats, { changed, fillersRedone: redo }));
   }
@@ -981,6 +983,8 @@ export class VoiceManager implements VoiceGateway {
       this.dcSessions.set(guildId, session);
       session.start();
       if (config.dcVoice.filler) void getSpeechFillerStore().warmUp(client).catch(() => undefined);
+      // Joining the call: the voice's first connection is made now, not when the first person is waiting for an answer.
+      void warmCallVoice(client);
       logger.info(`[DcVoice] head-served voice started: ${conversationId} (openMic=${openMic}, mouth=${config.dcVoice.mouth})`, 'cyan');
     } catch (error) {
       logger.warn(`[DcVoice] could not start (legacy voice path stays): ${error instanceof Error ? error.message : String(error)}`);
