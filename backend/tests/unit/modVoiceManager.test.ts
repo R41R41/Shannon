@@ -17,6 +17,7 @@ const hoisted = vi.hoisted(() => ({
     dcVoice: { enabled: true, openMic: true, mouth: false, backchannel: false, modPort: 8093, modGuild: '', modMaxTalkers: 4, modVoicedSecPerMin: 40 } as Record<string, unknown>,
     shannonCoreBridge: {},
     groq: {},
+    minebotLive: { discordChannel: '' } as Record<string, unknown>,
   },
   deliver: vi.fn(),
   configuredClient: { value: null as unknown },
@@ -74,6 +75,7 @@ const cleanups: Array<() => Promise<void> | void> = [];
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0)) await cleanup();
   hoisted.config.dcVoice = { enabled: true, openMic: true, mouth: false, backchannel: false, modPort: 8093, modGuild: '', modMaxTalkers: 4, modVoicedSecPerMin: 40 };
+  hoisted.config.minebotLive = { discordChannel: '' };
   hoisted.configuredClient.value = null;
   hoisted.notifyUiMod.mockClear();
   hoisted.deliver.mockClear();
@@ -104,7 +106,7 @@ async function makeManager(options: { saved?: Record<string, string> } = {}) {
   vi.spyOn(manager, 'decodeOpusBuffers').mockImplementation((packets: Buffer[]) => Buffer.alloc(packets.length * 3_840, 0));
   const port = await manager.startModVoice({ port: 0, token: () => MOD_TOKEN });
   cleanups.push(() => manager.stopModVoice());
-  return { manager, internals, port: port! };
+  return { manager, internals, port: port!, client };
 }
 
 async function linkTo(port: number) {
@@ -168,6 +170,35 @@ describe('VoiceManager with people at the mod', () => {
     sim.setMode(RAI, 1, true);
     await waitFor(() => internals.dcSessions.has('111'), 2_000, 'the room to start');
     expect(internals.modRooms.get('111')!.owns(RAI)).toBe(true);
+  });
+
+  it('takes the conversation the owner set for her live lines when nothing is saved (the first use after a restart), not a guess', async () => {
+    const { client } = headFor(() => true);
+    hoisted.configuredClient.value = client;
+    hoisted.config.minebotLive = { discordChannel: '111:999' };
+    const { internals, port } = await makeManager({ saved: {} });
+    const sim = await linkTo(port);
+    sim.hello(RAI, 'Rai1241', 1, true);
+    await waitFor(() => internals.dcSessions.has('111'), 2_000, 'the room to start');
+    expect(internals.modRooms.get('111')).toMatchObject({ conversationId: 'discord:111:999' });
+  });
+
+  it('gives a person who joined as mc:<uuid> their Discord id once the guild can name them (one person, not two)', async () => {
+    const { client: head, requests } = headFor(() => true);
+    hoisted.configuredClient.value = head;
+    const { internals, port, client } = await makeManager({ saved: { '111': '201' } });
+    const sim = await linkTo(port);
+    sim.hello(RAI, 'Rai1241', 1, true);
+    await waitFor(() => internals.dcSessions.has('111'), 2_000, 'the room to start');
+    await sim.speak(RAI, voicePcm(900, 1), { directed: true, speed: 10 });
+    await waitFor(() => requests.length === 1, 3_000, 'the head to be asked');
+    expect(requests[0]).toMatchObject({ sourceUserId: `mc:${RAI}` });
+    // The guild's member list fills in later.
+    const member = { id: '900', displayName: 'ライ', user: { id: '900', bot: false, username: 'rai_x' } };
+    (client.guilds.cache as Map<string, unknown>).set('111', { id: '111', members: { cache: new Map([['900', member]]) } });
+    await sim.speak(RAI, voicePcm(900, 4), { directed: true, speed: 10 });
+    await waitFor(() => requests.length === 2, 3_000, 'the second question');
+    expect(requests[1]).toMatchObject({ sourceUserId: '900', participants: ['900'] });
   });
 
   it('tells the person on their own screen when no conversation is bound to the head (and starts nothing)', async () => {

@@ -68,6 +68,8 @@ export class ModVoiceRoom {
 
   constructor(private readonly options: ModVoiceRoomOptions) {
     const { hub } = options;
+    // Before the receiver sees the START: the id it takes the utterance under is the one looked up now.
+    this.offs.push(hub.on('start', (person) => this.refreshId(person)));
     this.modReceiver = new ModReceiver({
       hub,
       owns: (uuid) => this.members.has(uuid),
@@ -118,6 +120,10 @@ export class ModVoiceRoom {
     this.discord = attach;
     this.receiver.attachDiscord(attach.receiver);
     this.fan.attachDiscord(attach.leg);
+    for (const uuid of [...this.members.keys()]) {
+      const person = this.options.hub.person(uuid);
+      if (person) this.refreshId(person);
+    }
     this.clearIdleTimer();
     this.updateAudience();
   }
@@ -142,6 +148,22 @@ export class ModVoiceRoom {
     this.members.set(person.uuid, person.id);
     this.clearIdleTimer();
     this.updateAudience();
+  }
+
+  /**
+   * Looks a person up again. One that joined before the guild's member list could name them is `mc:<uuid>`; once the list can, they are
+   * their Discord id, or the head sees two people (and the call's own input of the same person would be taken as well).
+   */
+  refreshId(person: ModPerson): void {
+    if (this.disposed) return;
+    const before = this.members.get(person.uuid);
+    if (before === undefined) return;
+    const id = this.options.people.identify(person.uuid, person.name);
+    if (id === before) return;
+    this.modReceiver.cancelId(before);
+    person.id = id;
+    this.members.set(person.uuid, id);
+    this.options.log?.(`[ModVoice] ${person.name} is ${id} from now on (was ${before})`);
   }
 
   release(uuid: string): void {

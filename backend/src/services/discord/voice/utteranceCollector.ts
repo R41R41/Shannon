@@ -72,6 +72,8 @@ export interface UtteranceCollectorOptions {
   onDiscard?: (info: { userId: string; durationMs: number; reason: 'short' | 'empty' | 'cancelled' }) => void;
   afterSilenceMs?: number;
   minMs?: number;
+  /** The shortest utterance of a stream that says it was meant for her (the push-to-talk key held): "うん" is a whole answer. */
+  minDirectedMs?: number;
   maxMs?: number;
   now?: () => number;
   log?: (message: string) => void;
@@ -95,6 +97,7 @@ export class UtteranceCollector {
   private readonly now: () => number;
   private readonly afterSilenceMs: number;
   private readonly minMs: number;
+  private readonly minDirectedMs: number;
   private readonly maxPackets: number;
   private started = false;
   private disposed = false;
@@ -114,6 +117,7 @@ export class UtteranceCollector {
     this.now = options.now ?? Date.now;
     this.afterSilenceMs = options.afterSilenceMs ?? 600;
     this.minMs = options.minMs ?? 500;
+    this.minDirectedMs = Math.min(this.minMs, options.minDirectedMs ?? 200);
     this.maxPackets = Math.floor((options.maxMs ?? 30_000) / PACKET_MS);
   }
 
@@ -196,7 +200,7 @@ export class UtteranceCollector {
         pcm = Buffer.alloc(0);
       }
       const durationMs = mono ? pcm.length / BYTES_PER_MS_16K_MONO : pcmMs48kStereo(pcm.length);
-      if (durationMs < this.minMs) {
+      if (durationMs < (stream.directed === true ? this.minDirectedMs : this.minMs)) {
         this.options.onDiscard?.({ userId, durationMs, reason: 'short' });
       } else if (!this.disposed) {
         this.options.onUtterance({

@@ -58,7 +58,8 @@ export class RoomDedup {
   private readonly now: () => number;
 
   constructor(options: RoomDedupOptions = {}) {
-    this.windowMs = options.windowMs ?? 400;
+    // The mod's always-listening mode starts an utterance about 0.4 s after the voice began; a push-to-talk one starts at once.
+    this.windowMs = options.windowMs ?? 800;
     this.ratio = options.ratio ?? 0.2;
     this.minChars = options.minChars ?? 4;
     this.waitMs = options.waitMs ?? 2_500;

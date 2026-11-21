@@ -126,6 +126,12 @@ export class ModReceiver implements ReceiverLike {
     this.close(utterance, (flags & 1) !== 0);
   }
 
+  /** Throws away what this id is saying (its id is about to change). */
+  cancelId(id: string): void {
+    const utterance = this.active.get(id);
+    if (utterance) this.close(utterance, true);
+  }
+
   private cancelPerson(person: ModPerson): void {
     const id = person.id;
     const utterance = id ? this.active.get(id) : undefined;

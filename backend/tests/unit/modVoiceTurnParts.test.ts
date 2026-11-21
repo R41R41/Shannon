@@ -42,6 +42,25 @@ function collect(stream: MonoStream, chunks: number) {
   return { utterances, discards, finish: () => { events.emit('end', 'u1'); stream.emit('end'); } };
 }
 
+describe('UtteranceCollector: a very short answer with the talk key held', () => {
+  it('keeps 240 ms that was meant for her, drops 160 ms of it, and drops 240 ms that was not', () => {
+    const keyed = new MonoStream();
+    keyed.directed = true;
+    const a = collect(keyed, 12);
+    a.finish();
+    expect(a.utterances.map(u => Math.round(u.durationMs))).toEqual([240]);
+    const short = new MonoStream();
+    short.directed = true;
+    const b = collect(short, 8);
+    b.finish();
+    expect(b.discards).toEqual(['short:160']);
+    const plain = new MonoStream();
+    const c = collect(plain, 12);
+    c.finish();
+    expect(c.discards).toEqual(['short:240']);
+  });
+});
+
 describe('UtteranceCollector with the mod\'s 16 kHz mono stream', () => {
   it('joins the chunks without decoding, measures 32 bytes a millisecond, and carries the mark, the loudness and the audio', () => {
     const stream = new MonoStream();

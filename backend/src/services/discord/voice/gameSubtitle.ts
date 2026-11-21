@@ -19,6 +19,21 @@ export interface GameSubtitleOptions {
 
 const MAX_CHARS = 400;
 
+/** One line into the game's chat (the UI mod's `/bot_chat`). Resolves whether the mod took it; never throws. */
+export async function postGameChatLine(baseUrl: string | undefined, text: string, fetcher: typeof fetch = fetch): Promise<boolean> {
+  const line = text.replace(/\s+/g, ' ').trim().slice(0, MAX_CHARS);
+  if (!baseUrl || !line) return false;
+  try {
+    const response = await fetcher(`${baseUrl}/bot_chat`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ message: line }),
+      signal: AbortSignal.timeout(2_000),
+    });
+    return response.ok;
+  } catch { return false; }
+}
+
 export function createGameSubtitle(options: GameSubtitleOptions): (kind: PlaybackKind, start: SegmentStart) => void {
   const now = options.now ?? Date.now;
   const dedupMs = options.dedupMs ?? 5_000;

@@ -55,6 +55,7 @@ import { sendLongMessage } from '../utils.js';
 import { deliverDiscordMessageToLlm, type DiscordInboundMessage } from '../../runtime/llmInboundDispatch.js';
 import { dispatchMinebotVoiceChat } from '../../runtime/minebotInboundRegistry.js';
 import { registerVoiceGateway, type VoiceGateway } from '../../runtime/voiceGateway.js';
+import { liveTextTarget } from '../liveSpeechSink.js';
 import { config } from '../../../config/env.js';
 import { notifyUiModVoiceTranscript } from '../../minebot/integration/uiModVoice.js';
 import { CONFIG as MINEBOT_CONFIG } from '../../minebot/config/MinebotConfig.js';
@@ -1015,9 +1016,15 @@ export class VoiceManager implements VoiceGateway {
         return;
       }
       const { room, session } = this.buildDcRoom(guildId, textChannelId, client);
-      room.attachDiscord(discord);
-      this.dcSessions.set(guildId, session);
-      session.start();
+      try {
+        room.attachDiscord(discord);
+        this.dcSessions.set(guildId, session);
+        session.start();
+      } catch (error) {
+        // A room that could not start must not stay as if it ran: the legacy path takes the call.
+        this.closeDcRoom(guildId);
+        throw error;
+      }
       this.warmRoom(client);
       logger.info(`[DcVoice] head-served voice started: ${conversationId} (openMic=${config.dcVoice.openMic}, mouth=${config.dcVoice.mouth})`, 'cyan');
     } catch (error) {
@@ -1089,6 +1096,7 @@ export class VoiceManager implements VoiceGateway {
         return user ? this.helpers.getUserNickname(user, guildId) : room.modDisplayName(userId) ?? 'Unknown';
       },
       humanIds: () => room.humanIds(),
+      dedupEnabled: () => room.hasModPeople(),
       shouldListen: (userId) => room.isModActive(userId)
         || (room.hasDiscord() && this.getVoiceMode(guildId) !== 'minebot' && (openMic || this.activeVoiceUsers.get(guildId) === userId)),
       player: room.player,
@@ -1197,8 +1205,13 @@ export class VoiceManager implements VoiceGateway {
       if (existing) return existing;
       if (!client.isBound(`discord:${guildId}:${textChannelId}`)) continue;
       const { room, session } = this.buildDcRoom(guildId, textChannelId, client);
-      this.dcSessions.set(guildId, session);
-      session.start();
+      try {
+        this.dcSessions.set(guildId, session);
+        session.start();
+      } catch (error) {
+        this.closeDcRoom(guildId);
+        throw error;
+      }
       this.warmRoom(client);
       logger.info(`[ModVoice] voice conversation started with no Discord call: ${room.conversationId}`, 'cyan');
       return room;
@@ -1216,12 +1229,16 @@ export class VoiceManager implements VoiceGateway {
     for (const [guildId, textChannelId] of this.voiceTextChannelIds) add(guildId, textChannelId);
     for (const [guildId, textChannelId] of this.lastTextChannels) add(guildId, textChannelId);
     for (const [guildId, textChannelId] of Object.entries(this.listSavedVoiceTextChannels())) add(guildId, textChannelId);
+    // The channel the owner set for her live lines is the one conversation they use for her; after a restart, with no call yet, it is the best guess.
+    const live = liveTextTarget(config.minebotLive.discordChannel);
+    if (live) add(live.guildId, live.channelId);
     for (const [, guild] of this.client.guilds.cache) {
       if (found.has(guild.id) || this.helpers.shouldSkipGuild(guild.id)) continue;
       const me = guild.members.me;
       const textChannel = me && guild.channels.cache.find(
         ch => ch.isTextBased() && !ch.isThread() && !ch.isVoiceBased() && ch.permissionsFor(me)?.has('SendMessages') === true,
       );
+      if (textChannel && !found.has(guild.id)) logger.warn(`[ModVoice] no saved conversation for guild ${guild.id}: taking its first writable text channel (${textChannel.id}); MINEBOT_LIVE_DISCORD_CHANNEL names the right one`);
       add(guild.id, textChannel ? textChannel.id : undefined);
     }
     return [...found].map(([guildId, textChannelId]) => ({ guildId, textChannelId }));
