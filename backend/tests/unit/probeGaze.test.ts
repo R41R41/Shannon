@@ -145,6 +145,21 @@ describe('probe kind gaze on a body', () => {
     expect(nobody.result).toContain('Rai');
     expect(nobody.result).not.toContain('Shannon');
     expect((await runProbe(bot, { kind: 'gaze', player: 'Faraway' })).failureType).toBe('unloaded');
-    expect((await runProbe(bot, { kind: 'gaze', player: 'Shannon' })).failureType).toBe('not_found');
+    const herself = await runProbe(bot, { kind: 'gaze', player: 'shannon' });
+    expect(herself).toMatchObject({ success: false, failureType: 'invalid_input' });
+    expect(herself.result).toContain('自分');
+    expect(herself.result).not.toContain('サーバーにいない');
+  });
+});
+
+describe('get-entity-look-direction names the compass the way mineflayer turns (yaw 0 is north)', () => {
+  it.each([[0, '北'], [Math.PI / 2, '西'], [Math.PI, '南'], [-Math.PI / 2, '東'], [Math.PI / 4, '北西'], [-Math.PI / 4, '北東'], [3 * Math.PI / 4, '南西']])('yaw %s is %s, like gazeDirection', async (yaw, way) => {
+    const { default: Skill } = await import('../../src/services/minebot/instantSkills/getEntityLookDirection.js');
+    const bot: any = { username: 'Shannon', players: { Rai: { entity: { position: new Vec3(0, 64, 0), yaw, pitch: 0, height: 1.8 } } }, entities: {} };
+    const out = await new (Skill as any)(bot).runImpl('Rai');
+    expect(out.result).toContain(`${way}方向を向いています`);
+    const [dx, , dz] = gazeDirection(yaw, 0);
+    expect(way.includes('北') ? dz < 0 : way.includes('南') ? dz > 0 : Math.abs(dz) < 1e-9).toBe(true);
+    expect(way.includes('西') ? dx < 0 : way.includes('東') ? dx > 0 : Math.abs(dx) < 1e-9).toBe(true);
   });
 });

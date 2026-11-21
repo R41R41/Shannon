@@ -62,7 +62,7 @@ class Probe extends InstantSkill {
     this.description = DESCRIPTION;
     this.maxDurationMs = 30_000;
     this.params = [
-      { name: 'kind', type: 'json', schema: z.enum(PROBE_KINDS), description: 'path・sight・column・around・history・scan・worksite・frames・camp・lane・den・bedsite・roofsite・route', required: true },
+      { name: 'kind', type: 'json', schema: z.enum(PROBE_KINDS), description: 'path・sight・column・around・history・scan・worksite・frames・camp・lane・den・bedsite・roofsite・route・gaze', required: true },
       { name: 'to', type: 'json', schema: Pos, description: 'path: 行きたいマス' },
       { name: 'from', type: 'json', schema: Pos, description: 'path・route・sight・lane: 出発・目の位置の足のマス（既定は足）' },
       { name: 'target', type: 'json', schema: z.union([Pos, z.string().max(64), z.number()]), description: 'sight: ブロック {x,y,z} か生き物 "#id"' },
@@ -225,7 +225,8 @@ export async function runProbe(bot: any, input: ProbeInput): Promise<{ success: 
       if (!name) return bad('gaze には player（見ている人のマイクラ名）が要る');
       const players = Object.entries(bot.players ?? {}) as Array<[string, any]>;
       const found = players.find(([key, value]) => key.toLowerCase() === name.toLowerCase() || String(value?.username ?? '').toLowerCase() === name.toLowerCase());
-      if (!found || found[0] === bot.username) {
+      if (found && found[0] === bot.username) return bad('gaze の player は自分以外（見ている人）を指定する。自分自身の視線は読まない');
+      if (!found) {
         const others = players.filter(([key]) => key !== bot.username).map(([key]) => key);
         return { success: false, result: `プレイヤー ${name} はサーバーにいない（${others.length ? '今いるのは ' + others.join('・') : '体のほかに誰もいない'}）`, failureType: 'not_found' };
       }
