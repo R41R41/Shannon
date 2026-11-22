@@ -39,6 +39,8 @@ export interface VoiceTurnRequest {
   sourceDisplayName: string;
   /** The speaker's Minecraft name, when the body knows it (its table of Discord names). Absent for anybody not in the table. */
   speakerMinecraftName?: string;
+  /** The speaker is the owner, known by the body from the mod (a person at the mod has no Discord id of their own). Sent only when true. */
+  speakerIsOwner?: boolean;
   userMessage: string;
   /** ISO time the utterance ended */
   observedAt: string;
@@ -602,6 +604,7 @@ function turnBody(request: VoiceTurnRequest) {
     sourceUserId: request.sourceUserId,
     sourceDisplayName: request.sourceDisplayName.slice(0, 80),
     ...(request.speakerMinecraftName ? { speakerMinecraftName: request.speakerMinecraftName.slice(0, 80) } : {}),
+    ...(request.speakerIsOwner ? { speakerIsOwner: true } : {}),
     userMessage: request.userMessage.slice(0, 1000),
     observedAt: request.observedAt,
     participants: request.participants.slice(0, 50),
@@ -628,7 +631,8 @@ export function converseVoiceBody(request: VoiceTurnRequest): ConverseTurn {
     where: { platform: 'discord', conversationId: body.conversationId, conversationKind: 'channel', voiceChannelId: body.voiceChannelId,
       ...(title ? { title } : {}) },
     who: { userId: body.sourceUserId, displayName: body.sourceDisplayName,
-      ...(body.speakerMinecraftName ? { speakerMinecraftName: body.speakerMinecraftName } : {}) },
+      ...(body.speakerMinecraftName ? { speakerMinecraftName: body.speakerMinecraftName } : {}),
+      ...(body.speakerIsOwner ? { speakerIsOwner: true } : {}) },
     presence: {
       participants: body.participants, heard: body.heard, followsShannonTurn: body.followsShannonTurn, speakingNow: body.speakingNow,
       ...(body.directed ? { directed: true } : {}),

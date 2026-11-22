@@ -86,6 +86,12 @@ export function minecraftNameOf(displayName: string, table: Record<string, strin
   return own(name) ?? own(name.toLowerCase());
 }
 
+/** Whether a name the mod gave is the owner's Minecraft name (the table's name for the owner's Discord name, compared in lower case). */
+export function isOwnerMinecraftName(name: string | undefined, ownerDiscordName = 'ライ', table: Record<string, string> = MINEBOT_CONFIG.DISCORD_TO_MINECRAFT_NAMES): boolean {
+  const owner = Object.prototype.hasOwnProperty.call(table, ownerDiscordName) ? table[ownerDiscordName] : undefined;
+  return owner !== undefined && name !== undefined && name.trim().toLowerCase() === owner.toLowerCase();
+}
+
 /** Said once, on a mod person's own screen, when no voice conversation can be started for them. */
 const NO_ROOM_TEXT = '声の会話は今つながっていません（この会話が頭に束ねられていません）。';
 
@@ -1101,6 +1107,7 @@ export class VoiceManager implements VoiceGateway {
         || (room.hasDiscord() && this.getVoiceMode(guildId) !== 'minebot' && (openMic || this.activeVoiceUsers.get(guildId) === userId)),
       player: room.player,
       minecraftName: (displayName, userId) => (userId ? room.minecraftNameOf(userId) : undefined) ?? minecraftNameOf(displayName),
+      isOwner: (userId) => isOwnerMinecraftName(room.minecraftNameOf(userId)),
       client,
       fillers: config.dcVoice.filler ? getSpeechFillerStore() : NO_FILLERS,
       stt: dcStt,

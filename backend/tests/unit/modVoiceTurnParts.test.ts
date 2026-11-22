@@ -170,6 +170,23 @@ describe('runDcVoiceTurn for a person at the mod', () => {
     expect(converseVoiceBody(request).presence).not.toHaveProperty('directed');
   });
 
+  it('marks the owner at the mod for the head in both shapes, and only when the body says so', async () => {
+    const asked: string[] = [];
+    const t = turnSetup({ speakerIsOwner: (userId) => { asked.push(userId); return true; } });
+    await runDcVoiceTurn(t.env, t.item);
+    expect(asked).toEqual(['mc:u1']);
+    expect(t.requests[0]).toMatchObject({ speakerIsOwner: true });
+    const other = turnSetup({ speakerIsOwner: () => false });
+    await runDcVoiceTurn(other.env, other.item);
+    expect('speakerIsOwner' in other.requests[0]!).toBe(false);
+    const request: VoiceTurnRequest = {
+      requestId: 'r', conversationId: 'discord:1:2', voiceChannelId: 'mod:1', sourceUserId: 'mc:u1', sourceDisplayName: 'ライ', userMessage: 'こんにちは',
+      observedAt: new Date().toISOString(), participants: ['mc:u1'], heard: [], followsShannonTurn: false, speakingNow: false,
+    };
+    expect(converseVoiceBody({ ...request, speakerIsOwner: true }).who).toMatchObject({ userId: 'mc:u1', speakerIsOwner: true });
+    expect(converseVoiceBody(request).who).not.toHaveProperty('speakerIsOwner');
+  });
+
   it('shows what was not answered when the head decides not to', async () => {
     const t = turnSetup();
     const result = await runDcVoiceTurn(t.env, t.item);

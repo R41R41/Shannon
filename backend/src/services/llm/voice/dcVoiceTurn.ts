@@ -48,6 +48,8 @@ export interface DcVoiceTurnEnv {
   shannonSpokeMsAgo?(startedAt: number): number | undefined;
   /** The speaker's Minecraft name by Discord name, when known (so the head can tell who in the world is talking). */
   speakerMinecraftName?(displayName: string, userId?: string): string | undefined;
+  /** Whether this person at the mod is the owner (by the mod's own name for them). Never true for a person who speaks only on Discord. */
+  speakerIsOwner?(userId: string): boolean;
   participants(): string[];
   heard(excludeUserId: string): HeardEntry[];
   situation(): string | undefined;
@@ -149,6 +151,7 @@ export async function runDcVoiceTurn(env: DcVoiceTurnEnv, item: TurnItem): Promi
     sourceUserId: item.userId,
     sourceDisplayName: item.name,
     ...(minecraftName ? { speakerMinecraftName: minecraftName } : {}),
+    ...(env.speakerIsOwner?.(item.userId) ? { speakerIsOwner: true } : {}),
     userMessage: item.text,
     observedAt: new Date(item.endAt).toISOString(),
     participants: [...new Set([...env.participants(), item.userId])].slice(0, 50),

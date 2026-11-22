@@ -9,7 +9,7 @@ import {
   SpeechPlayer, type PlayerPort, type ResourceLike, type SessionAudio,
 } from '../../src/services/discord/voice/speechPlayer.js';
 import { converseVoiceBody } from '../../src/services/integration/shannonCoreVoiceClient.js';
-import { minecraftNameOf } from '../../src/services/discord/voice/VoiceManager.js';
+import { isOwnerMinecraftName, minecraftNameOf } from '../../src/services/discord/voice/VoiceManager.js';
 
 class Resource implements ResourceLike {
   playbackDuration = 0;
@@ -256,6 +256,14 @@ describe('the speaker minecraft name', () => {
     expect(converseVoiceBody(request).who).toEqual({ userId: '7', displayName: 'ライ' });
   });
   const table = { 'ライ': 'Rai1241', 'ryo07010': 'Rai1241', 'ヤミー': 'yummy34' };
+  it('takes the owner by the mod own Minecraft name, not by a Discord name, and nobody when the table has no owner', () => {
+    expect(isOwnerMinecraftName('Rai1241', 'ライ', table)).toBe(true);
+    expect(isOwnerMinecraftName(' rai1241 ', 'ライ', table)).toBe(true);
+    expect(isOwnerMinecraftName('yummy34', 'ライ', table)).toBe(false);
+    expect(isOwnerMinecraftName('ライ', 'ライ', table)).toBe(false);
+    expect(isOwnerMinecraftName(undefined, 'ライ', table)).toBe(false);
+    expect(isOwnerMinecraftName('Rai1241', 'ライ', {})).toBe(false);
+  });
   it('is the table entry for a known Discord name, case-insensitively for the latin ones, and nothing otherwise', () => {
     expect(minecraftNameOf('ライ', table)).toBe('Rai1241');
     expect(minecraftNameOf('RYO07010', table)).toBe('Rai1241');

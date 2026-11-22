@@ -60,6 +60,8 @@ export interface DcVoiceGuildDeps {
   onTurnState?: (userId: string, state: 'listening' | 'thinking' | 'idle') => void;
   /** The Minecraft name of a speaker (by Discord name; by id for a person at the mod), when known; it goes to the head with each turn. */
   minecraftName?: (displayName: string, userId?: string) => string | undefined;
+  /** Whether a person at the mod is the owner (their id there may be `mc:<uuid>`, which the head cannot tell from a guest). */
+  isOwner?: (userId: string) => boolean;
   /** Whether two microphones in the room may have heard the same voice (a person at the mod is in it); with none, every utterance stands alone. */
   dedupEnabled?: () => boolean;
   /** The mouth, or null when it is switched off. */
@@ -452,6 +454,7 @@ export class DcVoiceGuildSession implements MouthHost {
       followsShannonTurn: (startedAt: number) => this.followsShannonTurn(startedAt),
       shannonSpokeMsAgo: (startedAt: number) => this.shannonSpokeMsAgo(startedAt),
       speakerMinecraftName: (name: string, userId?: string) => this.deps.minecraftName?.(name, userId),
+      speakerIsOwner: (userId: string) => this.deps.isOwner?.(userId) === true,
       showUnanswered: this.deps.showUnanswered,
       participants: () => this.deps.humanIds(),
       heard: (userId: string) => this.queue.heard(userId),
