@@ -270,7 +270,8 @@ export class DcVoiceGuildSession implements MouthHost {
     this.silencedAt = this.now();
     const playing = this.deps.player.current() !== null;
     this.deps.player.stop('manual');
-    this.deps.mouth?.silence?.(this.deps.stopHushMs ?? DEFAULT_STOP_HUSH_MS);
+    // A switch to silent mutes the mouth by itself (`muted`), so it needs no hush that would outlast a switch back.
+    this.deps.mouth?.silence?.(reason === 'mode' ? 0 : (this.deps.stopHushMs ?? DEFAULT_STOP_HUSH_MS));
     this.deps.log(`[DcVoice] silence reason=${reason}${userId ? ` user=${userId}` : ''} playing=${playing}`);
   }
 
