@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { makeHandsSim, type Ground, type HandsSim } from '../helpers/handsSim.js';
-import { dig, isBreakablePlant } from '../../src/services/minebot/utils/primitives/dig.js';
+import { dig, isBreakablePlant, unripeCrop } from '../../src/services/minebot/utils/primitives/dig.js';
 import type { StepContext } from '../../src/services/minebot/utils/primitives/common.js';
 
 // A dig that names a plant (sugar cane, grass) used to be passed by as "already open" (',' on the map): no cane, no wheat seeds.
@@ -90,5 +90,22 @@ describe('isBreakablePlant', () => {
     expect(isBreakablePlant({ ...walk, name: 'bubble_column', diggable: false })).toBe(false);
     expect(isBreakablePlant({ ...walk, name: 'portal', hardness: -1 })).toBe(false);
     expect(isBreakablePlant({ ...walk, name: 'snow', boundingBox: 'block' })).toBe(false);
+  });
+});
+
+describe('a dig of a crop that is not grown says what it did', () => {
+  const crop = (name: string, age: number) => ({ name, getProperties: () => ({ age }) });
+  const bot = { registry: { blocksByName: { wheat: { states: [{ name: 'age', num_values: 8 }] }, beetroots: { states: [{ name: 'age', num_values: 4 }] } } } };
+  it('a young wheat: the stage, that only a seed came, and the ways on (not refused: the words come after)', () => {
+    const words = unripeCrop(bot, crop('wheat', 2));
+    expect(words).toContain('育ち 2/7');
+    expect(words).toContain('種 1 個');
+    expect(words).toContain('骨粉を use');
+  });
+  it('a grown wheat, a beetroot at its last stage and a block with no stage say nothing', () => {
+    expect(unripeCrop(bot, crop('wheat', 7))).toBe('');
+    expect(unripeCrop(bot, crop('beetroots', 3))).toBe('');
+    expect(unripeCrop(bot, { name: 'stone', getProperties: () => ({}) })).toBe('');
+    expect(unripeCrop(bot, crop('carrots', 1))).toBe('');
   });
 });

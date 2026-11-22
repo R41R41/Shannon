@@ -18,6 +18,7 @@ import { assessBreathingDig, assessBreathingWork, breathingWorkWords } from '../
 import { digSlowed, installVanillaDigTime } from '../digTimeIn.js';
 import { steadyInWater } from './footing.js';
 import { noteDugCell } from './dugCells.js';
+import { growthOf } from './growthReading.js';
 import { bodyEnclosed, harmfulWetFaces, noteSealed, sealWetFaces, waterReachesBody } from './wetWall.js';
 import { damBlockHeld, waterLevel } from './stanch.js';
 import { place } from './place.js';
@@ -256,6 +257,7 @@ async function digCells(ctx: StepContext, args: DigArgs, tally: DigTally): Promi
     if (!block) return result(stopped(bot, 'unloaded', `${placeText(bot, cell)} は未ロード`, cell));
     if (seeing && (isAirLike(block) || block.name === 'water' || block.name === 'lava')) continue;
     const plantBroken = !!args.plants && isBreakablePlant(block);
+    const unripe = unripeCrop(bot, block);
     if ((isAirLike(block) && !plantBroken && !(args.thin && block.boundingBox === 'block')) || block.name === 'water' || block.name === 'lava') { done.push(`${cellText(cell)} は既に ${cellNow(bot, cell)}（掘らずに次へ）`); tally.open++; continue; }
     if (UNBREAKABLE.has(block.name) || block.diggable === false || block.hardness === null || block.hardness < 0) {
       return result(stopped(bot, 'unbreakable', `${placeText(bot, cell)} の ${block.name} は壊せない`, cell));
@@ -460,7 +462,7 @@ async function digCells(ctx: StepContext, args: DigArgs, tally: DigTally): Promi
     const burnt = keep && !ownWater && (now?.name === 'lava' || !!dropRisk(bot as never, vecOf(cell)).under) ? '（落とし物は溶岩で焼けたかもしれない）' : '';
     const refilled = plugged || (now && !isAirLike(now) && now.name !== 'water' && now.name !== 'lava' ? `（掘った後、今は ${now.name}: 上から落ちてきた）` : now && (now.name === 'water' || now.name === 'lava') ? `（掘った後、${now.name} が流れ込んだ）` : '');
     const left = usesLeft(bot.heldItem);
-    done.push(`${cellText(cell)} ${block.name} を掘った（${seeing ? `${seeing}、` : ''}${tool.held}、${((Date.now() - started) / 1000).toFixed(1)}秒${left !== null && left <= 10 ? `、${bot.heldItem?.name} 残り${left}回` : ''}${own ? `。${ownerWords(own)}` : ''}）${refilled}${pourWords}${burnt}`);
+    done.push(`${cellText(cell)} ${block.name} を掘った（${seeing ? `${seeing}、` : ''}${tool.held}、${((Date.now() - started) / 1000).toFixed(1)}秒${left !== null && left <= 10 ? `、${bot.heldItem?.name} 残り${left}回` : ''}${own ? `。${ownerWords(own)}` : ''}）${refilled}${pourWords}${burnt}${unripe}`);
     ctx.progress?.(`${done.length}/${cells.length}`);
   }
   done.push(...plantWords);
@@ -500,6 +502,16 @@ function caneAbove(bot: any, cell: Cell): Cell[] {
     above.push({ x: cell.x, y, z: cell.z });
   }
   return above;
+}
+
+/**
+ * A crop dug before its last stage: it gives only a seed (the planting is lost and the growth starts again). Said after the dig, from the stage read before it, so that the next
+ * decision reads what the dig did; the dig itself is not refused (a field that is to be cleared is dug at any stage).
+ */
+export function unripeCrop(bot: any, block: any): string {
+  const growth = /^(wheat|beetroots)$/u.test(String(block?.name ?? '')) ? growthOf(bot, block) : null;
+  return growth && growth.age < growth.max
+    ? `。育ち ${growth.age}/${growth.max} の途中の株だったので、出たのは種 1 個ほど（植えた分は戻らない。育ち切る ${growth.max}/${growth.max} まで待つか、骨粉を use してから dig）` : '';
 }
 
 function plantNote(name: string, cell: Cell, fell: number): string {
