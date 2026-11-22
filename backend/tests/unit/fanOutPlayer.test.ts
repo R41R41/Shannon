@@ -226,3 +226,64 @@ describe('FanOutPlayer under a SpeechPlayer', () => {
     t.dispose();
   });
 });
+
+describe('quieter while it plays (SpeechPlayer.duck through the fan-out)', () => {
+  /** A recorder that keeps the audio it was sent. */
+  class Keeper extends Recorder {
+    pcms: Buffer[] = [];
+    override audio(playId: number, seq: number, pcm: Buffer): void { super.audio(playId, seq, pcm); this.pcms.push(Buffer.from(pcm)); }
+  }
+
+  it('ModSink scales what it sends from now on and gives it back at once; what was sent stays as it was', async () => {
+    const out = new Keeper();
+    out.ids = ['a'];
+    const sink = new ModSink({ out, playId: 1, listeners: ['a'] });
+    sink.begin();
+    sink.write(pcm24kMonoTo48kStereo(audioMs(1_000, 8_000)));
+    await sleep(30);
+    const before = out.pcms.length;
+    expect(out.pcms[0]!.readInt16LE(0)).toBe(8_000);
+    sink.setVolume(0.25);
+    await waitFor(() => out.pcms.length > before + 1, 1_000, 'more audio after the change');
+    expect(out.pcms[before]!.readInt16LE(0)).toBe(2_000);
+    expect(out.pcms[before]!.readInt16LE(out.pcms[before]!.length - 2)).toBe(2_000);
+    sink.setVolume(1);
+    const later = out.pcms.length;
+    await waitFor(() => out.pcms.length > later + 1, 1_000, 'audio after the volume is back');
+    expect(out.pcms[later + 1]!.readInt16LE(0)).toBe(8_000);
+    sink.stop();
+  });
+
+  it('a call and the mod together: duck reaches the call\'s volume stage and the mod\'s audio, and a playback made later starts at normal', async () => {
+    const out = new Keeper();
+    out.ids = ['a'];
+    const fan = new FanOutPlayer({ mod: out, discordHumans: () => 1 });
+    const audio = new FakeAudio().auto(2);
+    fan.attachDiscord({
+      play: (resource) => audio.port.play(resource),
+      stop: (force) => audio.port.stop(force),
+      onStateChange: (listener) => audio.port.onStateChange(listener),
+      onError: (listener) => audio.port.onError(listener),
+      createResource: (stream) => audio.createResource(stream),
+    });
+    const player = new SpeechPlayer({ port: fan.port, createResource: fan.createResource, pollMs: 2 });
+    const session = player.open('reply');
+    session.addSegment('ながい。', 'sentence').writeMono24k(audioMs(1_500, 8_000));
+    await waitFor(() => out.pcms.length >= 2, 1_000, 'the first audio');
+    player.duck(0.5);
+    expect(audio.resources[0]!.gains).toEqual([0.5]);
+    const before = out.pcms.length;
+    await waitFor(() => out.pcms.length > before + 1, 1_000, 'audio after duck');
+    expect(out.pcms[before]!.readInt16LE(0)).toBe(4_000);
+    session.stop('manual');
+    const next = player.open('reply');
+    next.addSegment('つぎ。', 'sentence').writeMono24k(audioMs(300, 8_000));
+    await waitFor(() => out.pcms.some(pcm => pcm.length > 0) && out.chunks.some(chunk => chunk.playId === 2), 1_000, 'the next playback');
+    const firstOfNext = out.pcms[out.chunks.findIndex(chunk => chunk.playId === 2)]!;
+    expect(firstOfNext.readInt16LE(0)).toBe(8_000);
+    next.stop('manual');
+    audio.dispose();
+    player.dispose();
+    fan.dispose();
+  });
+});
