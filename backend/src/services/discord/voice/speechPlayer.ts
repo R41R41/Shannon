@@ -19,6 +19,8 @@ export type StopReason = 'barge_in' | 'human_speech' | 'preempted' | 'disposed' 
 export interface ResourceLike {
   /** ms of real audio sent so far (the library counts only real packets here). */
   playbackDuration: number;
+  /** Present when the resource can change its loudness while it plays (Discord: `inlineVolume`). */
+  volume?: { setVolume(volume: number): void };
 }
 
 export interface PlayerPort {
@@ -153,6 +155,11 @@ export class SpeechPlayer {
     return session ? session.stop(reason) : null;
   }
 
+  /** Make what is playing quieter (`gain` 0..1, 1 = normal) without stopping it. A new playback starts at normal loudness. */
+  duck(gain: number): void {
+    this.current()?.setGain(gain);
+  }
+
   onSpeakingChange(listener: (speaking: boolean, kind: PlaybackKind) => void): () => void {
     this.speakingListeners.add(listener);
     return () => { this.speakingListeners.delete(listener); };
@@ -180,6 +187,7 @@ export class PlaybackSession {
   private carry: Buffer | null = null;
   private recorded: Buffer[] | null = null;
   private recordedBytes = 0;
+  private gain = 1;
   private timer: NodeJS.Timeout | null = null;
   private resolveDone!: (report: PlaybackReport) => void;
   private readonly donePromise: Promise<PlaybackReport>;
@@ -198,6 +206,15 @@ export class PlaybackSession {
 
   get isOver(): boolean { return this.over; }
   get startedAt(): number | null { return this.started; }
+
+  /** The text of every segment added so far (what she is saying, said, or is about to say). */
+  segmentTexts(): string[] { return this.segments.map(segment => segment.text); }
+
+  /** Loudness of the audio that goes out from now on (1 = as written). Ignored when the resource cannot change it. */
+  setGain(gain: number): void {
+    this.gain = Math.min(1, Math.max(0, gain));
+    if (!this.over) this.resource?.volume?.setVolume(this.gain);
+  }
 
   /** Resolves when all audio has played or the session was stopped. */
   whenDone(): Promise<PlaybackReport> { return this.donePromise; }
@@ -289,6 +306,7 @@ export class PlaybackSession {
     this.source = new PassThrough({ highWaterMark: 16 * 1024 * 1024 });
     this.sourceEnded = false;
     this.resource = this.deps.createResource(this.source);
+    if (this.gain !== 1) this.resource.volume?.setVolume(this.gain);
     this.deps.port.play(this.resource);
     this.startTimer();
   }

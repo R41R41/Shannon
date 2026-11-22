@@ -80,6 +80,9 @@ export class ModReceiver implements ReceiverLike {
   /** Whether this person is in the middle of an utterance. */
   isSpeaking(id: string): boolean { return this.active.has(id); }
 
+  /** Whether the utterance this person is saying now was made with the talk key held (it is meant for her). */
+  isDirected(id: string): boolean { return this.active.get(id)?.directed ?? false; }
+
   subscribe(userId: string): StreamLike {
     const utterance = this.active.get(userId);
     const stream = new ModStream();

@@ -23,6 +23,10 @@ export class FakeResource implements ResourceLike {
   missed = 0;
   /** What was taken out of the stream, in order: the audio that "went out". */
   captured: Buffer[] = [];
+  /** Loudness the player asked for (1 = normal) and every change, in order. */
+  gain = 1;
+  gains: number[] = [];
+  readonly volume = { setVolume: (volume: number) => { this.gain = volume; this.gains.push(volume); } };
   constructor(readonly stream: PassThrough) {}
   consume(ms: number) {
     this.consumeBytes(Math.min(ms * 192, this.stream.readableLength));

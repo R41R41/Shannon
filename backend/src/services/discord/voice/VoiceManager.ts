@@ -1112,6 +1112,8 @@ export class VoiceManager implements VoiceGateway {
       onTurnState: (userId, state) => room.turnState(userId, state),
       mouth: config.dcVoice.mouth ? getVoiceMouth() : null,
       backchannel: config.dcVoice.backchannel,
+      bargeIn: config.dcVoice.bargeIn,
+      isDirected: (userId) => room.modReceiver.isDirected(userId),
       loopMonitor: VoiceManager.dcLoopMonitor,
       log: (line) => logger.info(line, 'cyan'),
       warn: (line) => logger.warn(line),

@@ -6,6 +6,7 @@ import type { DiscordLeg } from './fanOutPlayer.js';
  * stereo s16le goes through `StreamType.Raw`, which needs @discordjs/opus or opusscript to encode (both are dependencies); there is no
  * ffmpeg step. The `SpeechPlayer` on top is built by the room, with the taps that follow what she says without being in the playback path:
  * `onSegment` (each sentence as it starts: the game subtitle) and `onSessionEnd` (the played audio of a finished session: the voice-only recording).
+ * `inlineVolume` puts a volume stage in front of the encoder so a reply can be made quieter while it plays (`SpeechPlayer.duck`).
  */
 export function createDiscordLeg(audioPlayer: AudioPlayer): DiscordLeg {
   return {
@@ -20,6 +21,6 @@ export function createDiscordLeg(audioPlayer: AudioPlayer): DiscordLeg {
       audioPlayer.on('error', listener);
       return () => { audioPlayer.off('error', listener); };
     },
-    createResource: (stream) => createAudioResource(stream, { inputType: StreamType.Raw }),
+    createResource: (stream) => createAudioResource(stream, { inputType: StreamType.Raw, inlineVolume: true }),
   };
 }

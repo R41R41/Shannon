@@ -134,3 +134,19 @@ describe('the recorded fillers (owner 2026-10-21)', () => {
     expect((await import('../../../src/config/env.js')).config.dcVoice.filler).toBe(false);
   });
 });
+describe('talking over her reply (numbers only)', () => {
+  it('has defaults, and takes numbers from the environment (a bad or out-of-range number falls back or is clamped)', async () => {
+    const defaults = (await import('../../../src/config/env.js')).config.dcVoice.bargeIn;
+    expect(defaults).toEqual({
+      duckVoiceMs: 800, duckGain: 0.3, deepVoiceMs: 2_000, deepGain: 0.2, rampMs: 250, settleMaxMs: 8_000, orderWaitMs: 2_000, shortFloorMs: 300,
+    });
+    vi.resetModules();
+    vi.stubEnv('SHANNON_DC_VOICE_BARGE_DEEP_MS', '3000');
+    vi.stubEnv('SHANNON_DC_VOICE_BARGE_DEEP_PERCENT', '5');
+    vi.stubEnv('SHANNON_DC_VOICE_BARGE_RAMP_MS', '10');
+    vi.stubEnv('SHANNON_DC_VOICE_BARGE_ORDER_WAIT_MS', 'soon');
+    vi.stubEnv('SHANNON_DC_VOICE_SHORT_FLOOR_MS', '400');
+    const set = (await import('../../../src/config/env.js')).config.dcVoice.bargeIn;
+    expect(set).toMatchObject({ deepVoiceMs: 3_000, deepGain: 0.05, rampMs: 50, orderWaitMs: 2_000, shortFloorMs: 400 });
+  });
+});

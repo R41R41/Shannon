@@ -92,6 +92,8 @@ export class ModSink {
   private seq = 0;
   private lastAt = 0;
   private timer: NodeJS.Timeout | null = null;
+  /** The loudness of what is sent from now on (1 = as it was made); `SpeechPlayer.duck` moves it while she speaks. */
+  private volume = 1;
 
   constructor(private readonly options: ModSinkOptions) {
     this.now = options.now ?? Date.now;
@@ -103,6 +105,13 @@ export class ModSink {
   get playId(): number { return this.options.playId; }
 
   get isOver(): boolean { return this.over; }
+
+  /** The loudness of the audio sent from now on (0..1). What is already with the client plays as it was sent (at most `leadMs`). */
+  setVolume(volume: number): void {
+    this.volume = Math.max(0, Math.min(1, volume));
+  }
+
+  get currentVolume(): number { return this.volume; }
 
   /** The simulated client's playing position, in ms. */
   get playbackMs(): number {
@@ -173,12 +182,22 @@ export class ModSink {
     return out;
   }
 
+  private scaled(chunk: Buffer): Buffer {
+    if (this.volume >= 1) return chunk;
+    const out = Buffer.allocUnsafe(chunk.length);
+    const samples = Math.floor(chunk.length / 2);
+    for (let i = 0; i < samples; i += 1) {
+      out.writeInt16LE(Math.round(chunk.readInt16LE(i * 2) * this.volume), i * 2);
+    }
+    return out;
+  }
+
   private tick(): void {
     if (this.over) return;
     this.advance();
     while (this.queuedBytes > 0 && this.sentMs - this.playedMs < this.leadMs) {
       if (this.queuedBytes < this.chunkBytes && !this.ended) break; // a partial chunk waits for its rest
-      const chunk = this.take(Math.min(this.chunkBytes, this.queuedBytes));
+      const chunk = this.scaled(this.take(Math.min(this.chunkBytes, this.queuedBytes)));
       if (this.audible) this.options.out.audio(this.options.playId, this.seq, chunk);
       this.seq += 1;
       this.sentMs += chunk.length / BYTES_PER_MS_24K_MONO;
@@ -216,6 +235,14 @@ export class FanOutResource implements ResourceLike {
   get playbackDuration(): number {
     return this.master === 'discord' ? this.discordResource?.playbackDuration ?? 0 : this.sink?.playbackMs ?? 0;
   }
+
+  /** Quieter or louder while it plays: both ends (the Discord stream, when it has a volume stage, and what is sent to the mod). */
+  readonly volume = {
+    setVolume: (volume: number): void => {
+      this.discordResource?.volume?.setVolume(volume);
+      this.sink?.setVolume(volume);
+    },
+  };
 }
 
 export interface FanOutPlayerOptions {

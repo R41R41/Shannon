@@ -310,6 +310,24 @@ export const config = {
     modMaxTalkers: Math.max(1, parseInt(optional('SHANNON_DC_VOICE_MOD_MAX_TALKERS', '4'), 10) || 4),
     /** Seconds of one person's voice taken in a minute; past it that person rests for a minute. */
     modVoicedSecPerMin: Math.max(5, parseInt(optional('SHANNON_DC_VOICE_MOD_VOICED_SEC_PER_MIN', '40'), 10) || 40),
+    /**
+     * Talking over her reply (numbers, not switches; see bargeIn.ts). A voice this long (ms, after the first 0.5 s of her speech) makes her
+     * quieter, to `DUCK_PERCENT` of her loudness; a voice that goes on to `DEEP_MS` makes her as quiet as `DEEP_PERCENT`; loudness moves
+     * over `RAMP_MS` (a whole range, up or down); the longest she stays quieter after the voice, waiting for the words to be transcribed
+     * and the head to decide (ms). Words the head decides to answer stop her whether or not the voice was long enough.
+     */
+    bargeIn: {
+      duckVoiceMs: Math.max(100, parseInt(optional('SHANNON_DC_VOICE_BARGE_DUCK_MS', '800'), 10) || 800),
+      duckGain: Math.min(100, Math.max(0, Number.parseInt(optional('SHANNON_DC_VOICE_BARGE_DUCK_PERCENT', '30'), 10) || 30)) / 100,
+      deepVoiceMs: Math.max(200, parseInt(optional('SHANNON_DC_VOICE_BARGE_DEEP_MS', '2000'), 10) || 2_000),
+      deepGain: Math.min(100, Math.max(0, Number.parseInt(optional('SHANNON_DC_VOICE_BARGE_DEEP_PERCENT', '20'), 10) || 20)) / 100,
+      rampMs: Math.max(50, parseInt(optional('SHANNON_DC_VOICE_BARGE_RAMP_MS', '250'), 10) || 250),
+      settleMaxMs: Math.max(1_000, parseInt(optional('SHANNON_DC_VOICE_BARGE_SETTLE_MAX_MS', '8000'), 10) || 8_000),
+      /** The longest a person's words (the head decided to answer) wait for the turn they cut off to tell the head what she said. */
+      orderWaitMs: Math.max(0, parseInt(optional('SHANNON_DC_VOICE_BARGE_ORDER_WAIT_MS', '2000'), 10) || 2_000),
+      /** The shortest utterance still sent to the transcript while she speaks (shorter ones are noise). */
+      shortFloorMs: Math.max(100, parseInt(optional('SHANNON_DC_VOICE_SHORT_FLOOR_MS', '300'), 10) || 300),
+    },
   },
 
   groq: {

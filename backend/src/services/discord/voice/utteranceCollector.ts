@@ -3,7 +3,7 @@
  *
  * One independent collection per speaking person (several people at once never mix). A collection ends after
  * `afterSilenceMs` (600 ms) of silence (the receiver's `AfterSilence`), or is cut at `maxMs` (30 s). Anything
- * shorter than `minMs` (0.5 s) of speech is thrown away. A stream marked `pcm16kMono` (the mod's) carries 16 kHz mono chunks: they are joined, not decoded,
+ * shorter than `minMs` (0.5 s) of speech is thrown away, unless `acceptShort` says such a blip is worth hearing right now. A stream marked `pcm16kMono` (the mod's) carries 16 kHz mono chunks: they are joined, not decoded,
  * and its end is the speaker's own (a `cancelled` one is thrown away). The collector also feeds the SpeakerTracker with every
  * non-ignored speaker's start/end.
  */
@@ -69,6 +69,8 @@ export interface UtteranceCollectorOptions {
   /** Whether to transcribe this person (open mic: everyone; PTT: the PTT person). */
   shouldCollect: (userId: string) => boolean;
   onUtterance: (utterance: Utterance) => void;
+  /** Asked for an utterance shorter than `minMs`: true keeps it (she is speaking: "wait" is that short). */
+  acceptShort?: (durationMs: number) => boolean;
   onDiscard?: (info: { userId: string; durationMs: number; reason: 'short' | 'empty' | 'cancelled' }) => void;
   afterSilenceMs?: number;
   minMs?: number;
@@ -200,7 +202,7 @@ export class UtteranceCollector {
         pcm = Buffer.alloc(0);
       }
       const durationMs = mono ? pcm.length / BYTES_PER_MS_16K_MONO : pcmMs48kStereo(pcm.length);
-      if (durationMs < (stream.directed === true ? this.minDirectedMs : this.minMs)) {
+      if (durationMs < (stream.directed === true ? this.minDirectedMs : this.minMs) && !this.options.acceptShort?.(durationMs)) {
         this.options.onDiscard?.({ userId, durationMs, reason: 'short' });
       } else if (!this.disposed) {
         this.options.onUtterance({

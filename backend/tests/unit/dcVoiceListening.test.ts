@@ -1,11 +1,10 @@
 import { EventEmitter } from 'node:events';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { BargeInMonitor } from '../../src/services/discord/voice/bargeIn.js';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { BackchannelMonitor } from '../../src/services/discord/voice/backchannel.js';
 import { SpeakerTracker } from '../../src/services/discord/voice/speakerTracker.js';
 import { TurnQueue, type TurnItem, type TurnRunResult } from '../../src/services/discord/voice/turnQueue.js';
 import { UtteranceCollector, type ReceiverLike, type StreamLike, type Utterance } from '../../src/services/discord/voice/utteranceCollector.js';
-import type { PlaybackKind, PlaybackReport, SpeechPlayer } from '../../src/services/discord/voice/speechPlayer.js';
+import type { SpeechPlayer } from '../../src/services/discord/voice/speechPlayer.js';
 
 describe('SpeakerTracker', () => {
   let clock = 0;
@@ -341,118 +340,6 @@ describe('UtteranceCollector', () => {
     collector.dispose();
     expect((stream('a') as FakeStream).destroyed).toBe(true);
     expect(collector.collectingMs('a')).toBe(0);
-  });
-});
-
-function fakePlayer() {
-  let speaking: { kind: PlaybackKind; since: number } | null = null;
-  const listeners = new Set<(speaking: boolean, kind: PlaybackKind) => void>();
-  const stops: string[] = [];
-  const report: PlaybackReport = { reason: 'barge_in', playedMs: 900, startedAt: 0, endedAt: 0, segments: [], spokenText: 'うん。' };
-  const player = {
-    speaking: () => speaking,
-    current: () => (speaking ? {} : null),
-    stop: (reason: string) => { stops.push(reason); speaking = null; return report; },
-    onSpeakingChange: (listener: (s: boolean, k: PlaybackKind) => void) => { listeners.add(listener); return () => listeners.delete(listener); },
-  };
-  return {
-    player: player as unknown as SpeechPlayer,
-    stops,
-    shannonStarts: (kind: PlaybackKind = 'reply') => { speaking = { kind, since: Date.now() }; listeners.forEach(l => l(true, kind)); },
-  };
-}
-
-describe('BargeInMonitor', () => {
-  beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(1_000_000); });
-  afterEach(() => { vi.useRealTimers(); });
-
-  function setup(shouldListen: (u: string) => boolean = () => true) {
-    const tracker = new SpeakerTracker();
-    const { player, stops, shannonStarts } = fakePlayer();
-    const events: string[] = [];
-    const monitor = new BargeInMonitor({ tracker, player, shouldListen, onBargeIn: e => events.push(e.userId) });
-    return { tracker, stops, shannonStarts, events, monitor };
-  }
-
-  it('stops playback when a person keeps talking for 0.4 s (and not before)', () => {
-    const { tracker, stops, shannonStarts, events } = setup();
-    shannonStarts();
-    vi.advanceTimersByTime(1_000); // well past the 0.5 s grace
-    tracker.start('a');
-    vi.advanceTimersByTime(399);
-    expect(stops).toEqual([]);
-    vi.advanceTimersByTime(2);
-    expect(stops).toEqual(['barge_in']);
-    expect(events).toEqual(['a']);
-  });
-
-  it('does not count a voice that is gone before 0.4 s', () => {
-    const { tracker, stops, shannonStarts } = setup();
-    shannonStarts();
-    vi.advanceTimersByTime(1_000);
-    tracker.start('a');
-    vi.advanceTimersByTime(300);
-    tracker.end('a');
-    vi.advanceTimersByTime(2_000);
-    expect(stops).toEqual([]);
-  });
-
-  it('ignores a reflexive "un" in the first 0.5 s of Shannon\'s speech', () => {
-    const { tracker, stops, shannonStarts } = setup();
-    shannonStarts();
-    vi.advanceTimersByTime(100);
-    tracker.start('a'); // 0.1 s after Shannon began
-    vi.advanceTimersByTime(300);
-    tracker.end('a'); // 0.4 s: shorter than the grace period would allow
-    vi.advanceTimersByTime(2_000);
-    expect(stops).toEqual([]);
-  });
-
-  it('counts only the part of a voice after the grace period: starting at 0.2 s, still talking -> cut at 0.9 s', () => {
-    const { tracker, stops, shannonStarts } = setup();
-    shannonStarts();
-    vi.advanceTimersByTime(200);
-    tracker.start('a');
-    vi.advanceTimersByTime(690);
-    expect(stops).toEqual([]);
-    vi.advanceTimersByTime(20);
-    expect(stops).toEqual(['barge_in']);
-  });
-
-  it('also interrupts when Shannon starts while the person is already talking', () => {
-    const { tracker, stops, shannonStarts } = setup();
-    tracker.start('a');
-    vi.advanceTimersByTime(3_000);
-    shannonStarts();
-    vi.advanceTimersByTime(890);
-    expect(stops).toEqual([]);
-    vi.advanceTimersByTime(20);
-    expect(stops).toEqual(['barge_in']);
-  });
-
-  it('bridges a short breath: 0.3 s + 0.1 s pause + more still adds up', () => {
-    const { tracker, stops, shannonStarts } = setup();
-    shannonStarts();
-    vi.advanceTimersByTime(1_000);
-    tracker.start('a');
-    vi.advanceTimersByTime(300);
-    tracker.end('a');
-    vi.advanceTimersByTime(100);
-    tracker.start('a'); // within 250 ms: the same run of speech, already 0.4 s old
-    vi.advanceTimersByTime(5);
-    expect(stops).toEqual(['barge_in']);
-  });
-
-  it('leaves mouth lines and backchannels alone, and people who are not listened to', () => {
-    const { tracker, stops, shannonStarts } = setup(userId => userId !== 'deaf');
-    shannonStarts('mouth');
-    tracker.start('a');
-    vi.advanceTimersByTime(5_000);
-    expect(stops).toEqual([]);
-    shannonStarts('reply');
-    tracker.start('deaf');
-    vi.advanceTimersByTime(5_000);
-    expect(stops).toEqual(['barge_in']); // only because of 'a', who is still talking
   });
 });
 

@@ -48,6 +48,8 @@ export interface ModFixtureOptions {
   sink?: { leadMs?: number; prebufferMs?: number; chunkMs?: number; tickMs?: number };
   manualDiscordAudio?: boolean;
   idleCloseMs?: number;
+  /** The numbers for talking over her reply (as `config.dcVoice.bargeIn` gives them); left out: the defaults of `BargeInMonitor`. */
+  bargeIn?: NonNullable<ConstructorParameters<typeof DcVoiceGuildSession>[0]['bargeIn']>;
 }
 
 export async function makeModFixture(options: ModFixtureOptions = {}) {
@@ -121,6 +123,8 @@ export async function makeModFixture(options: ModFixtureOptions = {}) {
     minecraftName: (displayName, userId) => (userId ? room.minecraftNameOf(userId) : undefined),
     mouth,
     backchannel: false,
+    ...(options.bargeIn ? { bargeIn: options.bargeIn } : {}),
+    isDirected: (userId) => room.modReceiver.isDirected(userId),
     log: line => logs.push(line),
     warn: line => logs.push(line),
     drainMs: 200,
