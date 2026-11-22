@@ -54,6 +54,7 @@ node_modules
 /backend/saves/recent_auto_posts.json
 /backend/saves/watchlist.json
 /backend/saves/voice_text_channels.json
+/backend/saves/speech_mode.json
 /backend/saves/test.json
 
 # Minebot ランタイムスナップショット・生成物

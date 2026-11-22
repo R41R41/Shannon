@@ -225,6 +225,12 @@ export class ModLinkSim {
     return this.frames.filter(frame => frame.kind === FromBody.STATE).map(frame => parseState(frame.body)!).filter(s => !uuid || s.uuid === uuid).map(s => s.state);
   }
 
+  /** The SPEECH frames (how she speaks) the body sent: `uuid` is all zero for everybody. */
+  speech(): Array<{ uuid: string; mode: number; rate: number }> {
+    return this.frames.filter(frame => frame.kind === FromBody.SPEECH && frame.body.length === 18)
+      .map(frame => ({ uuid: uuidToString(frame.body), mode: frame.body[16]!, rate: frame.body[17]! }));
+  }
+
   heard(uuid?: string): HeardMsg[] {
     return this.frames.filter(frame => frame.kind === FromBody.HEARD).map(frame => parseHeard(frame.body)!).filter(h => !uuid || h.uuid === uuid);
   }

@@ -434,3 +434,91 @@ describe('runDcVoiceTurn: after she was cut off by a person, the head is told so
     expect(capped.told).toBeLessThan(500);
   });
 });
+
+describe('runDcVoiceTurn: how she speaks', () => {
+  const lines = (...more: VoiceTurnLine[]): ScriptedLine[] => [sentence(0, '一文目。'), sentence(1, '二文目。'), ...more, done('一文目。二文目。')];
+
+  it('tells the head how she speaks now with the request', async () => {
+    const t = setup({ turn: scriptedTurn({ respond: true, filler: null }, lines()), env: { speech: () => ({ mode: 'needed', rate: 'high' }) } });
+    await runDcVoiceTurn(t.env, t.item);
+    expect(t.client.turn.mock.calls[0]![0]).toMatchObject({ speechMode: 'needed', speechRate: 'high' });
+    const plain = setup({ turn: scriptedTurn({ respond: true, filler: null }, lines()) }); // a body that does not say: the request does not either
+    await runDcVoiceTurn(plain.env, plain.item);
+    expect(plain.client.turn.mock.calls[0]![0]).not.toHaveProperty('speechMode');
+  });
+
+  it('silent: nothing is voiced or played (no filler either), and each sentence is written in the game chat in order', async () => {
+    const written: string[] = [];
+    const t = setup({
+      turn: scriptedTurn({ respond: true, filler: { id: 'un', text: 'うん。' } }, lines()),
+      env: { speech: () => ({ mode: 'silent', rate: 'normal' }), gameLine: async (text) => { written.push(text); return true; } },
+    });
+    const result = await runDcVoiceTurn(t.env, t.item);
+    expect(result).toMatchObject({ responded: true, path: 'head' });
+    expect(written).toEqual(['一文目。', '二文目。']);
+    expect(t.sessions).toHaveLength(0); // no playback was even opened
+    expect(t.stats.calls).toHaveLength(0); // nothing was synthesized
+    expect(t.voicepeakWav).not.toHaveBeenCalled();
+    expect(t.posts).toEqual(['ライ: こんにちは']); // what she heard is still shown
+    expect(t.logs[0]).toMatch(/outChars=8/);
+  });
+
+  it('silent: a head that cannot be reached does not send the utterance to the old path (it only speaks)', async () => {
+    const t = setup({
+      turn: (async () => ({ status: 'unavailable', reason: 'network' })) as never,
+      env: { speech: () => ({ mode: 'silent', rate: 'normal' }), gameLine: async () => true },
+    });
+    const result = await runDcVoiceTurn(t.env, t.item);
+    expect(result).toMatchObject({ path: 'legacy' });
+    expect(t.legacy).not.toHaveBeenCalled();
+    const chatty = setup({ turn: (async () => ({ status: 'unavailable', reason: 'network' })) as never });
+    await runDcVoiceTurn(chatty.env, chatty.item);
+    expect(chatty.legacy).toHaveBeenCalledTimes(1);
+  });
+
+  it('a speech line from the owner is applied after her own words are over, never before (she says "OK" aloud, then is quiet)', async () => {
+    const order: string[] = [];
+    let over = false;
+    let hooked = false;
+    const t = setup({
+      turn: scriptedTurn({ respond: true, filler: null }, lines({ type: 'speech', mode: 'silent' })),
+      speech: { ms: () => { if (!hooked) { hooked = true; void t.sessions[0]!.whenDone().then(() => { over = true; }); } return 200; } },
+      env: {
+        speakerIsOwner: () => true,
+        setSpeech: (change, by) => { order.push(`set ${JSON.stringify(change)} by ${by} over=${over}`); },
+      },
+    });
+    const result = await runDcVoiceTurn(t.env, t.item);
+    const report = await t.sessions[0]!.whenDone();
+    expect(result.responded).toBe(true);
+    expect(report.reason).toBe('completed');
+    expect(report.spokenText).toBe('一文目。二文目。'); // all of it was said
+    expect(order).toEqual(['set {"mode":"silent"} by 7 over=true']);
+  });
+
+  it('a speech line from anybody but the owner is dropped (the body checks again whatever the head says)', async () => {
+    const set = vi.fn();
+    const guest = setup({
+      turn: scriptedTurn({ respond: true, filler: null }, lines({ type: 'speech', mode: 'silent', rate: 'low' })),
+      env: { speakerIsOwner: () => false, setSpeech: set },
+    });
+    await runDcVoiceTurn(guest.env, guest.item);
+    const unknown = setup({
+      turn: scriptedTurn({ respond: true, filler: null }, lines({ type: 'speech', mode: 'needed' })),
+      env: { setSpeech: set }, // no way to tell who it is: not the owner
+    });
+    await runDcVoiceTurn(unknown.env, unknown.item);
+    expect(set).not.toHaveBeenCalled();
+    expect(guest.warns.some(line => line.includes('not the owner'))).toBe(true);
+  });
+
+  it('silent also applies a speech line from the owner (so she can be called back)', async () => {
+    const set = vi.fn();
+    const t = setup({
+      turn: scriptedTurn({ respond: true, filler: null }, lines({ type: 'speech', mode: 'chatty' })),
+      env: { speech: () => ({ mode: 'silent', rate: 'normal' }), gameLine: async () => true, speakerIsOwner: () => true, setSpeech: set },
+    });
+    await runDcVoiceTurn(t.env, t.item);
+    expect(set).toHaveBeenCalledWith({ mode: 'chatty' }, '7');
+  });
+});

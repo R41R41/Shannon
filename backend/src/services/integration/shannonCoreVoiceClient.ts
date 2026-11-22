@@ -17,6 +17,7 @@ import {
   type ShannonCoreBridgeBinding,
   type ShannonCoreBridgeConfiguration,
 } from './shannonCoreBridge.js';
+import { speechModeFromName, speechRateFromName } from '../common/speechMode.js';
 import { ONE_HEAD_CONVERSE_PATH, type ConverseTurn } from './oneHeadConverse.js';
 
 // ── Wire types ──────────────────────────────────────────────────────────────
@@ -55,6 +56,9 @@ export interface VoiceTurnRequest {
   /** A backchannel the body already started playing without waiting for the decision (solo VC only). */
   fillerId?: string;
   situation?: string;
+  /** How she speaks now (the body holds it), so the head can answer "how are you set" and move a step from the present value. */
+  speechMode?: 'chatty' | 'needed' | 'silent';
+  speechRate?: 'low' | 'normal' | 'high';
   sttMs?: number;
   utteranceMs?: number;
 }
@@ -68,6 +72,8 @@ export interface VoiceTurnDecision {
 export type VoiceTurnLine =
   | { type: 'sentence'; index: number; text: string; voiceText?: string }
   | { type: 'intent'; kind: string; delivered?: boolean; taskId?: string }
+  /** The owner asked her to speak differently (at least one of the two). The body checks again that the speaker is the owner. */
+  | { type: 'speech'; mode?: 'chatty' | 'needed' | 'silent'; rate?: 'low' | 'normal' | 'high' }
   | {
     type: 'done';
     reply: string;
@@ -617,6 +623,8 @@ function turnBody(request: VoiceTurnRequest) {
     ...(request.shannonSpokeMsAgo === undefined ? {} : { shannonSpokeMsAgo: Math.max(0, Math.round(request.shannonSpokeMsAgo)) }),
     ...(request.fillerId ? { fillerId: request.fillerId.slice(0, 80) } : {}),
     ...(request.situation ? { situation: request.situation.slice(0, 300) } : {}),
+    ...(request.speechMode ? { speechMode: request.speechMode } : {}),
+    ...(request.speechRate ? { speechRate: request.speechRate } : {}),
     ...(request.sttMs === undefined ? {} : { sttMs: Math.max(0, Math.round(request.sttMs)) }),
     ...(request.utteranceMs === undefined ? {} : { utteranceMs: Math.max(0, Math.round(request.utteranceMs)) }),
   };
@@ -674,6 +682,12 @@ function parseLine(raw: unknown): VoiceTurnLine | null {
         ...(typeof raw.delivered === 'boolean' ? { delivered: raw.delivered } : {}),
         ...(typeof raw.taskId === 'string' ? { taskId: raw.taskId } : {}),
       };
+    case 'speech': {
+      const mode = speechModeFromName(raw.mode) ?? undefined;
+      const rate = speechRateFromName(raw.rate) ?? undefined;
+      if (!mode && !rate) return null;
+      return { type: 'speech', ...(mode ? { mode } : {}), ...(rate ? { rate } : {}) };
+    }
     case 'done': {
       const timings = isRecord(raw.timings) ? raw.timings : undefined;
       return {

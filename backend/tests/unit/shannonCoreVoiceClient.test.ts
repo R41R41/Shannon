@@ -112,6 +112,30 @@ describe('turn', () => {
     expect(lines[3]).toMatchObject({ type: 'done', reply: 'はい、聞いてるよ。どうしたの？', threadId: 't1', timings: { totalMs: 900 } });
   });
 
+  it('reads a speech line (how she should speak) and drops one with no usable value; the request carries how she speaks now', async () => {
+    const lines = [
+      '{"type":"decision","respond":true,"filler":null}\n',
+      '{"type":"sentence","index":0,"text":"うん、必要な時だけにするね。"}\n',
+      '{"type":"speech","mode":"needed"}\n',
+      '{"type":"speech","rate":"high","mode":"loud"}\n',
+      '{"type":"speech","mode":"","rate":""}\n',
+      '{"type":"speech","mode":"silent","rate":"low"}\n',
+      '{"type":"done","reply":"x"}\n',
+    ].join('');
+    const fetcher = fetchReturning((_url, init) => streamResponse([encoder.encode(lines)], { signal: init.signal as AbortSignal, status: 200 }));
+    const client = createShannonCoreVoiceClient(configuration, fetcher as typeof fetch)!;
+    const open = await client.turn({ ...request, speechMode: 'chatty', speechRate: 'normal' });
+    expect(open.status).toBe('ok');
+    if (open.status !== 'ok') return;
+    const got = await collect(open.lines);
+    expect(got.filter(line => line.type === 'speech')).toEqual([
+      { type: 'speech', mode: 'needed' },
+      { type: 'speech', rate: 'high' },
+      { type: 'speech', mode: 'silent', rate: 'low' },
+    ]);
+    expect(JSON.parse(String(fetcher.mock.calls[0]![1]!.body))).toMatchObject({ speechMode: 'chatty', speechRate: 'normal' });
+  });
+
   it('posts exactly the fields the head accepts, with the bearer token, to /v1/platform/voice/turn', async () => {
     const fetcher = fetchReturning(() => streamResponse(['{"type":"decision","respond":false,"filler":null}\n{"type":"done","reply":"","silent":true,"reason":"table_talk"}\n'], { status: 200 }));
     const client = createShannonCoreVoiceClient(configuration, fetcher as typeof fetch)!;

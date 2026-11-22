@@ -15,7 +15,8 @@
  *   0x07 END    uuid, u32 seq, u16 rms, u8 flags (bit0 cancelled)   0x88 HEARD  uuid, u8 answered, u8 reason, text
  *   0x08 ACK    uuid, u32 playId, u32 playedMs
  *   0x09 LAT    uuid, u32 seq, u32 ms
- *   0x0A CTRL   uuid, u8 op (1 stop the voice, 2 monologue), u8 arg
+ *   0x0A CTRL   uuid, u8 op (1 stop the voice, 3 speech mode, 4 speech rate; 2 is never used), u8 arg
+ *   0x89 SPEECH (body -> mod server) uuid (all zero: everybody), u8 mode (0 chatty, 1 needed, 2 silent), u8 rate (0 low, 1 normal, 2 high)
  *
  * mode: 0 off, 1 push to talk, 2 always listening. state: 0 idle, 1 listening (being transcribed), 2 thinking, 3 speaking.
  */
@@ -28,7 +29,7 @@ export const ToBody = {
 } as const;
 
 export const FromBody = {
-  AUTH_OK: 0x81, STATE: 0x82, PLAY_START: 0x83, PLAY_AUDIO: 0x84, PLAY_END: 0x85, PLAY_FLUSH: 0x86, HEARD: 0x88,
+  AUTH_OK: 0x81, STATE: 0x82, PLAY_START: 0x83, PLAY_AUDIO: 0x84, PLAY_END: 0x85, PLAY_FLUSH: 0x86, HEARD: 0x88, SPEECH: 0x89,
 } as const;
 
 export type ModMode = 0 | 1 | 2;
@@ -93,8 +94,8 @@ export interface AckMsg { uuid: string; playId: number; playedMs: number }
 export interface LatMsg { uuid: string; seq: number; ms: number }
 export interface CtrlMsg { uuid: string; op: number; arg: number }
 
-/** CTRL `op`: 1 stops what she says now (arg 0), 2 sets the monologue (arg 0 voice, 1 text only, 2 none). */
-export const CtrlOp = { Stop: 1, Monologue: 2 } as const;
+/** CTRL `op`: 1 stops what she says now (arg 0); 3 sets how she speaks (arg 0 chatty, 1 needed, 2 silent); 4 sets how often (arg 0 low, 1 normal, 2 high). 2 is retired and never reused. */
+export const CtrlOp = { Stop: 1, SpeechMode: 3, SpeechRate: 4 } as const;
 
 const asMode = (value: number): ModMode | null => (value === 0 || value === 1 || value === 2 ? value : null);
 
@@ -150,6 +151,9 @@ export function parseCtrl(body: Buffer): CtrlMsg | null {
 
 // ── body -> mod server: encoders ────────────────────────────────────────────
 
+/** The uuid that means everybody the mod server has linked. */
+export const ALL_PEOPLE_UUID = '00000000-0000-0000-0000-000000000000';
+
 export const encodeAuthOk = (): Buffer => encodeFrame(FromBody.AUTH_OK, Buffer.from([MOD_PROTO]));
 
 export function encodeState(uuid: string, state: ModState): Buffer {
@@ -182,4 +186,9 @@ export const encodePlayFlush = (playId: number): Buffer => playIdFrame(FromBody.
 
 export function encodeHeard(uuid: string, answered: boolean, reason: number, text: string): Buffer {
   return encodeFrame(FromBody.HEARD, Buffer.concat([uuidToBuffer(uuid), Buffer.from([answered ? 1 : 0, reason & 0xff]), Buffer.from(text.slice(0, 1000), 'utf8')]));
+}
+
+/** How she speaks now, for one person or (ALL_PEOPLE_UUID) for everybody. */
+export function encodeSpeech(uuid: string, mode: number, rate: number): Buffer {
+  return encodeFrame(FromBody.SPEECH, Buffer.concat([uuidToBuffer(uuid), Buffer.from([mode & 0xff, rate & 0xff])]));
 }

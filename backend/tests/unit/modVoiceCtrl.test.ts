@@ -8,7 +8,8 @@ import { FakeReceiver, fakeSpeech, sleep, fakeStt, fakeVoiceClient, scriptedTurn
 import { MOD_TOKEN } from '../helpers/modVoiceFixture.js';
 import { ModLinkSim, voicePcm } from '../helpers/modVoiceLinkSim.js';
 import { CtrlOp, HeardReason } from '../../src/services/discord/voice/modVoiceProtocol.js';
-import { getLiveMonologue, resetLiveMonologueForTests } from '../../src/services/common/liveMonologue.js';
+import { getSpeechState, resetSpeechStateForTests } from '../../src/services/common/speechMode.js';
+import { ALL_PEOPLE_UUID } from '../../src/services/discord/voice/modVoiceProtocol.js';
 import type { VoiceTurnRequest } from '../../src/services/integration/shannonCoreVoiceClient.js';
 
 const hoisted = vi.hoisted(() => ({
@@ -77,7 +78,7 @@ afterEach(async () => {
   hoisted.config.dcVoice = { enabled: true, openMic: true, mouth: false, backchannel: false, modPort: 8093, modGuild: '', modMaxTalkers: 4, modVoicedSecPerMin: 40 };
   hoisted.config.minebotLive = { discordChannel: '' };
   hoisted.configuredClient.value = null;
-  resetLiveMonologueForTests();
+  resetSpeechStateForTests();
   hoisted.notifyUiMod.mockClear();
   hoisted.deliver.mockClear();
 });
@@ -119,7 +120,48 @@ async function linkTo(port: number) {
 
 
 describe('VoiceManager: CTRL from the mod', () => {
-  it('lets the owner set the monologue (told once, by a notice), refuses a guest, and says nothing for an unchanged value', async () => {
+  it('lets the owner set how she speaks, answers every sender with the value she now has, refuses a guest by a notice, and ignores what it does not know', async () => {
+    const { client } = headFor(() => true);
+    hoisted.configuredClient.value = client;
+    const { internals, port } = await makeManager({ saved: { '111': '201' } });
+    const sim = await linkTo(port);
+    // The link itself is told her way of speaking as soon as it is up (the mod server keeps it for people who join later).
+    await waitFor(() => sim.speech().length === 1, 1_000, 'the first SPEECH');
+    expect(sim.speech()[0]).toEqual({ uuid: ALL_PEOPLE_UUID, mode: 0, rate: 1 });
+    sim.hello(RAI, 'Rai1241', 1, true);
+    sim.hello(YUMMY, 'yummy34', 1, true);
+    await waitFor(() => internals.modRooms.get('111')?.owns(YUMMY) === true, 2_000, 'both to be admitted');
+
+    sim.ctrl(YUMMY, CtrlOp.SpeechMode, 2); // a guest: nothing changes, the guest is told the value and the reason
+    await waitFor(() => sim.heard(YUMMY).length === 1, 1_000, 'the refusal');
+    expect(sim.heard(YUMMY)[0]).toMatchObject({ answered: false, reason: HeardReason.Notice, text: '話し方の切り替えは持ち主だけです' });
+    expect(getSpeechState().get()).toEqual({ mode: 'chatty', rate: 'normal' });
+    expect(sim.speech().slice(1)).toEqual([{ uuid: YUMMY, mode: 0, rate: 1 }]);
+
+    sim.ctrl(RAI, CtrlOp.SpeechMode, 1); // the owner: it changes, and everybody is told once
+    await waitFor(() => getSpeechState().get().mode === 'needed', 1_000, 'the owner');
+    await waitFor(() => sim.speech().length === 3, 1_000, 'the broadcast');
+    expect(sim.speech()[2]).toEqual({ uuid: ALL_PEOPLE_UUID, mode: 1, rate: 1 });
+    expect(sim.heard(RAI)).toHaveLength(0); // no notice for a change that took
+
+    sim.ctrl(RAI, CtrlOp.SpeechMode, 1); // the same again: no broadcast, but the sender still gets the value
+    await waitFor(() => sim.speech().length === 4, 1_000, 'the answer to the sender');
+    expect(sim.speech()[3]).toEqual({ uuid: RAI, mode: 1, rate: 1 });
+
+    sim.ctrl(RAI, CtrlOp.SpeechRate, 2);
+    await waitFor(() => getSpeechState().get().rate === 'high', 1_000, 'the rate');
+    expect(getSpeechState().get()).toEqual({ mode: 'needed', rate: 'high' }); // the mode is not touched by a rate
+
+    const before = sim.speech().length;
+    sim.ctrl(RAI, CtrlOp.SpeechMode, 9); // not a value
+    sim.ctrl(RAI, 2, 0); // the retired op
+    sim.ctrl(RAI, 77, 0); // not an op
+    await sleep(50);
+    expect(getSpeechState().get()).toEqual({ mode: 'needed', rate: 'high' });
+    expect(sim.speech()).toHaveLength(before);
+  });
+
+  it('switching to silent cuts what she is saying at that moment (the link is told to flush), and a guest cannot do it', async () => {
     const { client } = headFor(() => true);
     hoisted.configuredClient.value = client;
     const { internals, port } = await makeManager({ saved: { '111': '201' } });
@@ -127,27 +169,14 @@ describe('VoiceManager: CTRL from the mod', () => {
     sim.hello(RAI, 'Rai1241', 1, true);
     sim.hello(YUMMY, 'yummy34', 1, true);
     await waitFor(() => internals.modRooms.get('111')?.owns(YUMMY) === true, 2_000, 'both to be admitted');
-
-    sim.ctrl(YUMMY, CtrlOp.Monologue, 2);
-    await waitFor(() => sim.heard(YUMMY).length === 1, 1_000, 'the refusal');
-    expect(sim.heard(YUMMY)[0]).toMatchObject({ answered: false, reason: HeardReason.Notice, text: '独り言の切り替えは持ち主だけです' });
-    expect(getLiveMonologue().get()).toBe('voice');
-
-    sim.ctrl(RAI, CtrlOp.Monologue, 0); // the same as now (a mod sends its setting at every connect)
-    sim.ctrl(RAI, CtrlOp.Monologue, 2);
-    await waitFor(() => sim.heard(RAI).length === 1, 1_000, 'the notice');
-    expect(sim.heard(RAI)[0]).toMatchObject({ reason: HeardReason.Notice, text: '独り言：なし（できた時の一言だけ言う）' });
-    expect(getLiveMonologue().get()).toBe('off');
-
-    sim.ctrl(YUMMY, CtrlOp.Monologue, 0); // a guest cannot undo it
-    sim.ctrl(RAI, CtrlOp.Monologue, 1);
-    await waitFor(() => getLiveMonologue().get() === 'text', 1_000, 'the owner');
-    expect(sim.heard(RAI).map(h => h.text)).toEqual(['独り言：なし（できた時の一言だけ言う）', '独り言：文字だけ']);
-    expect(sim.heard(YUMMY)).toHaveLength(2);
-    sim.ctrl(RAI, CtrlOp.Monologue, 9); // not a value
-    sim.ctrl(RAI, 77, 0); // not an op
+    await sim.speak(RAI, voicePcm(900, 1), { directed: true, speed: 10 });
+    await waitFor(() => (sim.playbacks()[0]?.audio.length ?? 0) > 0, 3_000, 'her voice');
+    sim.ctrl(YUMMY, CtrlOp.SpeechMode, 2);
     await sleep(50);
-    expect(getLiveMonologue().get()).toBe('text');
+    expect(sim.playbacks()[0]!.flushedAt).toBeNull();
+    sim.ctrl(RAI, CtrlOp.SpeechMode, 2);
+    await waitFor(() => getSpeechState().get().mode === 'silent', 1_000, 'the owner');
+    await waitFor(() => sim.playbacks()[0]!.flushedAt !== null || sim.playbacks()[0]!.endedAt !== null, 2_000, 'the cut');
   });
 
   it('STOP from anybody, even a guest, cuts what she is saying (the link is told to flush)', async () => {

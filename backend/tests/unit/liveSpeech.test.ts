@@ -183,7 +183,7 @@ describe('the Discord sink', () => {
     d.human();
     clock += 1_000;
     expect(await sink.speak(item('a'))).toEqual({ id: 'a', outcome: 'declined', reason: 'busy' });
-    expect(sink.room()).toEqual({ voice: false, humanSpeaking: false, sinceHumanMs: 1000 });
+    expect(sink.room()).toEqual({ voice: false, humanSpeaking: false, sinceHumanMs: 1000, speechMode: 'chatty', speechRate: 'normal' });
     clock += 3_000;
     expect(await sink.speak(item('b'))).toMatchObject({ outcome: 'posted' });
   });
@@ -194,13 +194,13 @@ describe('the Discord sink', () => {
     let state = { inVoice: true, humanSpeaking: true, sinceHumanMs: 700 };
     const sink = make(d, { voice: mouth({ state: () => state }), now: () => clock });
     await sink.speak(item('warm')).catch(() => null);
-    expect(sink.room()).toEqual({ voice: true, humanSpeaking: true, sinceHumanMs: 700 });
+    expect(sink.room()).toEqual({ voice: true, humanSpeaking: true, sinceHumanMs: 700, speechMode: 'chatty', speechRate: 'normal' });
     d.human();
     clock += 200;
     state = { inVoice: true, humanSpeaking: false, sinceHumanMs: 5_000 };
-    expect(sink.room()).toEqual({ voice: true, humanSpeaking: false, sinceHumanMs: 200 });
+    expect(sink.room()).toEqual({ voice: true, humanSpeaking: false, sinceHumanMs: 200, speechMode: 'chatty', speechRate: 'normal' });
     state = { inVoice: false, humanSpeaking: true, sinceHumanMs: 10 };
-    expect(sink.room()).toEqual({ voice: false, humanSpeaking: false, sinceHumanMs: 200 });
+    expect(sink.room()).toEqual({ voice: false, humanSpeaking: false, sinceHumanMs: 200, speechMode: 'chatty', speechRate: 'normal' });
   });
 
   it('reports a failure to post as failed, never as thrown', async () => {

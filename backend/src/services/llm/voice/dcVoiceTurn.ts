@@ -26,6 +26,7 @@ import type {
 import type { FillerSource } from '../../discord/voice/speechFillerStore.js';
 import type { PlaybackReport, PlaybackSession, SpeechPlayer } from '../../discord/voice/speechPlayer.js';
 import type { HeardEntry, TurnItem, TurnRunResult } from '../../discord/voice/turnQueue.js';
+import type { SpeechMode, SpeechRate, SpeechState } from '../../common/speechMode.js';
 import { voiceSentence } from '../../discord/voice/sentenceVoice.js';
 import { formatTurnLog, type TurnMetrics, type TurnPath } from '../../discord/voice/dcVoiceMetrics.js';
 import { getVoiceTimingStats, type VoiceTimingStats } from '../../discord/voice/voiceCast.js';
@@ -45,6 +46,12 @@ export interface DcVoiceTurnEnv {
    * it, gets no sound: its playback is closed as soon as it opens (a reply still being thought over when the stop came is not spoken).
    */
   silencedAt?(): number;
+  /** How she speaks now; read once at the start of a turn (a change during it takes effect from the next). Absent: chatty. */
+  speech?(): SpeechState;
+  /** Sets how she speaks (only called for the owner, who this turn confirmed through `speakerIsOwner`). */
+  setSpeech?(change: { mode?: SpeechMode; rate?: SpeechRate }, by: string): void;
+  /** Puts a line in the game's chat (the mod's `/bot_chat`); resolves whether it got there. Where a reply goes when she is silent. */
+  gameLine?(text: string): Promise<boolean>;
   /** Whether Shannon is speaking right now. */
   speakingNow(): boolean;
   /** Whether an utterance that began at `startedAt` came while Shannon was speaking or within 8 s after. */
@@ -147,6 +154,9 @@ export async function runDcVoiceTurn(env: DcVoiceTurnEnv, item: TurnItem): Promi
     heardPosted = true;
     env.showHeard({ name: item.name, text: item.text });
   };
+  const speech = env.speech?.() ?? { mode: 'chatty' as const, rate: 'normal' as const };
+  /** Silent: nothing of this turn is voiced (no filler, no sentence, no old-path voice); the reply is written in the game's chat. */
+  const silent = speech.mode === 'silent';
   const spokeAgo = env.shannonSpokeMsAgo?.(item.startedAt);
   const minecraftName = env.speakerMinecraftName?.(item.name, item.userId);
   const request: VoiceTurnRequest = {
@@ -167,8 +177,24 @@ export async function runDcVoiceTurn(env: DcVoiceTurnEnv, item: TurnItem): Promi
     speakingNow: env.speakingNow(),
     ...(spokeAgo === undefined ? {} : { shannonSpokeMsAgo: spokeAgo }),
     ...(env.situation() ? { situation: env.situation() } : {}),
+    ...(env.speech ? { speechMode: speech.mode, speechRate: speech.rate } : {}),
     sttMs: item.sttMs,
     utteranceMs: item.utteranceMs,
+  };
+
+  /**
+   * A change of how she speaks that the head asked for in this turn. It is applied when the turn's own voice is over ("OK, I'll be quiet" is
+   * said aloud, then she is silent), and only when this speaker is the owner: the head says it only for the owner, the body checks again.
+   */
+  let pendingSpeech: { mode?: SpeechMode; rate?: SpeechRate } | null = null;
+  const takeSpeech = (line: { mode?: SpeechMode; rate?: SpeechRate }) => {
+    if (!env.speakerIsOwner?.(item.userId)) { env.warn?.('turn speech line from a speaker who is not the owner: ignored'); return; }
+    pendingSpeech = { ...pendingSpeech, ...(line.mode ? { mode: line.mode } : {}), ...(line.rate ? { rate: line.rate } : {}) };
+  };
+  const applySpeech = () => {
+    const change = pendingSpeech;
+    pendingSpeech = null;
+    if (change) { try { env.setSpeech?.(change, item.userId); } catch (error) { env.warn?.(`setSpeech failed: ${error instanceof Error ? error.message : String(error)}`); } }
   };
 
   // Written from callbacks, so kept in an object (control-flow narrowing would otherwise pin these to null).
@@ -209,7 +235,7 @@ export async function runDcVoiceTurn(env: DcVoiceTurnEnv, item: TurnItem): Promi
   // A person alone in the VC will certainly be answered: start a short backchannel now, without waiting for the
   // head's decision (the head can be slow when its process is busy), and tell the head which one it was.
   let fillerQueued = false;
-  const early = env.interjection ? null : pickEarlyFiller(env, item, request.participants);
+  const early = env.interjection || silent ? null : pickEarlyFiller(env, item, request.participants);
   if (early) {
     request.fillerId = early.id;
     const writer = ensurePlayback().session.addSegment(early.text, 'filler');
@@ -256,7 +282,7 @@ export async function runDcVoiceTurn(env: DcVoiceTurnEnv, item: TurnItem): Promi
     await settleEarlyPlayback(); // the legacy path plays through the same player: let the backchannel end first
     env.signal?.removeEventListener('abort', onTurnAbort);
     try {
-      await env.legacy(item);
+      if (!silent) await env.legacy(item); // the old path only speaks: a silent she has nothing to say it with
     } catch (error) {
       env.warn?.(`legacy path failed: ${error instanceof Error ? error.message : String(error)}`);
     }
@@ -292,9 +318,48 @@ export async function runDcVoiceTurn(env: DcVoiceTurnEnv, item: TurnItem): Promi
     return { responded: false, path: 'head', settled: Promise.resolve() };
   }
 
+  /**
+   * She is silent: nothing is synthesized or played (no playback is opened, no filler); each sentence of the reply is written in the game's
+   * chat, in order (the mod's chat bubble; a person without the mod cannot read it). The `speech` and `intent` lines and the end work as
+   * they do for a spoken reply, and the lines the head wrote are all kept (nothing is cut, so there is nothing to tell it with `said`).
+   */
+  const runSilentReply = async (): Promise<DcVoiceTurnResult> => {
+    const written: string[] = [];
+    let chain: Promise<unknown> = Promise.resolve();
+    try {
+      for await (const line of open.lines) {
+        if (line.type === 'sentence') {
+          written.push(line.text);
+          const text = line.text;
+          chain = chain.then(() => env.gameLine?.(text)).catch(() => undefined);
+        } else if (line.type === 'intent') {
+          env.warn?.(`turn intent: ${line.kind} delivered=${line.delivered === true}`);
+        } else if (line.type === 'speech') {
+          takeSpeech(line);
+        } else if (line.type === 'error') {
+          state.error = { status: line.status, error: line.error };
+          break;
+        } else if (line.type === 'done') {
+          break;
+        }
+      }
+    } catch { /* the client does not throw; stay safe */ }
+    await chain;
+    cleanup();
+    env.signal?.removeEventListener('abort', onTurnAbort);
+    metrics.totalMs = now() - item.endAt;
+    metrics.outChars = written.join('').length;
+    metrics.note = state.error ? `error:${state.error.error}` : 'silent_text';
+    if (!written.length) metrics.path = 'none';
+    finishLog();
+    applySpeech();
+    return { responded: written.length > 0, path: metrics.path, settled: Promise.resolve() };
+  };
+
   await env.interjection?.decided(true); // she is stopped here (and the turn she was in told what she said), before this one speaks
   metrics.respond = true;
   postHeard(); // she answers: show what she heard, ahead of the reply's own post
+  if (silent) return await runSilentReply();
   const { session: playback, stoppedPromise } = ensurePlayback();
   if (open.decision.filler && !fillerQueued) {
     const stored = env.fillers.get(open.decision.filler.id);
@@ -328,6 +393,8 @@ export async function runDcVoiceTurn(env: DcVoiceTurnEnv, item: TurnItem): Promi
           )));
         } else if (line.type === 'intent') {
           env.warn?.(`turn intent: ${line.kind} delivered=${line.delivered === true}`);
+        } else if (line.type === 'speech') {
+          takeSpeech(line);
         } else if (line.type === 'error') {
           state.error = { status: line.status, error: line.error };
           break; // nothing after an error line is spoken
@@ -383,6 +450,7 @@ export async function runDcVoiceTurn(env: DcVoiceTurnEnv, item: TurnItem): Promi
 
   if (state.stopped) {
     const result = finalize(state.stopped);
+    applySpeech();
     return { responded: true, path: metrics.path, settled: result.settled };
   }
   // Lines are over (done / error / broken stream): no more sentences, let the audio finish.
@@ -390,6 +458,7 @@ export async function runDcVoiceTurn(env: DcVoiceTurnEnv, item: TurnItem): Promi
   playback.finish();
   const report = await stoppedPromise;
   const result = finalize(report);
+  applySpeech(); // her own words are over: now she changes
   const spokenSomething = report.segments.some(segment => segment.playedChars > 0);
   return { responded: spokenSomething || sentences.length > 0, path: metrics.path, settled: result.settled };
 }

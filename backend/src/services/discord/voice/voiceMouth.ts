@@ -10,6 +10,7 @@
  */
 import { config } from '../../../config/env.js';
 import { createLogger } from '../../../utils/logger.js';
+import { getSpeechState } from '../../common/speechMode.js';
 import { VoiceMouth } from './voiceMouthCore.js';
 
 export type {
@@ -28,6 +29,7 @@ let instance: VoiceMouth | null = null;
 export function getVoiceMouth(): VoiceMouth {
   instance ??= new VoiceMouth({
     enabled: () => config.dcVoice.enabled && config.dcVoice.mouth,
+    muted: () => getSpeechState().get().mode === 'silent',
     log: (line) => logger.info(line, 'cyan'),
   });
   return instance;

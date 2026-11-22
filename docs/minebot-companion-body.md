@@ -14,6 +14,7 @@
 | `MINEBOT_COMPANION_SERVER_VERSION` | 同上。表に無い名前の時だけ必要（`shannon-home` は表で 1.21.11） |
 | `MINEBOT_COMPANION_UI_MOD_BASE_URL` | 任意。そのワールドの UI Mod の受信サーバー（loopback）。省略時は表のポート（`shannon-home` は 8086） |
 | `MINEBOT_LIVE_SPEECH` | 任意。`on` の時だけ、心が書いた実況の一言（control の返事の `speech`、dc-live）を Discord へ出す。既定はオフ（オフなら poll に `liveRoom`・`speechReceipts` も付かない） |
+| （話し方） | env ではなく、持ち主が決める値（`backend/saves/speech_mode.json`、体が持つ）。`chatty`（独り言を声にする。`low`/`normal`/`high`）・`needed`（独り言は作らない。返事・人への問い・完了・危険だけ声）・`silent`（声なし。返事と通す kind は文字）。`liveRoom` に `speechMode`・`speechRate` を常に付ける。切り替えは MOD の設定とキー、Discord `/voice_speech`、持ち主の声（頭が `speech` 行で伝える） |
 | `MINEBOT_LIVE_DISCORD_CHANNEL` | 任意。`<guild id>:<channel id>`（数字のみ）。声のチャンネルに居ない時に一言を文字で出してよい、唯一の場所。無ければ声だけ（ボイスの口は `services/discord/voice/voiceMouth.ts`） |
 
 一部だけ設定・不正な値は「オフ」で起動し、理由（`COMPANION_BODY_CONFIG_INCOMPLETE:…` など。トークンは含まない）を警告に出す。

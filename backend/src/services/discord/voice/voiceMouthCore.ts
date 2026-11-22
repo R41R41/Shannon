@@ -72,6 +72,8 @@ export interface MouthHost {
 
 export interface VoiceMouthDeps {
   enabled: () => boolean;
+  /** True while she must make no sound at all (her way of speaking is silent): lines are turned away like after a stop by hand. */
+  muted?: () => boolean;
   now?: () => number;
   log?: (line: string) => void;
   /** Long-poll wait asked of the head. */
@@ -160,7 +162,7 @@ export class VoiceMouth {
   }
 
   /** Whether the mouth is held quiet after a stop by hand. */
-  hushed(): boolean { return this.now() < this.hushUntil; }
+  hushed(): boolean { return this.now() < this.hushUntil || this.deps.muted?.() === true; }
 
   /**
    * The voice was stopped by hand: every line that waits is closed as `interrupted`, the one being said is stopped, and for `hushMs` new lines

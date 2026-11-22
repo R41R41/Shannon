@@ -1,10 +1,16 @@
 /**
- * Stopping her voice by hand and the monologue setting: the CTRL frame, the guild session's `silence`, the spoken "be quiet", a reply that
- * was still being thought over, and how her live lines are handled in each setting. The head and the speech-to-text are fakes; the mod's
+ * Stopping her voice by hand and how she speaks: the CTRL frame, the guild session's `silence`, the spoken "be quiet", a reply that
+ * was still being thought over, and how her live lines are handled in each way of speaking. The head and the speech-to-text are fakes; the mod's
  * link is a real TCP connection.
  */
 import { afterEach, describe, expect, it } from 'vitest';
-import { LiveMonologue, monologueFromArg, monologueFromName, monologueNotice } from '../../src/services/common/liveMonologue.js';
+import {
+  SpeechStore, SPEECH_NEEDED_KINDS, speechLabel, speechModeFromArg, speechModeFromName, speechRateFromArg, speechRateFromName, readSpeechFile,
+  type SpeechState,
+} from '../../src/services/common/speechMode.js';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { isSilencePhrase } from '../../src/services/discord/voice/dcVoiceGuild.js';
 import { ModVoiceHub, type ModPerson } from '../../src/services/discord/voice/modVoiceHub.js';
 import { CtrlOp, ToBody, parseCtrl } from '../../src/services/discord/voice/modVoiceProtocol.js';
@@ -28,10 +34,11 @@ afterEach(async () => {
 
 describe('CTRL frame', () => {
   it('is 18 bytes: the uuid, the op and the arg; anything else is malformed', () => {
-    const frame = encodeCtrl(RAI, CtrlOp.Monologue, 2);
+    const frame = encodeCtrl(RAI, CtrlOp.SpeechMode, 2);
     expect(frame[4]).toBe(ToBody.CTRL);
     expect(ToBody.CTRL).toBe(0x0a);
-    expect(parseCtrl(frame.subarray(5))).toEqual({ uuid: RAI, op: 2, arg: 2 });
+    expect(parseCtrl(frame.subarray(5))).toEqual({ uuid: RAI, op: 3, arg: 2 });
+    expect(CtrlOp).toEqual({ Stop: 1, SpeechMode: 3, SpeechRate: 4 }); // 2 is retired
     expect(parseCtrl(Buffer.alloc(17))).toBeNull();
     expect(parseCtrl(Buffer.alloc(19))).toBeNull();
   });
@@ -47,10 +54,10 @@ describe('CTRL frame', () => {
     sim.send(encodeCtrl(RAI, CtrlOp.Stop, 0)); // not said HELLO yet: dropped
     sim.send(encodeHello(RAI, 'Rai1241', 0, false));
     sim.ctrl(RAI, CtrlOp.Stop, 0);
-    sim.ctrl(RAI, CtrlOp.Monologue, 1);
+    sim.ctrl(RAI, CtrlOp.SpeechRate, 1);
     sim.ctrl(RAI, 99, 7);
     await waitFor(() => got.length === 3, 1_000, 'the ctrl events');
-    expect(got).toEqual(['Rai1241 1 0', 'Rai1241 2 1', 'Rai1241 99 7']);
+    expect(got).toEqual(['Rai1241 1 0', 'Rai1241 4 1', 'Rai1241 99 7']);
   });
 });
 
@@ -63,25 +70,64 @@ describe('isSilencePhrase', () => {
   );
 });
 
-describe('liveMonologue', () => {
-  it('starts as voice, tells a listener of a change only, and maps the mod and Discord values', () => {
-    const monologue = new LiveMonologue();
+describe('speechMode', () => {
+  const tmp = () => path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'speech-')), 'saves', 'speech_mode.json');
+
+  it('starts chatty / normal, tells a listener of a change only, and keeps a rate through the other modes', () => {
+    const store = new SpeechStore();
     const seen: string[] = [];
-    monologue.onChange((mode, by) => seen.push(`${mode}:${by}`));
-    expect(monologue.get()).toBe('voice');
-    monologue.set('voice', 'a');
-    monologue.set('off', 'rai');
-    monologue.set('off', 'rai');
-    expect(seen).toEqual(['off:rai']);
-    expect([0, 1, 2, 3].map(monologueFromArg)).toEqual(['voice', 'text', 'off', null]);
-    expect(['voice', 'text', 'off', 'x', null].map(monologueFromName)).toEqual(['voice', 'text', 'off', null, null]);
-    expect(monologueNotice('text')).toBe('独り言：文字だけ');
+    store.onChange((state, by) => seen.push(`${state.mode}/${state.rate}:${by}`));
+    expect(store.get()).toEqual({ mode: 'chatty', rate: 'normal' });
+    expect(store.set({ mode: 'chatty' }, 'a')).toBe(false);
+    expect(store.set({ rate: 'high' }, 'rai')).toBe(true);
+    expect(store.set({ mode: 'silent' }, 'rai')).toBe(true);
+    expect(store.set({ mode: 'silent', rate: 'high' }, 'rai')).toBe(false);
+    expect(store.set({ mode: 'chatty' }, 'rai')).toBe(true);
+    expect(seen).toEqual(['chatty/high:rai', 'silent/high:rai', 'chatty/high:rai']);
+    expect(store.get()).toEqual({ mode: 'chatty', rate: 'high' });
+  });
+
+  it('maps the mod numbers and the Discord / head words, and words the corner label', () => {
+    expect([0, 1, 2, 3].map(speechModeFromArg)).toEqual(['chatty', 'needed', 'silent', null]);
+    expect([0, 1, 2, 3].map(speechRateFromArg)).toEqual(['low', 'normal', 'high', null]);
+    expect(['chatty', 'needed', 'silent', 'voice', null, 2].map(speechModeFromName)).toEqual(['chatty', 'needed', 'silent', null, null, null]);
+    expect(['low', 'normal', 'high', 'x'].map(speechRateFromName)).toEqual(['low', 'normal', 'high', null]);
+    expect(speechLabel('chatty', 'normal')).toBe('話し方：よく話す（ふつう）');
+    expect(speechLabel('chatty', 'low')).toBe('話し方：よく話す（少なめ）');
+    expect(speechLabel('needed', 'high')).toBe('話し方：必要な時だけ');
+    expect(speechLabel('silent', 'low')).toBe('話し方：話さない');
+    expect([...SPEECH_NEEDED_KINDS]).toEqual(['task_done', 'stuck', 'near_death', 'died']);
+  });
+
+  it('is saved at each change (version, mode and rate only) and read again after a restart', () => {
+    const file = tmp();
+    const first = new SpeechStore(file);
+    first.set({ mode: 'needed', rate: 'low' }, 'rai');
+    expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual({ version: 1, mode: 'needed', rate: 'low' });
+    expect(new SpeechStore(file).get()).toEqual({ mode: 'needed', rate: 'low' });
+    expect(fs.readdirSync(path.dirname(file))).toEqual(['speech_mode.json']); // no temporary file is left
+  });
+
+  it('goes back to the default for a missing, broken or unknown file, and keeps working when it cannot write', () => {
+    const file = tmp();
+    expect(readSpeechFile(file)).toEqual({ mode: 'chatty', rate: 'normal' });
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, '{not json');
+    expect(readSpeechFile(file)).toEqual({ mode: 'chatty', rate: 'normal' });
+    fs.writeFileSync(file, JSON.stringify({ version: 1, mode: 'loud', rate: 'high' }));
+    expect(readSpeechFile(file)).toEqual({ mode: 'chatty', rate: 'high' });
+    const warned: string[] = [];
+    fs.writeFileSync(path.join(path.dirname(file), 'a-file'), 'x'); // a directory cannot be made under a file
+    const store = new SpeechStore(path.join(path.dirname(file), 'a-file', 'speech_mode.json'), line => warned.push(line));
+    expect(store.set({ mode: 'silent' })).toBe(true);
+    expect(store.get().mode).toBe('silent');
+    expect(warned).toHaveLength(1);
   });
 });
 
-describe('live lines in each monologue setting', () => {
+describe('live lines in each way of speaking', () => {
   const item = (kind: string): LiveSpeechItem => ({ id: kind, text: 'やった', urgency: 'ordinary', expiresAt: new Date(Date.now() + 60_000).toISOString(), kind });
-  function sinkWith(mode: () => 'voice' | 'text' | 'off') {
+  function sinkWith(state: SpeechState) {
     const said: string[] = [];
     const lines: string[] = [];
     const mouth: LiveVoiceMouth = {
@@ -89,37 +135,38 @@ describe('live lines in each monologue setting', () => {
       say: ({ source }) => { said.push(source); return { id: 'm', accepted: true, done: Promise.resolve('spoken') }; },
     };
     const sink = createDiscordLiveSpeechSink({ channels: { cache: new Map() }, user: null, on: () => undefined } as never, {
-      isRunning: () => true, target: null, voice: async () => mouth, monologue: mode,
+      isRunning: () => true, target: null, voice: async () => mouth, speech: () => state,
       gameLine: async (text) => { lines.push(text); return true; },
     });
     return { sink, said, lines };
   }
 
-  it('voice: said as it always was, and the room is not marked', async () => {
-    const t = sinkWith(() => 'voice');
+  it('chatty: said as it always was, and the room says how she speaks', async () => {
+    const t = sinkWith({ mode: 'chatty', rate: 'high' });
     await sleep(5);
-    expect(t.sink.room()).toEqual({ voice: true, humanSpeaking: false, sinceHumanMs: 9_000 });
-    expect(await t.sink.speak(item('found'))).toMatchObject({ outcome: 'spoken' });
-    expect(t.said).toEqual(['minecraft:live:found']);
+    expect(t.sink.room()).toEqual({ voice: true, humanSpeaking: false, sinceHumanMs: 9_000, speechMode: 'chatty', speechRate: 'high' });
+    expect(await t.sink.speak(item('item_got'))).toMatchObject({ outcome: 'spoken' });
+    expect(t.said).toEqual(['minecraft:live:item_got']);
   });
 
-  it('text only: the head is told nobody listens (it writes the written line), the line goes to the game chat and is not voiced', async () => {
-    const t = sinkWith(() => 'text');
+  it('needed: only the kinds that are not a monologue are voiced', async () => {
+    const t = sinkWith({ mode: 'needed', rate: 'normal' });
     await sleep(5);
-    expect(t.sink.room().voice).toBe(false);
-    expect(await t.sink.speak(item('found'))).toMatchObject({ outcome: 'posted' });
+    expect(t.sink.room()).toMatchObject({ voice: true, speechMode: 'needed' });
+    expect(await t.sink.speak(item('item_got'))).toEqual({ id: 'item_got', outcome: 'declined', reason: 'muted' });
+    for (const kind of ['task_done', 'stuck', 'near_death', 'died']) expect(await t.sink.speak(item(kind))).toMatchObject({ outcome: 'spoken' });
+    expect(t.said).toEqual(['task_done', 'stuck', 'near_death', 'died'].map(kind => `minecraft:live:${kind}`));
+    expect(t.lines).toEqual([]);
+  });
+
+  it('silent: the head is told nobody listens; a kind that gets through is written in the game chat and never voiced; the rest is muted', async () => {
+    const t = sinkWith({ mode: 'silent', rate: 'low' });
+    await sleep(5);
+    expect(t.sink.room()).toMatchObject({ voice: false, speechMode: 'silent', speechRate: 'low' });
+    expect(await t.sink.speak(item('night_fell'))).toEqual({ id: 'night_fell', outcome: 'declined', reason: 'muted' });
+    expect(await t.sink.speak(item('task_done'))).toMatchObject({ outcome: 'posted' });
     expect(t.said).toEqual([]);
     expect(t.lines).toEqual(['やった']);
-  });
-
-  it('off: the head is told, an ordinary line is declined as muted, and the end of a request is still said', async () => {
-    const t = sinkWith(() => 'off');
-    await sleep(5);
-    expect(t.sink.room()).toMatchObject({ voice: true, monologue: 'off' });
-    expect(await t.sink.speak(item('found'))).toEqual({ id: 'found', outcome: 'declined', reason: 'muted' });
-    expect(await t.sink.speak(item('task_done'))).toMatchObject({ outcome: 'spoken' });
-    expect(t.said).toEqual(['minecraft:live:task_done']);
-    expect(t.lines).toEqual([]);
   });
 });
 

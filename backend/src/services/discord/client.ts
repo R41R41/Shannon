@@ -425,17 +425,28 @@ export class DiscordBot extends BaseClient {
           .setName('voice_stop')
           .setDescription('シャノンの声をいま止める（誰でも）'),
         new SlashCommandBuilder()
-          .setName('voice_monologue')
-          .setDescription('独り言を声で言う・文字だけ・なしを切り替える（持ち主だけ）')
+          .setName('voice_speech')
+          .setDescription('話し方（よく話す・必要な時だけ・話さない）と独り言の多さを切り替える（持ち主だけ）')
           .addStringOption(option =>
             option
               .setName('mode')
-              .setDescription('省くと、いまの設定を表示')
+              .setDescription('話し方。どちらも省くと、いまの設定を表示')
               .setRequired(false)
               .addChoices(
-                { name: '声で言う', value: 'voice' },
-                { name: '文字だけ', value: 'text' },
-                { name: 'なし（できた時の一言だけ言う）', value: 'off' },
+                { name: 'よく話す', value: 'chatty' },
+                { name: '必要な時だけ', value: 'needed' },
+                { name: '話さない', value: 'silent' },
+              )
+          )
+          .addStringOption(option =>
+            option
+              .setName('rate')
+              .setDescription('独り言の多さ（よく話す時だけ効く）')
+              .setRequired(false)
+              .addChoices(
+                { name: '少なめ', value: 'low' },
+                { name: 'ふつう', value: 'normal' },
+                { name: '多め', value: 'high' },
               )
           ),
         new SlashCommandBuilder()
@@ -682,9 +693,9 @@ export class DiscordBot extends BaseClient {
             }
             break;
 
-          case 'voice_monologue':
+          case 'voice_speech':
             if (interaction.isChatInputCommand()) {
-              await this.voiceManager.handleVoiceMonologue(interaction);
+              await this.voiceManager.handleVoiceSpeech(interaction);
             }
             break;
 

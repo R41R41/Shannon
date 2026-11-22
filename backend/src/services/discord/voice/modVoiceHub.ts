@@ -9,8 +9,8 @@
 import net from 'node:net';
 import { timingSafeEqual } from 'node:crypto';
 import {
-  FrameDecoder, ToBody,
-  encodeAuthOk, encodeHeard, encodePlayAudio, encodePlayEnd, encodePlayFlush, encodePlayStart, encodeState,
+  ALL_PEOPLE_UUID, FrameDecoder, ToBody,
+  encodeAuthOk, encodeHeard, encodePlayAudio, encodePlayEnd, encodePlayFlush, encodePlayStart, encodeSpeech, encodeState,
   parseAck, parseAudio, parseBye, parseCtrl, parseEnd, parseHello, parseLat, parseMode, parseStart,
   type Frame, type ModMode, type ModState,
 } from './modVoiceProtocol.js';
@@ -48,7 +48,7 @@ export interface HubEventMap {
   end: [person: ModPerson, seq: number, rms: number, flags: number];
   ack: [person: ModPerson, playId: number, playedMs: number];
   lat: [person: ModPerson, seq: number, ms: number];
-  /** A control order from the person (CtrlOp): stop the voice, set the monologue. */
+  /** A control order from the person (CtrlOp): stop the voice, set how she speaks. */
   ctrl: [person: ModPerson, op: number, arg: number];
   link: [connected: boolean];
 }
@@ -129,6 +129,9 @@ export class ModVoiceHub {
   sendState(uuid: string, state: ModState): void { this.write(encodeState(uuid, state)); }
 
   sendHeard(uuid: string, answered: boolean, reason: number, text: string): void { this.write(encodeHeard(uuid, answered, reason, text)); }
+
+  /** How she speaks now: to one person, or (uuid null) to everybody the mod server has linked. */
+  sendSpeech(uuid: string | null, mode: number, rate: number): void { this.write(encodeSpeech(uuid ?? ALL_PEOPLE_UUID, mode, rate)); }
 
   sendPlayStart(playId: number, gain: number, listeners: string[]): void { this.write(encodePlayStart(playId, gain, listeners)); }
 

@@ -1,5 +1,5 @@
 import { PermissionFlagsBits, type Client } from 'discord.js';
-import { getLiveMonologue, TASK_DONE_KIND, type MonologueMode } from '../common/liveMonologue.js';
+import { getSpeechState, isNeededKind, type SpeechState } from '../common/speechMode.js';
 import type { LiveRoom, LiveSpeechItem, LiveSpeechReceipt, LiveSpeechSink } from '../common/liveSpeech.js';
 
 /**
@@ -46,10 +46,10 @@ export function createDiscordLiveSpeechSink(client: Pick<Client, 'channels' | 'u
   isRunning(): boolean; target: LiveTextTarget | null; voice?: () => Promise<LiveVoiceMouth | null>; now?: () => number;
   /** Puts a line in the game's chat; resolves whether it got there. A line that nobody hears (no call, no mod voice) is read there. */
   gameLine?: (text: string) => Promise<boolean>;
-  /** How her live lines are handled (the owner's setting); default the shared one. */
-  monologue?: () => MonologueMode;
+  /** How she speaks (the owner's setting); default the shared one. */
+  speech?: () => SpeechState;
 }): LiveSpeechSink {
-  const monologue = parts.monologue ?? (() => getLiveMonologue().get());
+  const speech = parts.speech ?? (() => getSpeechState().get());
   const now = parts.now ?? Date.now;
   let humanAt: number | null = null, mouth: LiveVoiceMouth | null = null, loading: Promise<void> | null = null;
   const load = () => {
@@ -107,18 +107,19 @@ export function createDiscordLiveSpeechSink(client: Pick<Client, 'channels' | 'u
     room(): LiveRoom {
       const state = mouth?.state?.();
       const voiceSince = state?.inVoice ? state.sinceHumanMs : null;
-      const mode = monologue();
-      // Text only: she is told nobody listens, so the head writes the longer written line instead of a short one to say.
+      const { mode, rate } = speech();
+      // Silent: she is told nobody listens, so the head writes the longer written line instead of a short one to say.
       return {
-        voice: mode !== 'text' && state?.inVoice === true, humanSpeaking: state?.inVoice === true && state.humanSpeaking === true,
-        sinceHumanMs: earliest(voiceSince, sinceText()), ...(mode === 'off' ? { monologue: 'off' as const } : {}),
+        voice: mode !== 'silent' && state?.inVoice === true, humanSpeaking: state?.inVoice === true && state.humanSpeaking === true,
+        sinceHumanMs: earliest(voiceSince, sinceText()), speechMode: mode, speechRate: rate,
       };
     },
     async speak(item) {
       try {
-        const mode = monologue();
-        if (mode === 'off' && item.kind !== TASK_DONE_KIND) return { id: item.id, outcome: 'declined', reason: 'muted' };
-        if (mode === 'text') return await post(item);
+        const { mode } = speech();
+        // Not chatty: only the lines that are not a monologue get through (the end of a request, a request for help, a danger).
+        if (mode !== 'chatty' && !isNeededKind(item.kind)) return { id: item.id, outcome: 'declined', reason: 'muted' };
+        if (mode === 'silent') return await post(item);
         return await voice(item) ?? await post(item);
       } catch {
         return { id: item.id, outcome: 'failed', reason: 'error' };

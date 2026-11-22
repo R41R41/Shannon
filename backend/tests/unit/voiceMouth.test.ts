@@ -11,7 +11,7 @@ interface LineControl {
   finish(status: 'spoken' | 'failed', spokenText?: string): void;
 }
 
-function setup(options: { enabled?: boolean } = {}) {
+function setup(options: { enabled?: boolean; muted?: () => boolean } = {}) {
   const tracker = new SpeakerTracker();
   const state = { conversation: false, busy: false };
   const changeListeners = new Set<() => void>();
@@ -42,7 +42,7 @@ function setup(options: { enabled?: boolean } = {}) {
     },
   };
   const logs: string[] = [];
-  const mouth = new VoiceMouth({ enabled: () => options.enabled ?? true, log: line => logs.push(line), pollWaitMs: 25_000 });
+  const mouth = new VoiceMouth({ enabled: () => options.enabled ?? true, ...(options.muted ? { muted: options.muted } : {}), log: line => logs.push(line), pollWaitMs: 25_000 });
   return {
     mouth, host, tracker, state, lines, client, logs,
     notify: () => changeListeners.forEach(listener => listener()),
@@ -525,5 +525,21 @@ describe('VoiceMouth: the voice stopped by hand (silence)', () => {
     await tick(1);
     expect(t.client.mouthResult).toHaveBeenCalledWith({ id: 'q1', status: 'declined' });
     expect(t.lines).toHaveLength(0);
+  });
+
+  it('is muted while she is silent (her way of speaking): every line is turned away (the ones the head queues too), and it speaks again when that ends', async () => {
+    let muted = true;
+    const t = setup({ muted: () => muted });
+    t.mouth.attach(t.host);
+    const turned = t.mouth.say({ text: 'one', source: 'a' });
+    expect(turned).toMatchObject({ accepted: false, reason: 'hushed' });
+    expect(await turned.done).toBe('declined');
+    const item = { id: 'q2', source: 'head', priority: 'normal', maxWaitMs: 10_000, text: 'hello' } as MouthQueueItem;
+    (t.mouth as unknown as { acceptRemote(item: MouthQueueItem, client: unknown): void }).acceptRemote(item, t.client);
+    await tick(1);
+    expect(t.client.mouthResult).toHaveBeenCalledWith({ id: 'q2', status: 'declined' });
+    expect(t.lines).toHaveLength(0);
+    muted = false;
+    expect(t.mouth.say({ text: 'two', source: 'b', maxWaitMs: 60_000 }).accepted).toBe(true);
   });
 });

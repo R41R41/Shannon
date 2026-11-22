@@ -12,6 +12,7 @@
  */
 import { makeWav, pcm48kStereoTo16kMono, pcmLevelDb } from './pcm.js';
 import { BackchannelMonitor } from './backchannel.js';
+import type { SpeechMode, SpeechRate, SpeechState } from '../../common/speechMode.js';
 import { BargeInMonitor, type BargeInSettings } from './bargeIn.js';
 import { SpeakerTracker } from './speakerTracker.js';
 import { voiceSentence } from './sentenceVoice.js';
@@ -73,6 +74,12 @@ export interface DcVoiceGuildDeps {
   isDirected?: (userId: string) => boolean;
   /** How long her mouth stays quiet after a stop by hand (`silence`). Default 20 s. */
   stopHushMs?: number;
+  /** How she speaks now (the body's one value); absent: chatty. Read at the start of each turn. */
+  speech?: () => SpeechState;
+  /** Sets how she speaks, for a person the turn has confirmed as the owner. `by` is the speaker's id (the log only). */
+  setSpeech?: (change: { mode?: SpeechMode; rate?: SpeechRate }, by: string) => void;
+  /** Puts a line in the game's chat (the mod's `/bot_chat`); resolves whether it got there. Where a reply is written when she is silent. */
+  gameLine?: (text: string) => Promise<boolean>;
   loopMonitor?: EventLoopDelayLogger;
   log: (line: string) => void;
   warn: (line: string) => void;
@@ -207,7 +214,8 @@ export class DcVoiceGuildSession implements MouthHost {
         collector: this.collector,
         player: this.deps.player,
         fillers: this.deps.fillers,
-        shouldListen: this.deps.shouldListen,
+        // A silent she makes no sound at all, a backchannel included.
+        shouldListen: (userId: string) => this.deps.shouldListen(userId) && this.deps.speech?.().mode !== 'silent',
         humanCount: () => this.deps.humanIds().length,
         lastConversationAt: () => this.lastConversationAt,
         now: this.now,
@@ -257,7 +265,7 @@ export class DcVoiceGuildSession implements MouthHost {
    * drop what it holds), the mouth's waiting lines are closed and held quiet for a while, and a reply the head is still working on is not
    * spoken. Words said after this are answered as usual.
    */
-  silence(reason: 'ctrl' | 'slash' | 'voice_phrase', userId?: string): void {
+  silence(reason: 'ctrl' | 'slash' | 'voice_phrase' | 'mode', userId?: string): void {
     if (this.disposed) return;
     this.silencedAt = this.now();
     const playing = this.deps.player.current() !== null;
@@ -487,6 +495,9 @@ export class DcVoiceGuildSession implements MouthHost {
       fillers: this.deps.fillers,
       player: this.deps.player,
       silencedAt: () => this.silencedAt,
+      speech: this.deps.speech,
+      setSpeech: this.deps.setSpeech,
+      gameLine: this.deps.gameLine,
       speakingNow: () => this.deps.player.speaking() !== null,
       followsShannonTurn: (startedAt: number) => this.followsShannonTurn(startedAt),
       shannonSpokeMsAgo: (startedAt: number) => this.shannonSpokeMsAgo(startedAt),

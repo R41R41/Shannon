@@ -7,6 +7,8 @@
  *
  * Wire mirror of the API's `contracts/minecraftControlContract.ts` (`MinecraftLiveSpeech`, `MinecraftLiveSpeechReceipt`, `MinecraftLiveRoom`).
  */
+import type { SpeechMode, SpeechRate } from './speechMode.js';
+
 export interface LiveSpeechItem {
   id: string;
   text: string;
@@ -20,7 +22,7 @@ export type LiveSpeechOutcome = 'spoken' | 'posted' | 'declined' | 'failed';
 export interface LiveSpeechReceipt {
   id: string;
   outcome: LiveSpeechOutcome;
-  /** Closed words: `busy`, `expired`, `no_room`, `no_channel`, `error`, `not_in_voice`, `muted` (the monologue is off). */
+  /** Closed words: `busy`, `expired`, `no_room`, `no_channel`, `error`, `not_in_voice`, `muted` (her way of speaking does not let this line through). */
   reason?: string;
   /** The Discord conversation (`discord:<guild>:<channel>`) a posted line went into; never for a spoken one (the voice records its own). */
   conversationId?: string;
@@ -29,8 +31,8 @@ export interface LiveSpeechReceipt {
 /** The room as the body reads it: in a voice channel or not, someone speaking now, and how long since someone spoke or wrote. */
 export interface LiveRoom {
   voice: boolean; humanSpeaking: boolean; sinceHumanMs: number | null;
-  /** `off` while the monologue is off: the head writes no ordinary live lines then (only the end of a request). Left out otherwise. */
-  monologue?: 'off';
+  /** How she speaks now (the owner's choice, held by the body), always sent: the head writes no monologue unless `chatty`, and at the pace of `speechRate`. */
+  speechMode: SpeechMode; speechRate: SpeechRate;
 }
 
 export interface LiveSpeechSink {
