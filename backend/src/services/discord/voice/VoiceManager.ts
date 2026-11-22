@@ -69,7 +69,7 @@ import { createDiscordLeg } from './discordSpeechPlayer.js';
 import { ModVoiceHub, type ModPerson, type ModVoiceHubOptions } from './modVoiceHub.js';
 import { DEFAULT_MOD_VOICE_LIMITS, ModVoiceLimits } from './modVoiceLimits.js';
 import { HeardReason } from './modVoiceProtocol.js';
-import { ModVoiceRoom, type DiscordAttach } from './modVoiceRoom.js';
+import { ModVoiceRoom, canHearCall, type DiscordAttach } from './modVoiceRoom.js';
 import { VoicePeople } from './voicePeople.js';
 import { createGameSubtitle } from './gameSubtitle.js';
 import { createSpeechRecorder } from './speechRecorder.js';
@@ -987,7 +987,7 @@ export class VoiceManager implements VoiceGateway {
       leg: createDiscordLeg(audioPlayer),
       voiceChannelId,
       humanIds: () => members().filter(member => !member.user.bot).map(member => member.id),
-      hasLiveEars: (id) => { const member = members().find(candidate => candidate.id === id); return member !== undefined && !member.voice.deaf; },
+      hasLiveEars: (id) => { const member = members().find(candidate => candidate.id === id); return member !== undefined && canHearCall(member.voice); },
     };
   }
 

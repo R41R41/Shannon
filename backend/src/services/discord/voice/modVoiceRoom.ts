@@ -20,6 +20,9 @@ import { SpeechPlayer, type SpeechPlayerDeps } from './speechPlayer.js';
 import type { VoicePeople } from './voicePeople.js';
 import type { ReceiverLike } from './utteranceCollector.js';
 
+/** Whether a Discord member can hear the call: neither deafened by the server nor by themselves. */
+export const canHearCall = (voice: { deaf?: boolean | null; selfDeaf?: boolean | null }): boolean => !voice.deaf && !voice.selfDeaf;
+
 export interface DiscordAttach {
   receiver: ReceiverLike;
   /** The Discord voice channel's id. */
