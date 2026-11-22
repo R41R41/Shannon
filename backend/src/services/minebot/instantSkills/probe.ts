@@ -11,7 +11,7 @@ import { eyeOf, probeAround, probeColumn, probeGaze, probePath, probeHistory, pr
 import { handsNear } from '../utils/handHistory.js';
 import { planRoute, summarizeRoute } from '../utils/routePlan.js';
 import { routeOptionsOf } from '../utils/routeBudget.js';
-import { scanWorld } from '../utils/worldScan.js';
+import { keepProbeScan, scanWorld } from '../utils/worldScan.js';
 import { isThreatEntity, NEUTRAL_UNTIL_STRUCK } from '../utils/hostileMobHints.js';
 import { closingSpeed } from '../utils/threatTracker.js';
 import { blazeCampReport, blazeLaneReport, strongholdFramesReport } from '../utils/huntStructures.js';
@@ -283,8 +283,11 @@ export async function runProbe(bot: any, input: ProbeInput): Promise<{ success: 
     }
     case 'scan': {
       const radiusChunks = typeof input.radius === 'number' ? clampRadius(input.radius, 1, 16, 16) : undefined;
+      const startedAt = new Date().toISOString(), from = { x: bot.entity?.position?.x ?? 0, y: bot.entity?.position?.y ?? 0, z: bot.entity?.position?.z ?? 0 };
       const summary = await scanWorld(bot, { radiusChunks });
       if (!summary) return { success: false, result: '読み込み済みのチャンクを読めない（体が無いか、世界がまだ無い）', failureType: 'unavailable' };
+      // 1123: a full scan replaces the one the observation keeps (it only ever held the spawn's, however old); a radius-limited one does not.
+      if (radiusChunks === undefined) keepProbeScan(bot as never, summary, from, startedAt, new Date().toISOString());
       const { longestSliceMs: _longest, longestSliceWords: _words, ...rest } = summary;
       return answer({ v: 1, kind: 'scan', ...rest });
     }

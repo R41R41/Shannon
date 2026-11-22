@@ -7,6 +7,7 @@ import { LoopSlicer, scanLoadedCategories } from '../../src/services/minebot/uti
 import { installSpawnScan, MAX_ROWS, scanWorld } from '../../src/services/minebot/utils/worldScan.js';
 import { captureWorldObservation } from '../../src/services/minebot/cognition/worldFrame.js';
 import { runProbe } from '../../src/services/minebot/instantSkills/probe.js';
+import { drawView } from '../../src/services/minebot/instantSkills/view.js';
 import { noteHand } from '../../src/services/minebot/utils/handHistory.js';
 
 // r4 contract 1 (2026-10-22): the scan of the loaded chunks, sliced so the loop is never held long (441 chunks in about a second), and
@@ -46,12 +47,13 @@ function plain(put: Put) {
  *   chunk (0,-3): a spawner (6,30,-40), rails (y 30) x 0..11, cobwebs, and iron ore in the corridor's roof (3,33,-48), open to its air;
  *   chunk (3,3):  a nether portal (52,64,52)..(52,66,53) in obsidian.
  */
-function build(radius: number, options: { trees?: boolean } = {}) {
+function build(radius: number, options: { trees?: boolean; ironNear?: boolean } = {}) {
   const { World } = L!;
   const world = new World(null, null);
   const base = column(plain);
   const special: Record<string, any> = {
     ...(options.trees !== false ? { '1,0': column(put => { plain(put); for (let y = 64; y <= 68; y++) put(4, y, 4, 'oak_log'); for (let y = 64; y <= 66; y++) put(10, y, 10, 'birch_log'); }) } : {}),
+    ...(options.ironNear ? { '0,1': column(put => { plain(put); put(8, 50, 4, 'iron_ore'); put(9, 50, 4, 'iron_ore'); put(9, 51, 5, 'iron_ore'); }) } : {}),
     '0,2': column(put => {
       plain(put);
       put(5, 64, 5, 'bell'); put(2, 64, 2, 'red_bed'); put(3, 64, 2, 'red_bed'); put(2, 64, 9, 'white_bed'); put(3, 64, 9, 'white_bed'); put(9, 64, 2, 'chest'); put(9, 64, 9, 'barrel'); put(12, 64, 12, 'hay_block');
@@ -152,14 +154,20 @@ describe.skipIf(!L)('the scan of the loaded chunks', () => {
     expect(all).toMatch(/溶岩の溜まり 源 4 最寄り \(44,50,-27\) 北東 \d+m・下 14 上は.*覆い/u);
     expect(all).toContain('廃坑のレール（y≤60） ×12');
     // 1107b: the nearest iron ore (buried) and the nearest open to the air (the corridor's roof), with their ways.
-    expect(all).toMatch(/鉄鉱石 ×2 最寄り \(8,40,40\) 南 32m・下 24 ｜空気に面した最寄り \(3,33,-48\) 北\S* 56m・下 31/u);
-    expect(scan.text).toMatch(/空気に面した鉄鉱石が 北\S* 56m・下 31/u);
+    expect(all).toMatch(/鉄鉱石 ×2 最寄り \(8,40,40\) 南 32m・下 24 1個の塊・埋まり・56マス掘り歩き｜空気に面した最寄り \(3,33,-48\) 北\S* 56m・下 31 1個の塊・階段31段\+歩き56m/u);
+    expect(scan.text).toMatch(/鉄鉱石は2候補: 近い鉄 南 32m・下 24（1個の塊・埋まり・56マス掘り歩き。手: mine iron_ore 8,40,40 count=3）／空気に面した鉄 北\S* 56m・下 31（1個の塊・階段31段\+歩き56m。手: mine deepslate_iron_ore 3,33,-48 count=3）/u);
     // 1107b: how to reach it and what it is for.
-    expect(scan.text).toMatch(/空気に面した鉄鉱石が 北\S* 56m・下 31（石のツルハシで vertical（shaft）で y33 まで下り mine で掘る。3 個で鉄のツルハシ）/u);
+    expect(scan.text).toContain('3 個で鉄のツルハシ');
     expect(all).toMatch(/スポナー 最寄り \(6,30,-40\) 北 \d+m・下 34 近くに zombie/u);
     expect(all).toContain('ネザーポータル ×6');
     expect(scan.text).toMatch(/^読み込み済みの 81 チャンク（約 \d+m 先まで）を調べた。原木は oak が 東 13m・同じ高さ。/u);
     expect(scan.text).toContain('構造物：廃坑');
+  });
+
+  it('iron: the near vein (its size, the cells to dig) and the open one (the stairs) are both said, with the way and how far', async () => {
+    const scan = (await scanWorld(body(build(3, { ironNear: true }))))!;
+    expect(scan.rows.join('\n')).toMatch(/鉄鉱石 ×5 最寄り \(9,51,21\) .*3個の塊・埋まり・\d+マス掘り歩き｜空気に面した最寄り \(3,33,-48\)/u);
+    expect(scan.text).toMatch(/近い鉄 .*（3個の塊・埋まり.*手: mine iron_ore 9,51,21 count=3）／空気に面した鉄/u);
   });
 
   it('says what is not there: no log in the area read', async () => {
@@ -187,6 +195,31 @@ describe.skipIf(!L)('the scan of the loaded chunks', () => {
 
 describe.skipIf(!L)('the scan at a spawn, kept as world.scan', () => {
   const quick = { minWaitMs: 20, settleMs: 20, pollMs: 5 };
+
+  it('a full probe scan replaces the kept one (with its own base and time in the first row); a radius-limited one does not', async () => {
+    const bot = body(build(1), {});
+    const old = { trigger: 'login', at: '2026-10-22T04:00:00.000Z', dimension: 'overworld', center: { x: 100, y: 64, z: 100 }, text: 'old', rows: ['畑・作物 ×3'], chunks: 9, reach: 23, ms: 5 };
+    bot.worldScan = old;
+    await runProbe(bot, { kind: 'scan', radius: 1 });
+    expect(bot.worldScan).toBe(old);
+    await runProbe(bot, { kind: 'scan' });
+    expect(bot.worldScan).toMatchObject({ trigger: 'login', dimension: 'overworld', center: { x: 8, y: 64, z: 8 } });
+    expect(bot.worldScan.rows[0]).toMatch(/^走査（mc_probe・計測基点 \(8,64,8\)・開始 \S+・観測 \S+）: /u);
+    expect(bot.worldScan.rows.join('\n')).not.toContain('畑・作物 ×3');
+    expect(captureWorldObservation(bot).scan).toBe(bot.worldScan);
+  });
+
+  it('mc_view with only: the first line says how many of the kinds named are in what is drawn (none: 0, not a map of dots alone)', () => {
+    const bot = body(build(1), {});
+    const none = JSON.parse(drawView(bot, { mode: 'layers', radius: 4, only: ['wheat', 'farmland'] }).text).map as string;
+    expect(none.split('\n')[0]).toMatch(/^該当: wheat 0・farmland 0（描いた範囲 \d+ マス）/u);
+    const some = JSON.parse(drawView(bot, { mode: 'column', center: { x: 5, y: 64, z: 5 }, yFrom: 60, yTo: 66, only: ['bell'] }).text).map as string;
+    expect(some.split('\n')[0]).toMatch(/^該当: bell 0/u);
+    const bellBot = body(build(3), {});
+    const bell = JSON.parse(drawView(bellBot, { mode: 'column', center: { x: 5, y: 64, z: 37 }, yFrom: 60, yTo: 66, only: ['bell'] }).text).map as string;
+    expect(bell.split('\n')[0]).toMatch(/^該当: bell 1/u);
+    expect(JSON.parse(drawView(bot, { mode: 'layers', radius: 4 }).text).map).not.toContain('該当');
+  });
 
   it('after a spawn, once the chunks have come, one scan kept with how she came', async () => {
     const world = build(2);

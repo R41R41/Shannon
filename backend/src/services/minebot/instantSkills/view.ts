@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { CustomBot, InstantSkill } from '../types.js';
-import { bodyReader, creatureCells, drawColumn, drawLayers, drawSlice, drawTop, feetCell, walkedCells, type Cell } from '../utils/localMap.js';
+import { bodyReader, creatureCells, drawColumn, drawLayers, drawSlice, drawTop, feetCell, symbolFor, walkedCells, type Cell } from '../utils/localMap.js';
 import { mapMarkLines } from '../utils/mapMarks.js';
 
 /**
@@ -12,6 +12,8 @@ import { mapMarkLines } from '../utils/mapMarks.js';
  * The answer is JSON: { v: 1, map, landmarks? }.
  */
 const MAX_CELLS = 6000;
+/** The `only` tally reads at most this many cells (a top view of radius 32 over 25 layers is about 105,000). */
+const TALLY_MAX_READS = 150_000;
 
 class View extends InstantSkill {
   constructor(bot: CustomBot) {
@@ -51,11 +53,26 @@ export function drawView(bot: any, input: { mode?: string; center?: Cell; radius
   const draw = { read: bodyReader(bot), self: feet, trail: walkedCells(bot), creatures: creatureCells(bot, 32),
     only: kinds.size ? (name: string, symbol: string) => kinds.has(name) || kinds.has(symbol) : null };
   const lines: string[] = [];
+  /** The first line of an `only` view: how many of each kind named are in the cells drawn, and how many cells are not loaded (an empty drawing is not told from an unread one by the dots alone). */
+  const tally = (xs: [number, number], ys: [number, number], zs: [number, number]) => {
+    if (!kinds.size) return;
+    const counts = new Map([...kinds].map(kind => [kind, 0] as [string, number]));
+    let unloaded = 0, reads = 0;
+    for (let x = xs[0]; x <= xs[1]; x++) for (let z = zs[0]; z <= zs[1]; z++) for (let y = ys[0]; y <= ys[1] && reads < TALLY_MAX_READS; y++) {
+      reads++;
+      const block = draw.read(x, y, z);
+      if (!block) { unloaded++; continue; }
+      const symbol = symbolFor(block);
+      for (const kind of kinds) if (kind === block.name || kind === symbol) counts.set(kind, (counts.get(kind) ?? 0) + 1);
+    }
+    lines.unshift(`該当: ${[...counts].map(([kind, n]) => `${kind} ${n}`).join('・')}（描いた範囲 ${reads} マス${reads >= TALLY_MAX_READS ? '・数えきれず途中まで' : ''}${unloaded ? `・未読み込み ${unloaded}` : ''}）`);
+  };
   const header = (what: string) => `見る v1 ${what} 中心=(${c.x},${c.y},${c.z}) 足=(${feet.x},${feet.y},${feet.z})${kinds.size ? ` only=${[...kinds].join(',')}` : ''} 上=北`;
   if (mode === 'column') {
     const from = Math.floor(input.yFrom ?? c.y - 16), to = Math.floor(input.yTo ?? c.y + 16);
     lines.push(header(`方式=column x=${c.x} z=${c.z} y=${from}..${to}`));
     lines.push(drawColumn({ ...draw, x: c.x, z: c.z, yFrom: from, yTo: to }));
+    tally([c.x, c.x], [from, to], [c.z, c.z]);
   } else if (mode === 'slice') {
     const from = Math.floor(input.yFrom ?? c.y - 4), to = Math.floor(input.yTo ?? c.y + 4);
     if (to < from) return { ok: false, text: 'yTo は yFrom 以上にする' };
@@ -64,6 +81,7 @@ export function drawView(bot: any, input: { mode?: string; center?: Cell; radius
     const ew = input.axis === 'ew';
     lines.push(header(`方式=slice axis=${ew ? 'ew' : 'ns'} ${ew ? `x=${c.x - r}..${c.x + r} z=${c.z}` : `z=${c.z - r}..${c.z + r} x=${c.x}`} y=${from}..${to}`));
     lines.push(drawSlice({ ...draw, center: c, radius: r, yFrom: from, yTo: to, axis: ew ? 'ew' : 'ns' }));
+    tally(ew ? [c.x - r, c.x + r] : [c.x, c.x], [from, to], ew ? [c.z, c.z] : [c.z - r, c.z + r]);
   } else {
     const from = Math.floor(input.yFrom ?? (mode === 'top' ? c.y - 12 : c.y - 4)), to = Math.floor(input.yTo ?? (mode === 'top' ? c.y + 12 : c.y + 4));
     if (to < from) return { ok: false, text: 'yTo は yFrom 以上にする' };
@@ -72,9 +90,11 @@ export function drawView(bot: any, input: { mode?: string; center?: Cell; radius
       const step = area > MAX_CELLS ? 2 : 1;
       lines.push(header(`方式=top x=${c.x - r}..${c.x + r} z=${c.z - r}..${c.z + r} y=${from}..${to}${step > 1 ? ' 2×2を1マス' : ''}${mode !== 'top' ? ` （${area * (to - from + 1)} マスは多いので上から）` : ''}`));
       lines.push(drawTop({ ...draw, minX: c.x - r, maxX: c.x + r, minZ: c.z - r, maxZ: c.z + r, feetY: feet.y, top: to, bottom: from, step }));
+      tally([c.x - r, c.x + r], [from, to], [c.z - r, c.z + r]);
     } else {
       lines.push(header(`方式=layers x=${c.x - r}..${c.x + r} z=${c.z - r}..${c.z + r} y=${from}..${to}`));
       lines.push(drawLayers({ ...draw, minX: c.x - r, maxX: c.x + r, minZ: c.z - r, maxZ: c.z + r, yFrom: from, yTo: to }));
+      tally([c.x - r, c.x + r], [from, to], [c.z - r, c.z + r]);
     }
   }
   let landmarks: string[] = [];
