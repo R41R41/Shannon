@@ -75,6 +75,7 @@ import {
 } from '../../common/speechMode.js';
 import { ModVoiceRoom, canHearCall, type DiscordAttach } from './modVoiceRoom.js';
 import { VoicePeople } from './voicePeople.js';
+import { getShannonLifecycle, LIFECYCLE_TEXT, type LifecycleAction, type LifecycleNotify, type ShannonLifecycle } from '../../integration/shannonLifecycle.js';
 import { createGameSubtitle, postGameChatLine } from './gameSubtitle.js';
 import { createSpeechRecorder } from './speechRecorder.js';
 import { superviseDisconnectOnce } from './voiceReconnect.js';
@@ -98,6 +99,9 @@ export function isOwnerMinecraftName(name: string | undefined, ownerDiscordName 
 
 /** Said once, on a mod person's own screen, when no voice conversation can be started for them. */
 const NO_ROOM_TEXT = '声の会話は今つながっていません（この会話が頭に束ねられていません）。';
+
+/** Said once in the call's text channel when she goes into the game while people at the mod hold the conversation: the call is no longer listened to. */
+export const CALL_MOVED_TO_MOD_NOTICE = 'いまマイクラに入っているので、通話の声は聞いていません。話しかけるには PTT（押して話す）か、マイクラの MOD からお願いします';
 
 export interface VoiceManagerHelpers {
   getUserNickname: (user: User, guildId?: string) => string;
@@ -162,9 +166,18 @@ export class VoiceManager implements VoiceGateway {
     idle: '',
   };
 
-  constructor(client: Client, helpers: VoiceManagerHelpers) {
+  /** Her body's way into and out of the game (tests give their own). */
+  private readonly lifecycleOverride: ShannonLifecycle | null;
+  /** Whether her body is in the game now, as the watcher last said. */
+  private shannonInGame = false;
+  private unwatchLifecycle: (() => void) | null = null;
+  /** guildId -> the text channel of the room's conversation (where a notice to the call's people goes). */
+  private readonly roomTextChannels = new Map<string, string>();
+
+  constructor(client: Client, helpers: VoiceManagerHelpers, options: { lifecycle?: ShannonLifecycle } = {}) {
     this.client = client;
     this.helpers = helpers;
+    this.lifecycleOverride = options.lifecycle ?? null;
     this.modHubOptions = {
       port: config.dcVoice.modPort ?? 8093,
       token: () => process.env.MINEBOT_API_TOKEN ?? '',
@@ -974,6 +987,7 @@ export class VoiceManager implements VoiceGateway {
     const room = this.modRooms.get(guildId);
     this.dcSessions.delete(guildId);
     this.modRooms.delete(guildId);
+    this.roomTextChannels.delete(guildId);
     session?.dispose();
     room?.dispose();
   }
@@ -1110,8 +1124,9 @@ export class VoiceManager implements VoiceGateway {
       },
       humanIds: () => room.humanIds(),
       dedupEnabled: () => room.hasModPeople(),
+      // While her body is in the game and people at the mod hold the conversation, the call's open microphones are not listened to (push-to-talk is).
       shouldListen: (userId) => room.isModActive(userId)
-        || (room.hasDiscord() && this.getVoiceMode(guildId) !== 'minebot' && (openMic || this.activeVoiceUsers.get(guildId) === userId)),
+        || (room.hasDiscord() && this.getVoiceMode(guildId) !== 'minebot' && ((openMic && !room.shannonSuppressesOpenMic()) || this.activeVoiceUsers.get(guildId) === userId)),
       player: room.player,
       minecraftName: (displayName, userId) => (userId ? room.minecraftNameOf(userId) : undefined) ?? minecraftNameOf(displayName),
       isOwner: (userId) => isOwnerMinecraftName(room.minecraftNameOf(userId)),
@@ -1137,7 +1152,9 @@ export class VoiceManager implements VoiceGateway {
       warn: (line) => logger.warn(line),
     });
     room.bindSession(session);
+    room.setShannonInGame(this.shannonInGame);
     this.modRooms.set(guildId, room);
+    this.roomTextChannels.set(guildId, textChannelId);
     return { room, session };
   }
 
@@ -1153,6 +1170,7 @@ export class VoiceManager implements VoiceGateway {
     if (overrides.token) this.modHubOptions.token = overrides.token;
     if (this.modPort !== null) return this.modPort;
     this.watchSpeech();
+    this.watchLifecycle();
     try {
       this.modPort = await this.modHub.listen();
       logger.info(`[ModVoice] listening for the UI mod on 127.0.0.1:${this.modPort}`, 'cyan');
@@ -1169,6 +1187,8 @@ export class VoiceManager implements VoiceGateway {
     this.modPort = null;
     this.unwatchSpeech?.();
     this.unwatchSpeech = null;
+    this.unwatchLifecycle?.();
+    this.unwatchLifecycle = null;
     await this.modHub.close();
   }
 
@@ -1201,6 +1221,45 @@ export class VoiceManager implements VoiceGateway {
     });
   }
 
+  private lifecycle(): ShannonLifecycle { return this.lifecycleOverride ?? getShannonLifecycle(); }
+
+  /** Starts reading whether her body is in the game and follows it (see `onShannonInGame`). */
+  private watchLifecycle(): void {
+    this.unwatchLifecycle?.();
+    const lifecycle = this.lifecycle();
+    this.unwatchLifecycle = lifecycle.onInGame((inGame) => this.onShannonInGame(inGame));
+    lifecycle.start();
+    if (lifecycle.inGame() !== this.shannonInGame) this.onShannonInGame(lifecycle.inGame());
+  }
+
+  /**
+   * Her body went into / out of the game. Every room is told; in a room where people at the mod hold the conversation, what the call's open
+   * microphones were saying is let go, and the call's people are told once (in text, never in voice) how to talk to her now. Leaving needs nothing:
+   * the rooms listen to their call again by themselves. She stays in the Discord call all the while.
+   */
+  private onShannonInGame(inGame: boolean): void {
+    if (this.shannonInGame === inGame) return;
+    this.shannonInGame = inGame;
+    for (const room of this.modRooms.values()) room.setShannonInGame(inGame);
+    if (!inGame) return;
+    for (const [guildId, room] of this.modRooms) {
+      if (!room.shannonSuppressesOpenMic()) continue;
+      this.dcSessions.get(guildId)?.dropOpenMicSpeech();
+      if (room.discordHumanCount() > 0) void this.postCallNotice(guildId, CALL_MOVED_TO_MOD_NOTICE);
+    }
+  }
+
+  private async postCallNotice(guildId: string, text: string): Promise<void> {
+    const channelId = this.roomTextChannels.get(guildId);
+    if (!channelId) return;
+    try {
+      const channel = this.client.channels.cache.get(channelId);
+      if (channel?.isTextBased() && 'send' in channel) await (channel as TextChannel).send(text);
+    } catch (error) {
+      logger.warn(`[ModVoice] could not post the notice to ${channelId}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
   /** The current way she speaks, to one person at the mod, or (uuid null) to everybody. */
   private sendSpeechTo(uuid: string | null, state: SpeechState = getSpeechState().get()): void {
     this.modHub.sendSpeech(uuid, speechModeToArg(state.mode), speechRateToArg(state.rate));
@@ -1219,6 +1278,10 @@ export class VoiceManager implements VoiceGateway {
       for (const session of sessions) session?.silence('ctrl', person.id ?? person.uuid);
       return;
     }
+    if (op === CtrlOp.Login || op === CtrlOp.Logout) {
+      this.onModLifecycleCtrl(person, op === CtrlOp.Login ? 'login' : 'logout', arg);
+      return;
+    }
     if (op !== CtrlOp.SpeechMode && op !== CtrlOp.SpeechRate) return;
     const mode = op === CtrlOp.SpeechMode ? speechModeFromArg(arg) : null;
     const rate = op === CtrlOp.SpeechRate ? speechRateFromArg(arg) : null;
@@ -1232,6 +1295,45 @@ export class VoiceManager implements VoiceGateway {
     const changed = speech.set({ ...(mode ? { mode } : {}), ...(rate ? { rate } : {}) }, person.id ?? person.uuid);
     if (changed) logger.info(`[ModVoice] speech ${JSON.stringify(speech.get())} set by ${person.name}`, 'cyan');
     else this.sendSpeechTo(person.uuid); // unchanged: no broadcast happened, so the sender still gets the answer
+  }
+
+  /**
+   * CTRL 0x10 / 0x11 (arg 0): the owner at the mod asks her body to go into / out of the game. Anybody else is told so on their own screen and
+   * nothing happens. The head decides and runs it; this person is told how it goes (HEARD 0x11 on the way, 0x12 at the end).
+   */
+  private onModLifecycleCtrl(person: ModPerson, action: LifecycleAction, arg: number): void {
+    if (arg !== 0) return;
+    if (!isOwnerMinecraftName(person.name)) {
+      logger.info(`[ShannonLifecycle] request ${action} via=mod name=${person.name} result=owner_only`, 'cyan');
+      this.modHub.sendHeard(person.uuid, false, HeardReason.LifecycleDone, LIFECYCLE_TEXT.ownerOnly);
+      return;
+    }
+    const notify: LifecycleNotify = (done, text) => {
+      this.modHub.sendHeard(person.uuid, false, done ? HeardReason.LifecycleDone : HeardReason.LifecycleProgress, text);
+    };
+    void this.lifecycle().request({ action, via: 'mod', actor: person.name, requestId: person.uuid, notify })
+      .catch(error => logger.warn(`[ShannonLifecycle] request failed: ${error instanceof Error ? error.message : String(error)}`));
+  }
+
+  /** `/minecraft_body`: the owner only. The answer is private to them: first the reply, then a follow-up for each later line (up to the end). */
+  async handleMinecraftBody(interaction: ChatInputCommandInteraction): Promise<void> {
+    if (!isVoiceCastOwner(config.shannonCoreBridge.bindingsJson, interaction.user.id)) {
+      await interaction.reply({ content: LIFECYCLE_TEXT.ownerOnly, ephemeral: true });
+      return;
+    }
+    const value = interaction.options.getString('action', true);
+    if (value !== 'login' && value !== 'logout') {
+      await interaction.reply({ content: LIFECYCLE_TEXT.notReady.login, ephemeral: true });
+      return;
+    }
+    await interaction.deferReply({ ephemeral: true });
+    let replied = false;
+    const notify: LifecycleNotify = (_done, text) => {
+      const send = replied ? interaction.followUp({ content: text, ephemeral: true }) : interaction.editReply({ content: text });
+      replied = true;
+      void send.catch(error => logger.warn(`[ShannonLifecycle] could not answer the command: ${error instanceof Error ? error.message : String(error)}`));
+    };
+    await this.lifecycle().request({ action: value, via: 'discord_slash', actor: interaction.user.id, requestId: interaction.id, notify });
   }
 
   /** The owner's turn asked for a change of how she speaks (a voice request through the head). The speaker was confirmed as the owner by the turn. */

@@ -5,10 +5,12 @@
  * listeners at once (`FanOutPlayer`). The conversation session (`DcVoiceGuildSession`) is built on those two and does not know which side a
  * person is on. Discord comes and goes (`attachDiscord`, `detachDiscord`) while the room and its conversation stay; a mod person is admitted
  * when the mod says HELLO and released at BYE. This class also decides who hears her where:
- *   - a person at the mod who is in the Discord call with working ears hears her in Discord, not twice;
+ *   - a person at the mod who is in the Discord call with working ears hears her in Discord, not twice (except while she is in the game, below);
  *   - everybody else at the mod (not in the call, or deaf in it) hears her through the mod;
  *   - nobody to hear: the mouth is not attached, so a line is turned away rather than voiced for nobody.
- * An empty room (no call, nobody at the mod) is closed after `idleCloseMs`.
+ * While her body is in the game and somebody here uses the mod's voice, the conversation moves to the mod (`shannonSuppressesOpenMic`): the call's
+ * open microphones are not listened to (push-to-talk still is), and she is heard through the mod by everybody who can, in the call only by
+ * those who cannot. An empty room (no call, nobody at the mod) is closed after `idleCloseMs`.
  */
 import type { ModPerson, ModVoiceHub } from './modVoiceHub.js';
 import { HeardReason, type ModState } from './modVoiceProtocol.js';
@@ -67,6 +69,7 @@ export class ModVoiceRoom {
   private readonly members = new Map<string, string>();
   private idleTimer: NodeJS.Timeout | null = null;
   private disposed = false;
+  private shannonInGame = false;
   private readonly offs: Array<() => void> = [];
 
   constructor(private readonly options: ModVoiceRoomOptions) {
@@ -91,7 +94,7 @@ export class ModVoiceRoom {
       end: (playId) => hub.sendPlayEnd(playId),
       flush: (playId) => hub.sendPlayFlush(playId),
     };
-    this.fan = new FanOutPlayer({ mod: out, discordHumans: () => this.discord?.humanIds().length ?? 0, sink: options.sink });
+    this.fan = new FanOutPlayer({ mod: out, discordHumans: () => (this.shannonSuppressesOpenMic() ? this.discordOnlyHumans() : this.discord?.humanIds().length ?? 0), sink: options.sink });
     this.player = new SpeechPlayer({ port: this.fan.port, createResource: this.fan.createResource, ...(options.taps ?? {}) });
     this.offs.push(this.player.onSpeakingChange((speaking) => {
       const state: ModState = speaking ? 3 : 0;
@@ -179,6 +182,33 @@ export class ModVoiceRoom {
 
   hasModPeople(): boolean { return this.members.size > 0; }
 
+  /** Somebody here has the mod's voice on (mode not off): the conversation can move to the mod. */
+  hasModVoicePeople(): boolean {
+    for (const uuid of this.members.keys()) if ((this.options.hub.person(uuid)?.mode ?? 0) !== 0) return true;
+    return false;
+  }
+
+  // ── her body in the game ──────────────────────────────────────────────────
+
+  /** Whether her body is in the game server now (the watcher's flag; the room reads it live). */
+  setShannonInGame(inGame: boolean): void { this.shannonInGame = inGame; }
+
+  /**
+   * The call's open microphones are not listened to: she is in the game and somebody in this room has the mod's voice on. Only this room: a room
+   * with nobody at the mod keeps listening to its call as before (nobody could hear it otherwise).
+   */
+  shannonSuppressesOpenMic(): boolean { return this.shannonInGame && this.hasModVoicePeople(); }
+
+  /** The people in the Discord call who are not heard through the mod (they have no mod voice on). */
+  discordOnlyHumans(): number {
+    const viaMod = new Set<string>();
+    for (const [uuid, id] of this.members) if ((this.options.hub.person(uuid)?.mode ?? 0) !== 0) viaMod.add(id);
+    return (this.discord?.humanIds() ?? []).filter(id => !viaMod.has(id)).length;
+  }
+
+  /** How many people are in the Discord call (not bots). */
+  discordHumanCount(): number { return this.discord?.humanIds().length ?? 0; }
+
   /** The mod's own name for this id (a Minecraft name), when it is a mod person of this room. */
   minecraftNameOf(id: string): string | undefined {
     const uuid = this.uuidOf(id);
@@ -213,7 +243,7 @@ export class ModVoiceRoom {
     for (const [uuid, id] of this.members) {
       const person = this.options.hub.person(uuid);
       if (!person || person.mode === 0) continue;
-      if (this.discord?.hasLiveEars(id)) continue; // she is heard in the call
+      if (!this.shannonSuppressesOpenMic() && this.discord?.hasLiveEars(id)) continue; // she is heard in the call (not while the conversation has moved to the mod)
       ids.push(id);
     }
     return ids;

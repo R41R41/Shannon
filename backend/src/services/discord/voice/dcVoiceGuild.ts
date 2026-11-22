@@ -275,6 +275,14 @@ export class DcVoiceGuildSession implements MouthHost {
     this.deps.log(`[DcVoice] silence reason=${reason}${userId ? ` user=${userId}` : ''} playing=${playing}`);
   }
 
+  /** She has just gone into the game and the call's open microphones are no longer listened to: what is being collected from them is let go (push-to-talk and the mod go on). */
+  dropOpenMicSpeech(): number {
+    if (this.disposed) return 0;
+    const dropped = this.collector.dropUnlistened();
+    if (dropped > 0) this.deps.log(`[DcVoice] open-mic speech dropped: ${dropped}`);
+    return dropped;
+  }
+
   /** Whether something of hers is playing or the mouth has lines waiting (a spoken "be quiet" only counts then). */
   soundsNow(): boolean { return this.deps.player.current() !== null; }
 

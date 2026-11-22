@@ -72,3 +72,17 @@ export async function startConfiguredMinecraftLifecycle(): Promise<void> {
   operator.start();
 }
 export function stopConfiguredMinecraftLifecycle(): void { operator?.stop(); operator = null; }
+
+/**
+ * Where and how the body asks the head for a join / leave: the companion body's address and the same token file the operator above uses
+ * (not the companion client: it exists only while she is in the game). null when the companion body is not configured or the token cannot be read.
+ */
+export async function lifecycleHeadLink(): Promise<{ url: string; token: string } | null> {
+  const { CONFIG } = await import('../minebot/config/MinebotConfig.js');
+  const settings = CONFIG.COMPANION_BODY;
+  if (!settings.enabled) return null;
+  try {
+    const token = fs.readFileSync(settings.tokenFile, 'utf8').trim();
+    return token ? { url: settings.url, token } : null;
+  } catch { return null; }
+}

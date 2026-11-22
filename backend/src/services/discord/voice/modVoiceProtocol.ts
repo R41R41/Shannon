@@ -35,8 +35,12 @@ export const FromBody = {
 export type ModMode = 0 | 1 | 2;
 export type ModState = 0 | 1 | 2 | 3;
 
-/** HEARD `reason` (answered = 0): why a heard sentence got no answer. 0x10 is the notice that no voice conversation can start. */
-export const HeardReason = { NotAddressed: 0, Dropped: 1, RateLimited: 2, NoRoom: 0x10, Notice: 0x10 } as const;
+/**
+ * HEARD `reason` (answered = 0): why a heard sentence got no answer. 0x10 is the notice that no voice conversation can start. 0x11 and 0x12
+ * carry the progress and the end of a join / leave of her body (the text is Japanese, written here). They are HEARD reasons, a different
+ * number space from CTRL's 0x10 / 0x11 (join / leave): never mix the two.
+ */
+export const HeardReason = { NotAddressed: 0, Dropped: 1, RateLimited: 2, NoRoom: 0x10, Notice: 0x10, LifecycleProgress: 0x11, LifecycleDone: 0x12 } as const;
 
 export interface Frame { kind: number; body: Buffer }
 
@@ -94,8 +98,11 @@ export interface AckMsg { uuid: string; playId: number; playedMs: number }
 export interface LatMsg { uuid: string; seq: number; ms: number }
 export interface CtrlMsg { uuid: string; op: number; arg: number }
 
-/** CTRL `op`: 1 stops what she says now (arg 0); 3 sets how she speaks (arg 0 chatty, 1 needed, 2 silent); 4 sets how often (arg 0 low, 1 normal, 2 high). 2 is retired and never reused. */
-export const CtrlOp = { Stop: 1, SpeechMode: 3, SpeechRate: 4 } as const;
+/**
+ * CTRL `op`: 1 stops what she says now (arg 0); 3 sets how she speaks (arg 0 chatty, 1 needed, 2 silent); 4 sets how often (arg 0 low, 1 normal,
+ * 2 high); 0x10 asks her body to join the game server and 0x11 to leave it (arg 0). 2 is retired and never reused; 0x10..0x1F are for join / leave.
+ */
+export const CtrlOp = { Stop: 1, SpeechMode: 3, SpeechRate: 4, Login: 0x10, Logout: 0x11 } as const;
 
 const asMode = (value: number): ModMode | null => (value === 0 || value === 1 || value === 2 ? value : null);
 

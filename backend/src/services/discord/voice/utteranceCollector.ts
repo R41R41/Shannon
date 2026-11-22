@@ -150,6 +150,23 @@ export class UtteranceCollector {
 
   isCollecting(userId: string): boolean { return this.active.has(userId); }
 
+  /**
+   * Lets go of the collections of people who are no longer listened to (`shouldCollect` is false for them now): what they were saying is not
+   * answered. Others (push-to-talk, the mod) go on. Returns how many were dropped.
+   */
+  dropUnlistened(): number {
+    let dropped = 0;
+    for (const collection of [...this.active.values()]) {
+      if (this.options.shouldCollect(collection.userId)) continue;
+      collection.closed = true;
+      this.active.delete(collection.userId);
+      try { collection.stream.destroy(); } catch { /* already gone */ }
+      this.options.onDiscard?.({ userId: collection.userId, durationMs: 0, reason: 'cancelled' });
+      dropped += 1;
+    }
+    return dropped;
+  }
+
   private begin(userId: string): void {
     if (this.active.has(userId)) return;
     let stream: StreamLike;

@@ -425,6 +425,19 @@ export class DiscordBot extends BaseClient {
           .setName('voice_stop')
           .setDescription('シャノンの声をいま止める（誰でも）'),
         new SlashCommandBuilder()
+          .setName('minecraft_body')
+          .setDescription('シャノンの体をマイクラのサーバーへ入れる・出す（持ち主だけ）')
+          .addStringOption(option =>
+            option
+              .setName('action')
+              .setDescription('入るか出るか')
+              .setRequired(true)
+              .addChoices(
+                { name: '入る', value: 'login' },
+                { name: '出る', value: 'logout' },
+              )
+          ),
+        new SlashCommandBuilder()
           .setName('voice_speech')
           .setDescription('話し方（よく話す・必要な時だけ・話さない）と独り言の多さを切り替える（持ち主だけ）')
           .addStringOption(option =>
@@ -690,6 +703,12 @@ export class DiscordBot extends BaseClient {
           case 'voice_stop':
             if (interaction.isChatInputCommand()) {
               await this.voiceManager.handleVoiceStop(interaction);
+            }
+            break;
+
+          case 'minecraft_body':
+            if (interaction.isChatInputCommand()) {
+              await this.voiceManager.handleMinecraftBody(interaction);
             }
             break;
 

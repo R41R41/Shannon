@@ -38,7 +38,7 @@ describe('CTRL frame', () => {
     expect(frame[4]).toBe(ToBody.CTRL);
     expect(ToBody.CTRL).toBe(0x0a);
     expect(parseCtrl(frame.subarray(5))).toEqual({ uuid: RAI, op: 3, arg: 2 });
-    expect(CtrlOp).toEqual({ Stop: 1, SpeechMode: 3, SpeechRate: 4 }); // 2 is retired
+    expect(CtrlOp).toEqual({ Stop: 1, SpeechMode: 3, SpeechRate: 4, Login: 0x10, Logout: 0x11 }); // 2 is retired
     expect(parseCtrl(Buffer.alloc(17))).toBeNull();
     expect(parseCtrl(Buffer.alloc(19))).toBeNull();
   });
