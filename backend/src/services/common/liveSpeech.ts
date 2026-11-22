@@ -20,14 +20,18 @@ export type LiveSpeechOutcome = 'spoken' | 'posted' | 'declined' | 'failed';
 export interface LiveSpeechReceipt {
   id: string;
   outcome: LiveSpeechOutcome;
-  /** Closed words: `busy`, `expired`, `no_room`, `no_channel`, `error`, `not_in_voice`. */
+  /** Closed words: `busy`, `expired`, `no_room`, `no_channel`, `error`, `not_in_voice`, `muted` (the monologue is off). */
   reason?: string;
   /** The Discord conversation (`discord:<guild>:<channel>`) a posted line went into; never for a spoken one (the voice records its own). */
   conversationId?: string;
 }
 
 /** The room as the body reads it: in a voice channel or not, someone speaking now, and how long since someone spoke or wrote. */
-export interface LiveRoom { voice: boolean; humanSpeaking: boolean; sinceHumanMs: number | null }
+export interface LiveRoom {
+  voice: boolean; humanSpeaking: boolean; sinceHumanMs: number | null;
+  /** `off` while the monologue is off: the head writes no ordinary live lines then (only the end of a request). Left out otherwise. */
+  monologue?: 'off';
+}
 
 export interface LiveSpeechSink {
   room(): LiveRoom;

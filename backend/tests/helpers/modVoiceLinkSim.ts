@@ -59,6 +59,10 @@ export function encodeLat(uuid: string, seq: number, ms: number): Buffer {
   return encodeFrame(ToBody.LAT, Buffer.concat([uuidToBuffer(uuid), tail]));
 }
 
+export function encodeCtrl(uuid: string, op: number, arg: number): Buffer {
+  return encodeFrame(ToBody.CTRL, Buffer.concat([uuidToBuffer(uuid), Buffer.from([op, arg])]));
+}
+
 // ── body -> mod server: parsers ──
 
 export interface PlayStartMsg { playId: number; gain: number; listeners: string[] }
@@ -168,6 +172,8 @@ export class ModLinkSim {
   setMode(uuid: string, mode: ModMode, micOk = true): void { this.send(encodeModeChange(uuid, mode, micOk)); }
 
   bye(uuid: string): void { this.send(encodeBye(uuid)); }
+
+  ctrl(uuid: string, op: number, arg = 0): void { this.send(encodeCtrl(uuid, op, arg)); }
 
   /** START, the audio in bundles, END. Resolves with when the START and the END were sent. */
   async speak(uuid: string, pcm: Buffer, options: SpeakOptions = {}): Promise<{ seq: number; startSentAt: number; endSentAt: number }> {

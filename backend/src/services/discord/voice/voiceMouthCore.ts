@@ -45,13 +45,13 @@ export interface MouthSayInput {
 export interface MouthSayResult {
   id: string;
   accepted: boolean;
-  reason?: 'disabled' | 'not_in_voice' | 'rate_limited' | 'duplicate' | 'invalid';
+  reason?: 'disabled' | 'not_in_voice' | 'rate_limited' | 'duplicate' | 'invalid' | 'hushed';
   done: Promise<MouthDone>;
 }
 
 export interface MouthLineHandle {
   done: Promise<{ status: 'spoken' | 'stopped' | 'failed'; spokenText: string }>;
-  stop(reason: 'human_speech'): void;
+  stop(reason: 'human_speech' | 'manual'): void;
 }
 
 export interface MouthHost {
@@ -112,6 +112,9 @@ export class VoiceMouth {
   private entries: Entry[] = [];
   private sequence = 0;
   private speaking: Entry | null = null;
+  private speakingHandle: MouthLineHandle | null = null;
+  /** Until this time lines are turned away (the voice was stopped by hand). */
+  private hushUntil = 0;
   private acceptedLog: Entry[] = [];
   private readonly spokenAtBySource = new Map<string, number>();
   private lastLineEnd = 0;
@@ -136,6 +139,7 @@ export class VoiceMouth {
     });
     try {
       if (!this.deps.enabled()) return reject('disabled');
+      if (this.hushed()) return reject('hushed');
       const host = this.pickHost();
       if (!host) return reject('not_in_voice');
       return this.accept(input, id, host, false) ?? reject('invalid');
@@ -153,6 +157,19 @@ export class VoiceMouth {
     if (!host) return { inVoice: false, humanSpeaking: false, sinceHumanMs: null };
     const since = host.tracker.sinceAnyoneMs();
     return { inVoice: true, humanSpeaking: since === 0, sinceHumanMs: since };
+  }
+
+  /** Whether the mouth is held quiet after a stop by hand. */
+  hushed(): boolean { return this.now() < this.hushUntil; }
+
+  /**
+   * The voice was stopped by hand: every line that waits is closed as `interrupted`, the one being said is stopped, and for `hushMs` new lines
+   * (here and from the head's queue) are turned away as `declined`, so the line that was cut does not start again a few seconds later.
+   */
+  silence(hushMs: number): void {
+    this.hushUntil = Math.max(this.hushUntil, this.now() + Math.max(0, hushMs));
+    for (const entry of [...this.entries]) if (entry.state !== 'speaking') this.settle(entry, 'interrupted');
+    try { this.speakingHandle?.stop('manual'); } catch { /* the line may already be over */ }
   }
 
   setSituation(input: { text: string; ttlMs?: number }): void {
@@ -370,6 +387,7 @@ export class VoiceMouth {
 
   private speak(entry: Entry, host: MouthHost): void {
     this.speaking = entry;
+    this.speakingHandle = null;
     entry.state = 'speaking';
     const text = entry.text!;
     let handle: MouthLineHandle;
@@ -380,6 +398,7 @@ export class VoiceMouth {
       this.settle(entry, 'dropped_busy');
       return;
     }
+    this.speakingHandle = handle;
     // Rule 3: anybody starting to talk stops this line.
     const off = host.tracker.on('start', () => handle.stop('human_speech'));
     void handle.done
@@ -390,6 +409,7 @@ export class VoiceMouth {
         this.lastLineEnd = ended;
         if (result.status !== 'failed') this.spokenAtBySource.set(entry.source, ended);
         this.speaking = null;
+        this.speakingHandle = null;
         const at = new Date(ended).toISOString();
         if (result.status === 'spoken') {
           this.settle(entry, 'spoken');
@@ -459,6 +479,7 @@ export class VoiceMouth {
     const host = this.pickHost();
     if (!this.deps.enabled()) return report('disabled');
     if (!host) return report('not_in_voice');
+    if (this.hushed()) return report('declined');
     const input: MouthSayInput = {
       source: item.source,
       priority: item.priority,
@@ -478,6 +499,7 @@ function reasonToDone(reason: NonNullable<MouthSayResult['reason']>): MouthDone 
   switch (reason) {
     case 'disabled': return 'disabled';
     case 'not_in_voice': return 'not_in_voice';
+    case 'hushed': return 'declined';
     default: return 'dropped_busy';
   }
 }

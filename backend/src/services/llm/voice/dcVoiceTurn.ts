@@ -40,6 +40,11 @@ export interface DcVoiceTurnEnv {
   voiceStats?: Pick<VoiceTimingStats, 'recordReply' | 'recordSynthesis'>;
   fillers: FillerSource;
   player: Pick<SpeechPlayer, 'open'>;
+  /**
+   * When the voice was last stopped by hand (ms on `now`; 0 or absent: never). A turn that began before it, or whose words were over before
+   * it, gets no sound: its playback is closed as soon as it opens (a reply still being thought over when the stop came is not spoken).
+   */
+  silencedAt?(): number;
   /** Whether Shannon is speaking right now. */
   speakingNow(): boolean;
   /** Whether an utterance that began at `startedAt` came while Shannon was speaking or within 8 s after. */
@@ -113,6 +118,7 @@ function sleep(ms: number): Promise<void> {
 
 export async function runDcVoiceTurn(env: DcVoiceTurnEnv, item: TurnItem): Promise<DcVoiceTurnResult> {
   const now = env.now ?? Date.now;
+  const turnStartedAt = now();
   const requestId = env.newRequestId?.() ?? randomUUID();
   const metrics: TurnMetrics = {
     id: requestId.slice(0, 8),
@@ -189,6 +195,8 @@ export async function runDcVoiceTurn(env: DcVoiceTurnEnv, item: TurnItem): Promi
       return report;
     });
     pb.ref = { session, stoppedPromise };
+    const silencedAt = env.silencedAt?.() ?? 0;
+    if (silencedAt > 0 && (silencedAt >= turnStartedAt || silencedAt >= item.endAt)) session.stop('manual');
     return pb.ref;
   };
   /** The head will not (or cannot) say anything more: let an early backchannel finish, then move on. */

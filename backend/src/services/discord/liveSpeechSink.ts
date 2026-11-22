@@ -1,4 +1,5 @@
 import { PermissionFlagsBits, type Client } from 'discord.js';
+import { getLiveMonologue, TASK_DONE_KIND, type MonologueMode } from '../common/liveMonologue.js';
 import type { LiveRoom, LiveSpeechItem, LiveSpeechReceipt, LiveSpeechSink } from '../common/liveSpeech.js';
 
 /**
@@ -45,7 +46,10 @@ export function createDiscordLiveSpeechSink(client: Pick<Client, 'channels' | 'u
   isRunning(): boolean; target: LiveTextTarget | null; voice?: () => Promise<LiveVoiceMouth | null>; now?: () => number;
   /** Puts a line in the game's chat; resolves whether it got there. A line that nobody hears (no call, no mod voice) is read there. */
   gameLine?: (text: string) => Promise<boolean>;
+  /** How her live lines are handled (the owner's setting); default the shared one. */
+  monologue?: () => MonologueMode;
 }): LiveSpeechSink {
+  const monologue = parts.monologue ?? (() => getLiveMonologue().get());
   const now = parts.now ?? Date.now;
   let humanAt: number | null = null, mouth: LiveVoiceMouth | null = null, loading: Promise<void> | null = null;
   const load = () => {
@@ -103,10 +107,18 @@ export function createDiscordLiveSpeechSink(client: Pick<Client, 'channels' | 'u
     room(): LiveRoom {
       const state = mouth?.state?.();
       const voiceSince = state?.inVoice ? state.sinceHumanMs : null;
-      return { voice: state?.inVoice === true, humanSpeaking: state?.inVoice === true && state.humanSpeaking === true, sinceHumanMs: earliest(voiceSince, sinceText()) };
+      const mode = monologue();
+      // Text only: she is told nobody listens, so the head writes the longer written line instead of a short one to say.
+      return {
+        voice: mode !== 'text' && state?.inVoice === true, humanSpeaking: state?.inVoice === true && state.humanSpeaking === true,
+        sinceHumanMs: earliest(voiceSince, sinceText()), ...(mode === 'off' ? { monologue: 'off' as const } : {}),
+      };
     },
     async speak(item) {
       try {
+        const mode = monologue();
+        if (mode === 'off' && item.kind !== TASK_DONE_KIND) return { id: item.id, outcome: 'declined', reason: 'muted' };
+        if (mode === 'text') return await post(item);
         return await voice(item) ?? await post(item);
       } catch {
         return { id: item.id, outcome: 'failed', reason: 'error' };

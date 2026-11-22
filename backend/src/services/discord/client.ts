@@ -422,6 +422,23 @@ export class DiscordBot extends BaseClient {
               .setRequired(false)
           ),
         new SlashCommandBuilder()
+          .setName('voice_stop')
+          .setDescription('シャノンの声をいま止める（誰でも）'),
+        new SlashCommandBuilder()
+          .setName('voice_monologue')
+          .setDescription('独り言を声で言う・文字だけ・なしを切り替える（持ち主だけ）')
+          .addStringOption(option =>
+            option
+              .setName('mode')
+              .setDescription('省くと、いまの設定を表示')
+              .setRequired(false)
+              .addChoices(
+                { name: '声で言う', value: 'voice' },
+                { name: '文字だけ', value: 'text' },
+                { name: 'なし（できた時の一言だけ言う）', value: 'off' },
+              )
+          ),
+        new SlashCommandBuilder()
           .setName('voice_mode')
           .setDescription('音声モードを切り替える（chat / minebot）')
           .addStringOption(option =>
@@ -656,6 +673,18 @@ export class DiscordBot extends BaseClient {
           case 'voice_cast':
             if (interaction.isChatInputCommand()) {
               await this.voiceManager.handleVoiceCast(interaction);
+            }
+            break;
+
+          case 'voice_stop':
+            if (interaction.isChatInputCommand()) {
+              await this.voiceManager.handleVoiceStop(interaction);
+            }
+            break;
+
+          case 'voice_monologue':
+            if (interaction.isChatInputCommand()) {
+              await this.voiceManager.handleVoiceMonologue(interaction);
             }
             break;
 

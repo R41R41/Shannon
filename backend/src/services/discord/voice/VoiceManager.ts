@@ -68,7 +68,8 @@ import { EventLoopDelayLogger } from './dcVoiceMetrics.js';
 import { createDiscordLeg } from './discordSpeechPlayer.js';
 import { ModVoiceHub, type ModPerson, type ModVoiceHubOptions } from './modVoiceHub.js';
 import { DEFAULT_MOD_VOICE_LIMITS, ModVoiceLimits } from './modVoiceLimits.js';
-import { HeardReason } from './modVoiceProtocol.js';
+import { CtrlOp, HeardReason } from './modVoiceProtocol.js';
+import { getLiveMonologue, monologueFromArg, monologueFromName, monologueNotice, MONOLOGUE_OWNER_ONLY_NOTICE } from '../../common/liveMonologue.js';
 import { ModVoiceRoom, canHearCall, type DiscordAttach } from './modVoiceRoom.js';
 import { VoicePeople } from './voicePeople.js';
 import { createGameSubtitle } from './gameSubtitle.js';
@@ -175,6 +176,7 @@ export class VoiceManager implements VoiceGateway {
     });
     this.modHub.on('hello', (person) => this.onModHello(person));
     this.modHub.on('mode', (person) => this.onModMode(person));
+    this.modHub.on('ctrl', (person, op, arg) => this.onModCtrl(person, op, arg));
     registerVoiceGateway(this);
   }
 
@@ -1120,6 +1122,7 @@ export class VoiceManager implements VoiceGateway {
       mouth: config.dcVoice.mouth ? getVoiceMouth() : null,
       backchannel: config.dcVoice.backchannel,
       bargeIn: config.dcVoice.bargeIn,
+      stopHushMs: config.dcVoice.stopHushMs,
       isDirected: (userId) => room.modReceiver.isDirected(userId),
       loopMonitor: VoiceManager.dcLoopMonitor,
       log: (line) => logger.info(line, 'cyan'),
@@ -1171,6 +1174,56 @@ export class VoiceManager implements VoiceGateway {
 
   private onModMode(person: ModPerson): void {
     if (person.mode !== 0 && !this.modOwnerOf(person.uuid)) void this.admitModPerson(person);
+  }
+
+  /**
+   * A control order from a person at the mod. STOP (anybody; the person need not be in a room or have the mode on) stops her voice in their
+   * room, else in every room. MONOLOGUE (the owner only, decided here by the Minecraft name the mod gave) sets how her live lines are handled,
+   * and the person is told by a notice when it changed or was refused (a mod sends its setting at every connect, which is not a change).
+   * An op this body does not know is ignored.
+   */
+  private onModCtrl(person: ModPerson, op: number, arg: number): void {
+    if (op === CtrlOp.Stop) {
+      const room = this.modOwnerOf(person.uuid);
+      const sessions = room ? [this.dcSessions.get(room.guildId)] : [...this.dcSessions.values()];
+      for (const session of sessions) session?.silence('ctrl', person.id ?? person.uuid);
+      return;
+    }
+    if (op !== CtrlOp.Monologue) return;
+    const mode = monologueFromArg(arg);
+    if (!mode) return;
+    const monologue = getLiveMonologue();
+    if (mode === monologue.get()) return;
+    if (!isOwnerMinecraftName(person.name)) {
+      this.modHub.sendHeard(person.uuid, false, HeardReason.Notice, MONOLOGUE_OWNER_ONLY_NOTICE);
+      return;
+    }
+    monologue.set(mode, person.id ?? person.uuid);
+    logger.info(`[ModVoice] monologue ${mode} set by ${person.name}`, 'cyan');
+    this.modHub.sendHeard(person.uuid, false, HeardReason.Notice, monologueNotice(mode));
+  }
+
+  /** `/voice_stop`: anybody may stop her voice (it only makes her quiet). */
+  async handleVoiceStop(interaction: ChatInputCommandInteraction): Promise<void> {
+    const guildId = interaction.guildId;
+    const sessions = guildId && this.dcSessions.has(guildId) ? [this.dcSessions.get(guildId)] : [...this.dcSessions.values()];
+    for (const session of sessions) session?.silence('slash', interaction.user.id);
+    await interaction.reply({ content: '止めました。', ephemeral: true });
+  }
+
+  /** `/voice_monologue`: the owner only; with no mode it shows the current one. */
+  async handleVoiceMonologue(interaction: ChatInputCommandInteraction): Promise<void> {
+    if (!isVoiceCastOwner(config.shannonCoreBridge.bindingsJson, interaction.user.id)) {
+      await interaction.reply({ content: MONOLOGUE_OWNER_ONLY_NOTICE, ephemeral: true });
+      return;
+    }
+    const monologue = getLiveMonologue();
+    const mode = monologueFromName(interaction.options.getString('mode'));
+    if (mode) {
+      monologue.set(mode, interaction.user.id);
+      logger.info(`[DcVoice] monologue ${mode} set by ${interaction.user.id}`, 'cyan');
+    }
+    await interaction.reply({ content: monologueNotice(monologue.get()), ephemeral: true });
   }
 
   /** Puts a person at the mod into a room (the first one starts it when no call has). Never throws. */

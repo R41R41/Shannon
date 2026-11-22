@@ -65,12 +65,14 @@ export interface DcVoiceGuildDeps {
   /** Whether two microphones in the room may have heard the same voice (a person at the mod is in it); with none, every utterance stands alone. */
   dedupEnabled?: () => boolean;
   /** The mouth, or null when it is switched off. */
-  mouth: { attach(host: MouthHost): () => void; getSituation(): string | undefined } | null;
+  mouth: { attach(host: MouthHost): () => void; getSituation(): string | undefined; silence?(hushMs: number): void; queuedCount?(): number } | null;
   backchannel: boolean;
   /** How readily a voice over her reply makes her quieter (the numbers; see `BargeInMonitor`), and how long a new turn waits for the one she was cut out of. */
   bargeIn?: BargeInSettings & { orderWaitMs?: number };
   /** Whether the person is speaking with the talk key held now (meant for her): their voice makes her quieter at once, without the first 0.8 s. */
   isDirected?: (userId: string) => boolean;
+  /** How long her mouth stays quiet after a stop by hand (`silence`). Default 20 s. */
+  stopHushMs?: number;
   loopMonitor?: EventLoopDelayLogger;
   log: (line: string) => void;
   warn: (line: string) => void;
@@ -83,6 +85,16 @@ export interface DcVoiceGuildDeps {
 interface SpeechSpan { start: number; end: number | null }
 
 const FOLLOW_WINDOW_MS = 8_000;
+const DEFAULT_STOP_HUSH_MS = 20_000;
+
+/** Words that mean "stop talking" and nothing else (the whole utterance; "stop" / "止まって" are left out: they mean stop the work). */
+const SILENCE_PHRASE = /^(?:黙って|だまって|黙れ|だまれ|静かに|しずかに|うるさい|声を止めて|しゃべるのやめて|喋るのやめて|しゃべらないで|喋らないで)(?:ください|くれ|よ|ね)*$/u;
+
+/** Whether an utterance is only a spoken "be quiet" (see `SILENCE_PHRASE`); a longer sentence that merely starts with one is not. */
+export function isSilencePhrase(text: string): boolean {
+  const plain = text.normalize('NFKC').replace(/[\s\p{P}\p{S}ー〜~]/gu, '').replace(/^(?:ちょっと|ねえ|ねぇ|シャノン)+/u, '');
+  return plain.length > 0 && SILENCE_PHRASE.test(plain);
+}
 
 export class DcVoiceGuildSession implements MouthHost {
   readonly guildId: string;
@@ -108,6 +120,7 @@ export class DcVoiceGuildSession implements MouthHost {
   private readonly dedup: RoomDedup;
   private detachMouth: (() => void) | null = null;
   private audience = true;
+  private silencedAt = 0;
 
   constructor(private readonly deps: DcVoiceGuildDeps) {
     this.guildId = deps.guildId;
@@ -239,6 +252,23 @@ export class DcVoiceGuildSession implements MouthHost {
     }
   }
 
+  /**
+   * Stops her voice now (the mod's key, `/voice_stop`, a spoken "be quiet"): what plays is cut (`player.stop('manual')`; the mod is told to
+   * drop what it holds), the mouth's waiting lines are closed and held quiet for a while, and a reply the head is still working on is not
+   * spoken. Words said after this are answered as usual.
+   */
+  silence(reason: 'ctrl' | 'slash' | 'voice_phrase', userId?: string): void {
+    if (this.disposed) return;
+    this.silencedAt = this.now();
+    const playing = this.deps.player.current() !== null;
+    this.deps.player.stop('manual');
+    this.deps.mouth?.silence?.(this.deps.stopHushMs ?? DEFAULT_STOP_HUSH_MS);
+    this.deps.log(`[DcVoice] silence reason=${reason}${userId ? ` user=${userId}` : ''} playing=${playing}`);
+  }
+
+  /** Whether something of hers is playing or the mouth has lines waiting (a spoken "be quiet" only counts then). */
+  soundsNow(): boolean { return this.deps.player.current() !== null; }
+
   /** Resolves when all work started so far (STT, turns, drains) has settled. Tests. */
   async idle(): Promise<void> {
     while (this.background.size > 0) await Promise.allSettled([...this.background]);
@@ -322,6 +352,12 @@ export class DcVoiceGuildSession implements MouthHost {
       // Her own voice coming back through the person's speakers is not a turn: it is not answered (and does not reach the head).
       // Words over a reply that is still being spoken are an 'overlap': the head decides whether they are for her, and her stopping follows.
       // An utterance made with the talk key held is meant for her, so it is never taken for her own voice.
+      if (isSilencePhrase(result.text) && (this.soundsNow() || (this.deps.mouth?.queuedCount?.() ?? 0) > 0)) {
+        this.deps.log(`[DcVoice] silence phrase user=${utterance.userId} chars=${result.text.length}`);
+        this.barge?.settle({ userId: utterance.userId, closedAt: utterance.closedAt });
+        this.silence('voice_phrase', utterance.userId);
+        return;
+      }
       const settled = this.barge?.settle({
         userId: utterance.userId, closedAt: utterance.closedAt, startedAt: utterance.startedAt, endAt: utterance.endAt, text: result.text,
       });
@@ -450,6 +486,7 @@ export class DcVoiceGuildSession implements MouthHost {
       client: this.deps.client,
       fillers: this.deps.fillers,
       player: this.deps.player,
+      silencedAt: () => this.silencedAt,
       speakingNow: () => this.deps.player.speaking() !== null,
       followsShannonTurn: (startedAt: number) => this.followsShannonTurn(startedAt),
       shannonSpokeMsAgo: (startedAt: number) => this.shannonSpokeMsAgo(startedAt),

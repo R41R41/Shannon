@@ -306,6 +306,8 @@ export const config = {
     modPort: Math.max(1, parseInt(optional('SHANNON_DC_VOICE_MOD_PORT', '8093'), 10) || 8093),
     /** Which guild the mod's voice joins when the call is not there to say it and several conversations are bound (a Discord guild id). Empty: the one that is bound. */
     modGuild: optional('SHANNON_DC_VOICE_MOD_GUILD', '').trim(),
+    /** How long (ms) her mouth stays quiet after the voice was stopped by hand (the mod's key, `/voice_stop`, a word like "be quiet"). A number, not a switch. */
+    stopHushMs: Math.max(0, parseInt(optional('SHANNON_DC_VOICE_STOP_HUSH_MS', '20000'), 10) || 20_000),
     /** Most people at the mod who may speak at once. */
     modMaxTalkers: Math.max(1, parseInt(optional('SHANNON_DC_VOICE_MOD_MAX_TALKERS', '4'), 10) || 4),
     /** Seconds of one person's voice taken in a minute; past it that person rests for a minute. */

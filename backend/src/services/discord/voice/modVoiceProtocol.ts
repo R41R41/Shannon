@@ -15,6 +15,7 @@
  *   0x07 END    uuid, u32 seq, u16 rms, u8 flags (bit0 cancelled)   0x88 HEARD  uuid, u8 answered, u8 reason, text
  *   0x08 ACK    uuid, u32 playId, u32 playedMs
  *   0x09 LAT    uuid, u32 seq, u32 ms
+ *   0x0A CTRL   uuid, u8 op (1 stop the voice, 2 monologue), u8 arg
  *
  * mode: 0 off, 1 push to talk, 2 always listening. state: 0 idle, 1 listening (being transcribed), 2 thinking, 3 speaking.
  */
@@ -23,7 +24,7 @@ export const MOD_PROTO = 1;
 export const MOD_MAX_FRAME_BYTES = 64 * 1024;
 
 export const ToBody = {
-  AUTH: 0x01, HELLO: 0x02, MODE: 0x03, BYE: 0x04, START: 0x05, AUDIO: 0x06, END: 0x07, ACK: 0x08, LAT: 0x09,
+  AUTH: 0x01, HELLO: 0x02, MODE: 0x03, BYE: 0x04, START: 0x05, AUDIO: 0x06, END: 0x07, ACK: 0x08, LAT: 0x09, CTRL: 0x0A,
 } as const;
 
 export const FromBody = {
@@ -34,7 +35,7 @@ export type ModMode = 0 | 1 | 2;
 export type ModState = 0 | 1 | 2 | 3;
 
 /** HEARD `reason` (answered = 0): why a heard sentence got no answer. 0x10 is the notice that no voice conversation can start. */
-export const HeardReason = { NotAddressed: 0, Dropped: 1, RateLimited: 2, NoRoom: 0x10 } as const;
+export const HeardReason = { NotAddressed: 0, Dropped: 1, RateLimited: 2, NoRoom: 0x10, Notice: 0x10 } as const;
 
 export interface Frame { kind: number; body: Buffer }
 
@@ -90,6 +91,10 @@ export interface AudioMsg { uuid: string; seq: number; pcm: Buffer }
 export interface EndMsg { uuid: string; seq: number; rms: number; flags: number }
 export interface AckMsg { uuid: string; playId: number; playedMs: number }
 export interface LatMsg { uuid: string; seq: number; ms: number }
+export interface CtrlMsg { uuid: string; op: number; arg: number }
+
+/** CTRL `op`: 1 stops what she says now (arg 0), 2 sets the monologue (arg 0 voice, 1 text only, 2 none). */
+export const CtrlOp = { Stop: 1, Monologue: 2 } as const;
 
 const asMode = (value: number): ModMode | null => (value === 0 || value === 1 || value === 2 ? value : null);
 
@@ -137,6 +142,10 @@ export function parseAck(body: Buffer): AckMsg | null {
 
 export function parseLat(body: Buffer): LatMsg | null {
   return body.length === 24 ? { uuid: uuidToString(body), seq: body.readUInt32BE(16), ms: body.readUInt32BE(20) } : null;
+}
+
+export function parseCtrl(body: Buffer): CtrlMsg | null {
+  return body.length === 18 ? { uuid: uuidToString(body), op: body[16]!, arg: body[17]! } : null;
 }
 
 // ── body -> mod server: encoders ────────────────────────────────────────────

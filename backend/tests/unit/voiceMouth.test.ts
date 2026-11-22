@@ -491,3 +491,39 @@ describe('VoiceMouth: state()', () => {
     expect(t.mouth.state().inVoice).toBe(false);
   });
 });
+
+describe('VoiceMouth: the voice stopped by hand (silence)', () => {
+  it('closes the lines that wait as interrupted, stops the one being said, and turns new lines away until the hush is over', async () => {
+    const t = setup();
+    t.mouth.attach(t.host);
+    const first = t.mouth.say({ text: 'one', source: 'a' });
+    await tick(1);
+    expect(t.lines).toHaveLength(1);
+    const waiting = t.mouth.say({ text: 'two', source: 'b', maxWaitMs: 60_000 });
+    t.mouth.silence(20_000);
+    expect(t.lines[0]!.stopped).toBe(true);
+    expect(await first.done).toBe('interrupted');
+    expect(await waiting.done).toBe('interrupted');
+    expect(t.mouth.queuedCount()).toBe(0);
+    expect(t.mouth.hushed()).toBe(true);
+    const turned = t.mouth.say({ text: 'three', source: 'c' });
+    expect(turned).toMatchObject({ accepted: false, reason: 'hushed' });
+    expect(await turned.done).toBe('declined');
+    await tick(19_000);
+    expect(t.mouth.hushed()).toBe(true);
+    await tick(1_100);
+    expect(t.mouth.hushed()).toBe(false);
+    expect(t.mouth.say({ text: 'four', source: 'd', maxWaitMs: 60_000 }).accepted).toBe(true);
+  });
+
+  it('declines what the head queues during the hush and reports it', async () => {
+    const t = setup();
+    t.mouth.attach(t.host);
+    t.mouth.silence(5_000);
+    const item = { id: 'q1', source: 'head', priority: 'normal', maxWaitMs: 10_000, text: 'hello' } as MouthQueueItem;
+    (t.mouth as unknown as { acceptRemote(item: MouthQueueItem, client: unknown): void }).acceptRemote(item, t.client);
+    await tick(1);
+    expect(t.client.mouthResult).toHaveBeenCalledWith({ id: 'q1', status: 'declined' });
+    expect(t.lines).toHaveLength(0);
+  });
+});
