@@ -117,6 +117,28 @@ SHANNON_DC_VOICE_FILLER=off
 - 戻し方は `SHANNON_DC_VOICE` を外して再起動。
 - 実装: `services/discord/voice/`（`dcVoiceGuild.ts`、`utteranceCollector.ts`、`turnQueue.ts`、`bargeIn.ts`、`speechPlayer.ts`、`voiceMouth*.ts`）、`services/llm/voice/dcVoiceTurn.ts`、`services/llm/voice/dcVoiceStt.ts`、`services/integration/shannonCoreVoiceClient.ts`。テスト: `tests/unit/dcVoice*.test.ts`、`voiceMouth.test.ts`、`shannonCoreVoiceClient.test.ts`。
 
+## Discord の通話なしで、UI Mod から声で話す（mod-voice、既定は `SHANNON_DC_VOICE` に従う）
+
+`SHANNON_DC_VOICE=on` の時、体は 127.0.0.1 の TCP（既定 8093）で UI Mod のサーバー側の接続を待つ。マイクラの中の人が MOD のマイク（押して話す／常に聞く）で話すと、
+Discord の通話に入っていなくても、通話と同じ声の会話（聞き取り・頭・声・割り込み・独り言）が動く。返事・独り言・完了の一言は、MOD の人に声と字幕で届く。
+MOD が全く繋がっていない間は、上の dc-voice の動きから何も変わらない（口を開けて待つだけ）。
+
+- 新しい env（どれも数か文字列で、入切ではない。`config/env.ts` の `dcVoice`）:
+  - `SHANNON_DC_VOICE_MOD_PORT`（整数、既定 8093）: MOD のサーバー側が繋ぐ口。127.0.0.1 にだけ結ぶ。使用中なら記録を残して MOD の声だけ使えない（Discord の声はそのまま）。
+  - `SHANNON_DC_VOICE_MOD_GUILD`（Discord の guild ID、既定は空）: 通話がなく、頭に束ねられた会話が複数ある時に、MOD の声が入る guild。空なら、通話のある guild、次に束ねられた最初の会話。
+  - `SHANNON_DC_VOICE_MOD_MAX_TALKERS`（整数、既定 4）: 同時に話せる MOD の人数。
+  - `SHANNON_DC_VOICE_MOD_VOICED_SEC_PER_MIN`（整数、既定 40、最小 5）: 1 人が 1 分に出せる声の秒数。超えたらその人は 60 秒休む。
+- 認証: 最初の枠（AUTH）に、体の `MINEBOT_API_TOKEN`（MOD の `backendToken` と同じ値。32 文字以上・空白なし）を入れる。合わなければ切る。新しい接続が古い接続に代わる。
+- 枠: `u32 長さ（kind 以降のバイト数）、u8 kind、本文`、数は big-endian。MOD→体は AUTH 0x01・HELLO 0x02・MODE 0x03・BYE 0x04・START 0x05・AUDIO 0x06（16 kHz モノ PCM）・END 0x07・ACK 0x08・LAT 0x09、
+  体→MOD は AUTH_OK 0x81・STATE 0x82・PLAY_START 0x83・PLAY_AUDIO 0x84（24 kHz モノ PCM、50 ms ずつ実時間）・PLAY_END 0x85・PLAY_FLUSH 0x86・HEARD 0x88。実物の並びは `tests/unit/modVoiceProtocol.test.ts`、定義は `modVoiceProtocol.ts`。
+- 人の同定: マイクラ名を体の表（`DISCORD_TO_MINECRAFT_NAMES`）と guild のメンバーに当てて Discord の ID を使い、見つからなければ `mc:<UUID>`。頭へ渡す `speakerMinecraftName` は MOD の名前そのまま。
+- 押して話した発話は `directed: true` を付けて頭へ渡す（旧形は本文の `directed`、一頭形は `presence.directed`）。頭の側が名前なしでも答える。
+- 聞き手: 通話にいて耳が生きている人には通話で、それ以外の MOD の人（通話にいない・耳を塞いでいる）には MOD で鳴らす。誰も聞く人がいない間は、独り言（mouth）を `not_in_voice` で受けない。
+- 同じ人が Discord と MOD の両方で話しても、MOD で話している間は Discord の入力を取らない（二重に聞こえない）。同じ声を 2 台のマイクが拾った時は、大きい方を残す。
+- 部屋は通話がなくても作る（MOD の最初の HELLO で始まる）。通話は後から付け外しし、部屋は作り直さない。MOD の人も通話もない状態が 10 分続いたら閉じる。
+- 実装: `services/discord/voice/` の `modVoiceProtocol.ts`・`modVoiceHub.ts`・`modVoiceReceiver.ts`・`compositeReceiver.ts`・`fanOutPlayer.ts`・`modVoiceRoom.ts`・`voicePeople.ts`・`modVoiceLimits.ts`・`roomDedup.ts`。
+  テスト: `tests/unit/modVoice*.test.ts`・`fanOutPlayer.test.ts`・`compositeReceiver.test.ts`（試験用の MOD 側は `tests/helpers/modVoiceLinkSim.ts`）。
+
 ## 頭は 1 つ（one head、2026-10-20、既定は切）
 
 `SHANNON_ONE_HEAD=on` の時、この体は Discord の耳と口だけになる。文字のメッセージは全部（束縛の有無、持ち主かどうかに関係なく）、

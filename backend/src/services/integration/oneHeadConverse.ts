@@ -20,6 +20,8 @@ export interface ConverseTurn {
     participants: string[];
     heard?: Array<{ userId: string; name: string; text: string; at: string }>;
     followsShannonTurn?: boolean;
+    /** She was spoken to on purpose (the speaker pressed the talk key): she answers without being named. Present only when true. */
+    directed?: boolean;
     speakingNow?: boolean;
     /** Ms since she last finished speaking (0: speaking now): the head's follow-up window (SHANNON_ADDRESSED). */
     shannonSpokeMsAgo?: number;

@@ -69,6 +69,8 @@ import { createDiscordConversationTransport } from './conversationTransport.js';
 import { registerDiscordConversationTransport } from '../common/discordConversationPort.js';
 import { registerLiveSpeechSink } from '../common/liveSpeech.js';
 import { createDiscordLiveSpeechSink, liveTextTarget } from './liveSpeechSink.js';
+import { postGameChatLine } from './voice/gameSubtitle.js';
+import { CONFIG as MINEBOT_CONFIG } from '../minebot/config/MinebotConfig.js';
 import { acceptsDiscordMessage } from './messageAcceptance.js';
 import { relayDiscordReactions } from './reactionRelay.js';
 import { sendShannonCoreDiscordReaction } from '../integration/configuredShannonCoreBridge.js';
@@ -154,7 +156,11 @@ export class DiscordBot extends BaseClient {
     registerDiscordConversationTransport(createDiscordConversationTransport(this.client, () => this.status === 'running'));
     // Her live lines about her Minecraft body (session dc-live): off unless MINEBOT_LIVE_SPEECH=on.
     if (config.minebotLive.speech) {
-      registerLiveSpeechSink(createDiscordLiveSpeechSink(this.client, { isRunning: () => this.status === 'running', target: liveTextTarget(config.minebotLive.discordChannel) }));
+      registerLiveSpeechSink(createDiscordLiveSpeechSink(this.client, {
+        isRunning: () => this.status === 'running',
+        target: liveTextTarget(config.minebotLive.discordChannel),
+        gameLine: (text) => postGameChatLine(MINEBOT_CONFIG.UI_MOD_BASE_URL, text),
+      }));
     }
 
     this.voiceManager = new VoiceManager(this.client, {

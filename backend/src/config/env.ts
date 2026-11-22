@@ -298,6 +298,18 @@ export const config = {
      */
     recordDir: optional('SHANNON_DC_VOICE_RECORD_DIR', '').trim(),
     recordMaxMb: Math.max(1, parseInt(optional('SHANNON_DC_VOICE_RECORD_MAX_MB', '500'), 10) || 500),
+    /**
+     * Voice from the UI mod, with no Discord call needed (mod-voice). The mod's server side connects to this port on 127.0.0.1 and says who
+     * speaks; she answers back through the same link. All numbers, none a switch (the mod's own mode, off / push to talk / always, is a setting
+     * of each person). Only used while SHANNON_DC_VOICE is on.
+     */
+    modPort: Math.max(1, parseInt(optional('SHANNON_DC_VOICE_MOD_PORT', '8093'), 10) || 8093),
+    /** Which guild the mod's voice joins when the call is not there to say it and several conversations are bound (a Discord guild id). Empty: the one that is bound. */
+    modGuild: optional('SHANNON_DC_VOICE_MOD_GUILD', '').trim(),
+    /** Most people at the mod who may speak at once. */
+    modMaxTalkers: Math.max(1, parseInt(optional('SHANNON_DC_VOICE_MOD_MAX_TALKERS', '4'), 10) || 4),
+    /** Seconds of one person's voice taken in a minute; past it that person rests for a minute. */
+    modVoicedSecPerMin: Math.max(5, parseInt(optional('SHANNON_DC_VOICE_MOD_VOICED_SEC_PER_MIN', '40'), 10) || 40),
   },
 
   groq: {

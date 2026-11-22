@@ -55,15 +55,22 @@ import { sendLongMessage } from '../utils.js';
 import { deliverDiscordMessageToLlm, type DiscordInboundMessage } from '../../runtime/llmInboundDispatch.js';
 import { dispatchMinebotVoiceChat } from '../../runtime/minebotInboundRegistry.js';
 import { registerVoiceGateway, type VoiceGateway } from '../../runtime/voiceGateway.js';
+import { liveTextTarget } from '../liveSpeechSink.js';
 import { config } from '../../../config/env.js';
 import { notifyUiModVoiceTranscript } from '../../minebot/integration/uiModVoice.js';
 import { CONFIG as MINEBOT_CONFIG } from '../../minebot/config/MinebotConfig.js';
 import { VoicepeakClient } from '../../voicepeak/client.js';
 import { getConfiguredShannonCoreVoiceClient } from '../../integration/configuredShannonCoreVoiceClient.js';
+import type { ShannonCoreVoiceClient } from '../../integration/shannonCoreVoiceClient.js';
 import { createDcVoiceStt, type DcVoiceStt } from '../../llm/voice/dcVoiceStt.js';
 import { DcVoiceGuildSession, type DcVoiceGuildDeps } from './dcVoiceGuild.js';
 import { EventLoopDelayLogger } from './dcVoiceMetrics.js';
-import { createDiscordSpeechPlayer } from './discordSpeechPlayer.js';
+import { createDiscordLeg } from './discordSpeechPlayer.js';
+import { ModVoiceHub, type ModPerson, type ModVoiceHubOptions } from './modVoiceHub.js';
+import { DEFAULT_MOD_VOICE_LIMITS, ModVoiceLimits } from './modVoiceLimits.js';
+import { HeardReason } from './modVoiceProtocol.js';
+import { ModVoiceRoom, type DiscordAttach } from './modVoiceRoom.js';
+import { VoicePeople } from './voicePeople.js';
 import { createGameSubtitle } from './gameSubtitle.js';
 import { createSpeechRecorder } from './speechRecorder.js';
 import { superviseDisconnectOnce } from './voiceReconnect.js';
@@ -78,6 +85,9 @@ export function minecraftNameOf(displayName: string, table: Record<string, strin
   const own = (key: string) => (Object.prototype.hasOwnProperty.call(table, key) ? table[key] : undefined);
   return own(name) ?? own(name.toLowerCase());
 }
+
+/** Said once, on a mod person's own screen, when no voice conversation can be started for them. */
+const NO_ROOM_TEXT = '声の会話は今つながっていません（この会話が頭に束ねられていません）。';
 
 export interface VoiceManagerHelpers {
   getUserNickname: (user: User, guildId?: string) => string;
@@ -117,6 +127,14 @@ export class VoiceManager implements VoiceGateway {
   // dc-voice (SHANNON_DC_VOICE=on): per-guild conversation through the head. Absent => the legacy path below.
   private dcSessions: Map<string, DcVoiceGuildSession> = new Map();
   private dcGeneration: Map<string, number> = new Map();
+  // mod-voice: people at the UI mod speak and hear through a TCP link, with or without a Discord call. One room per guild (`dcSessions` holds its session).
+  private modRooms: Map<string, ModVoiceRoom> = new Map();
+  private modRoomStarting: Promise<ModVoiceRoom | null> | null = null;
+  private lastTextChannels: Map<string, string> = new Map(); // guildId -> the text channel a head-served call last used
+  private modPort: number | null = null;
+  private readonly modHubOptions: ModVoiceHubOptions;
+  private readonly modHub: ModVoiceHub;
+  private readonly modLimits: ModVoiceLimits;
   private legacyReceivers = new WeakSet<object>();
 
   private static readonly VOICE_TEXT_CHANNELS_PATH = path.resolve(
@@ -137,6 +155,20 @@ export class VoiceManager implements VoiceGateway {
   constructor(client: Client, helpers: VoiceManagerHelpers) {
     this.client = client;
     this.helpers = helpers;
+    this.modHubOptions = {
+      port: config.dcVoice.modPort ?? 8093,
+      token: () => process.env.MINEBOT_API_TOKEN ?? '',
+      log: (line) => logger.info(line, 'cyan'),
+      warn: (line) => logger.warn(line),
+    };
+    this.modHub = new ModVoiceHub(this.modHubOptions);
+    this.modLimits = new ModVoiceLimits({
+      ...DEFAULT_MOD_VOICE_LIMITS,
+      maxTalkers: config.dcVoice.modMaxTalkers ?? DEFAULT_MOD_VOICE_LIMITS.maxTalkers,
+      voicedMsPerMin: (config.dcVoice.modVoicedSecPerMin ?? DEFAULT_MOD_VOICE_LIMITS.voicedMsPerMin / 1000) * 1000,
+    });
+    this.modHub.on('hello', (person) => this.onModHello(person));
+    this.modHub.on('mode', (person) => this.onModMode(person));
     registerVoiceGateway(this);
   }
 
@@ -154,6 +186,8 @@ export class VoiceManager implements VoiceGateway {
     await this.autoRejoinVoice().catch(err =>
       logger.warn(`[Discord Voice] Auto-rejoin failed: ${err}`)
     );
+    // The UI mod's voice needs no Discord call: start listening for it (nothing changes while no mod connects).
+    await this.startModVoice().catch(err => logger.warn(`[ModVoice] start failed: ${err}`));
   }
 
   publishStatus(input: DiscordVoiceStatusInput): void {
@@ -767,6 +801,17 @@ export class VoiceManager implements VoiceGateway {
     }
   }
 
+  /** Every guild's saved text channel (the file `saveVoiceTextChannel` writes). */
+  private listSavedVoiceTextChannels(): Record<string, string> {
+    try {
+      if (!fs.existsSync(VoiceManager.VOICE_TEXT_CHANNELS_PATH)) return {};
+      const data = JSON.parse(fs.readFileSync(VoiceManager.VOICE_TEXT_CHANNELS_PATH, 'utf-8')) as Record<string, unknown>;
+      return Object.fromEntries(Object.entries(data).filter((entry): entry is [string, string] => typeof entry[1] === 'string'));
+    } catch {
+      return {};
+    }
+  }
+
   private deleteVoiceTextChannel(guildId: string): void {
     try {
       if (!fs.existsSync(VoiceManager.VOICE_TEXT_CHANNELS_PATH)) return;
@@ -887,9 +932,9 @@ export class VoiceManager implements VoiceGateway {
 
   private static readonly dcLoopMonitor = new EventLoopDelayLogger((line) => logger.info(line, 'cyan'));
 
-  /** True while the head-served receiver (not the legacy PTT one) owns this guild's voice input. */
+  /** True while the head-served receiver (not the legacy PTT one) owns this guild's Discord voice input. */
   private dcHandlesInput(guildId: string): boolean {
-    return this.dcSessions.has(guildId) && this.getVoiceMode(guildId) !== 'minebot';
+    return this.dcSessions.has(guildId) && (this.modRooms.get(guildId)?.hasDiscord() ?? false) && this.getVoiceMode(guildId) !== 'minebot';
   }
 
   /** Who is talking in the VC right now (empty when the head-served receiver is not running). */
@@ -897,22 +942,54 @@ export class VoiceManager implements VoiceGateway {
     return this.dcSessions.get(guildId)?.tracker.speakingUsers() ?? [];
   }
 
+  /**
+   * This guild's Discord call is over (or being replaced). The room goes with it, unless people at the mod are in it: then only the call is
+   * let go and the conversation (and anything in progress) goes on through the mod.
+   */
   private disposeDcVoice(guildId: string): void {
     this.dcGeneration.set(guildId, (this.dcGeneration.get(guildId) ?? 0) + 1);
+    const room = this.modRooms.get(guildId);
+    if (room?.hasModPeople()) {
+      room.detachDiscord();
+      return;
+    }
+    this.closeDcRoom(guildId);
+  }
+
+  private closeDcRoom(guildId: string): void {
     const session = this.dcSessions.get(guildId);
-    if (!session) return;
+    const room = this.modRooms.get(guildId);
     this.dcSessions.delete(guildId);
-    session.dispose();
+    this.modRooms.delete(guildId);
+    session?.dispose();
+    room?.dispose();
   }
 
   private resolveVoiceUser(userId: string, guildId: string): User | undefined {
     return this.client.guilds.cache.get(guildId)?.members.cache.get(userId)?.user ?? this.client.users.cache.get(userId);
   }
 
+  /** The Discord call of a guild as the room's Discord side. */
+  private discordAttachFor(connection: VoiceConnection, audioPlayer: AudioPlayer): DiscordAttach {
+    const voiceChannelId = connection.joinConfig.channelId ?? '';
+    const members = (): GuildMember[] => {
+      const channel = this.client.channels.cache.get(voiceChannelId);
+      return channel && 'members' in channel ? [...(channel.members as Map<string, GuildMember>).values()] : [];
+    };
+    return {
+      receiver: connection.receiver as unknown as DcVoiceGuildDeps['receiver'],
+      leg: createDiscordLeg(audioPlayer),
+      voiceChannelId,
+      humanIds: () => members().filter(member => !member.user.bot).map(member => member.id),
+      hasLiveEars: (id) => { const member = members().find(candidate => candidate.id === id); return member !== undefined && !member.voice.deaf; },
+    };
+  }
+
   /**
    * Start the head-served receiver for this guild when everything allows it: the parent switch is on, the head's
    * URL/token are configured, and this conversation (discord:<guild>:<text channel>) is bound. Otherwise nothing
-   * changes and the legacy receiver below keeps the voice input. Never throws.
+   * changes and the legacy receiver below keeps the voice input. Never throws. A room that people at the mod are in already
+   * (they started it) is not rebuilt: the call is attached to it.
    */
   private async startDcVoice(connection: VoiceConnection, guildId: string, textChannelId: string): Promise<void> {
     this.disposeDcVoice(guildId);
@@ -930,69 +1007,255 @@ export class VoiceManager implements VoiceGateway {
       const audioPlayer = this.audioPlayers.get(guildId);
       if (!audioPlayer || this.voiceConnections.get(guildId) !== connection) return;
       if ((this.dcGeneration.get(guildId) ?? 0) !== generation) return; // left or re-joined meanwhile
-      const voiceChannelId = connection.joinConfig.channelId ?? '';
-      const openMic = config.dcVoice.openMic;
-      const dcStt: DcVoiceStt = createDcVoiceStt({ client }); // the head transcribes (Groq); an older head (404) falls back to Whisper in the body
-      const voicepeak = VoicepeakClient.getInstance();
-      const recorder = createSpeechRecorder(config.dcVoice.recordDir
-        ? { dir: config.dcVoice.recordDir, maxBytes: config.dcVoice.recordMaxMb * 1024 * 1024, log: (line) => logger.warn(line) }
-        : null);
-      const session = new DcVoiceGuildSession({
-        guildId,
-        textChannelId,
-        voiceChannelId,
-        title: () => {
-          const channel = this.client.channels.cache.get(textChannelId);
-          return channel && 'name' in channel && typeof channel.name === 'string' ? channel.name : undefined;
-        },
-        receiver: connection.receiver as unknown as DcVoiceGuildDeps['receiver'],
-        endBehaviorAfterSilence: EndBehaviorType.AfterSilence,
-        decodeOpus: (packets) => this.decodeOpusBuffers(packets),
-        isBot: (userId) => this.resolveVoiceUser(userId, guildId)?.bot === true,
-        displayName: (userId) => {
-          const user = this.resolveVoiceUser(userId, guildId);
-          return user ? this.helpers.getUserNickname(user, guildId) : 'Unknown';
-        },
-        humanIds: () => {
-          const channel = this.client.channels.cache.get(voiceChannelId);
-          if (!channel || !('members' in channel)) return [];
-          return [...(channel.members as Map<string, GuildMember>).values()]
-            .filter(member => !member.user.bot)
-            .map(member => member.id);
-        },
-        shouldListen: (userId) => this.getVoiceMode(guildId) !== 'minebot'
-          && (openMic || this.activeVoiceUsers.get(guildId) === userId),
-        player: createDiscordSpeechPlayer(audioPlayer, {
-          // What she says is also a line in the game (the UI mod's chat) and, when a folder is set, a file of her voice alone.
-          onSegment: createGameSubtitle({ baseUrl: () => MINEBOT_CONFIG.UI_MOD_BASE_URL }),
-          ...(recorder ? { onSessionEnd: (audio) => recorder.handle(audio) } : {}),
-        }),
-        minecraftName: (displayName) => minecraftNameOf(displayName),
-        client,
-        fillers: config.dcVoice.filler ? getSpeechFillerStore() : NO_FILLERS,
-        stt: dcStt,
-        voicepeakWav: (text) => voicepeak.synthesize(text),
-        legacy: (item) => this.deliverLegacyVoiceText(guildId, textChannelId, voiceChannelId, item),
-        showHeard: ({ name, text }) => { void notifyUiModVoiceTranscript({ text, discordName: name, mode: this.getVoiceMode(guildId) }); },
-        mouth: config.dcVoice.mouth ? getVoiceMouth() : null,
-        backchannel: config.dcVoice.backchannel,
-        loopMonitor: VoiceManager.dcLoopMonitor,
-        log: (line) => logger.info(line, 'cyan'),
-        warn: (line) => logger.warn(line),
-      });
-      this.dcSessions.set(guildId, session);
-      session.start();
-      // The fillers being voiced warm the voice up already; the head voices only four at once, so no further sound is asked then.
-      const fillersLoading = config.dcVoice.filler && getSpeechFillerStore().size === 0;
-      if (config.dcVoice.filler) void getSpeechFillerStore().warmUp(client).catch(() => undefined);
-      // The call voice's choice is read now, so a failure of her voice before the first answer is known not to go to VOICEPEAK.
-      void client.voiceCast().catch(() => undefined);
-      // Joining the call: the voice's first connection is made now, not when the first person is waiting for an answer.
-      if (!fillersLoading) void warmCallVoice(client);
-      logger.info(`[DcVoice] head-served voice started: ${conversationId} (openMic=${openMic}, mouth=${config.dcVoice.mouth})`, 'cyan');
+      this.lastTextChannels.set(guildId, textChannelId);
+      const discord = this.discordAttachFor(connection, audioPlayer);
+      const kept = this.modRooms.get(guildId);
+      if (kept) {
+        kept.attachDiscord(discord);
+        logger.info(`[DcVoice] the call joined the room that is already running: ${kept.conversationId}`, 'cyan');
+        return;
+      }
+      const { room, session } = this.buildDcRoom(guildId, textChannelId, client);
+      try {
+        room.attachDiscord(discord);
+        this.dcSessions.set(guildId, session);
+        session.start();
+      } catch (error) {
+        // A room that could not start must not stay as if it ran: the legacy path takes the call.
+        this.closeDcRoom(guildId);
+        throw error;
+      }
+      this.warmRoom(client);
+      logger.info(`[DcVoice] head-served voice started: ${conversationId} (openMic=${config.dcVoice.openMic}, mouth=${config.dcVoice.mouth})`, 'cyan');
     } catch (error) {
       logger.warn(`[DcVoice] could not start (legacy voice path stays): ${error instanceof Error ? error.message : String(error)}`);
     }
+  }
+
+  /** The fillers being voiced warm the voice up already; the head voices only four at once, so no further sound is asked then. */
+  private warmRoom(client: ShannonCoreVoiceClient): void {
+    const fillersLoading = config.dcVoice.filler && getSpeechFillerStore().size === 0;
+    if (config.dcVoice.filler) void getSpeechFillerStore().warmUp(client).catch(() => undefined);
+    // The call voice's choice is read now, so a failure of her voice before the first answer is known not to go to VOICEPEAK.
+    void client.voiceCast().catch(() => undefined);
+    // Joining the call: the voice's first connection is made now, not when the first person is waiting for an answer.
+    if (!fillersLoading) void warmCallVoice(client);
+  }
+
+  /**
+   * One guild's room: the receiver and player that serve the Discord call and the mod together, and the conversation session on them. The
+   * Discord call is attached afterwards (`room.attachDiscord`), or never (a room the mod started). Registers the room; the caller registers
+   * the session under `dcSessions` and starts it.
+   */
+  private buildDcRoom(guildId: string, textChannelId: string, client: ShannonCoreVoiceClient): { room: ModVoiceRoom; session: DcVoiceGuildSession } {
+    const openMic = config.dcVoice.openMic;
+    const dcStt: DcVoiceStt = createDcVoiceStt({ client }); // the head transcribes (Groq); an older head (404) falls back to Whisper in the body
+    const voicepeak = VoicepeakClient.getInstance();
+    const recorder = createSpeechRecorder(config.dcVoice.recordDir
+      ? { dir: config.dcVoice.recordDir, maxBytes: config.dcVoice.recordMaxMb * 1024 * 1024, log: (line) => logger.warn(line) }
+      : null);
+    const room: ModVoiceRoom = new ModVoiceRoom({
+      hub: this.modHub,
+      limits: this.modLimits,
+      people: new VoicePeople({
+        discordNamesFor: (minecraftName) => MINEBOT_CONFIG.resolveDiscordNames(minecraftName),
+        findDiscordId: (names) => this.findGuildMemberId(guildId, names),
+      }),
+      guildId,
+      conversationId: `discord:${guildId}:${textChannelId}`,
+      taps: {
+        // What she says is also a line in the game (the UI mod's chat) and, when a folder is set, a file of her voice alone.
+        onSegment: createGameSubtitle({ baseUrl: () => MINEBOT_CONFIG.UI_MOD_BASE_URL }),
+        ...(recorder ? { onSessionEnd: (audio) => recorder.handle(audio) } : {}),
+      },
+      displayNameOf: (minecraftName) => MINEBOT_CONFIG.resolveDisplayName(minecraftName),
+      onIdle: () => {
+        if (this.modRooms.get(guildId) === room && !room.hasDiscord() && !room.hasModPeople()) {
+          logger.info(`[ModVoice] room ${guildId} closed (nobody for a while)`, 'cyan');
+          this.closeDcRoom(guildId);
+        }
+      },
+      log: (line) => logger.info(line, 'cyan'),
+      warn: (line) => logger.warn(line),
+    });
+    const session = new DcVoiceGuildSession({
+      guildId,
+      textChannelId,
+      voiceChannelId: room.voiceChannelId(),
+      currentVoiceChannelId: () => room.voiceChannelId(),
+      title: () => {
+        const channel = this.client.channels.cache.get(textChannelId);
+        return channel && 'name' in channel && typeof channel.name === 'string' ? channel.name : undefined;
+      },
+      receiver: room.receiver as unknown as DcVoiceGuildDeps['receiver'],
+      endBehaviorAfterSilence: EndBehaviorType.AfterSilence,
+      decodeOpus: (packets) => this.decodeOpusBuffers(packets),
+      isBot: (userId) => this.resolveVoiceUser(userId, guildId)?.bot === true,
+      displayName: (userId) => {
+        const user = this.resolveVoiceUser(userId, guildId);
+        return user ? this.helpers.getUserNickname(user, guildId) : room.modDisplayName(userId) ?? 'Unknown';
+      },
+      humanIds: () => room.humanIds(),
+      dedupEnabled: () => room.hasModPeople(),
+      shouldListen: (userId) => room.isModActive(userId)
+        || (room.hasDiscord() && this.getVoiceMode(guildId) !== 'minebot' && (openMic || this.activeVoiceUsers.get(guildId) === userId)),
+      player: room.player,
+      minecraftName: (displayName, userId) => (userId ? room.minecraftNameOf(userId) : undefined) ?? minecraftNameOf(displayName),
+      client,
+      fillers: config.dcVoice.filler ? getSpeechFillerStore() : NO_FILLERS,
+      stt: dcStt,
+      voicepeakWav: (text) => voicepeak.synthesize(text),
+      // The old path speaks into the Discord call only; with no call it has nothing to say it into.
+      legacy: (item) => (room.hasDiscord() ? this.deliverLegacyVoiceText(guildId, textChannelId, room.voiceChannelId(), item) : Promise.resolve()),
+      showHeard: ({ name, text }) => { void notifyUiModVoiceTranscript({ text, discordName: name, mode: this.getVoiceMode(guildId) }); },
+      showUnanswered: (heard, reason) => room.unanswered(heard, reason),
+      onTurnState: (userId, state) => room.turnState(userId, state),
+      mouth: config.dcVoice.mouth ? getVoiceMouth() : null,
+      backchannel: config.dcVoice.backchannel,
+      loopMonitor: VoiceManager.dcLoopMonitor,
+      log: (line) => logger.info(line, 'cyan'),
+      warn: (line) => logger.warn(line),
+    });
+    room.bindSession(session);
+    this.modRooms.set(guildId, room);
+    return { room, session };
+  }
+
+  // ── mod-voice: people at the UI mod, with or without a Discord call ───
+
+  /**
+   * Listens for the UI mod's server side (127.0.0.1, `SHANNON_DC_VOICE_MOD_PORT`). Needs SHANNON_DC_VOICE; a port already in use is logged and
+   * the Discord voice goes on as it is. Resolves with the bound port, or null. The overrides are for tests.
+   */
+  async startModVoice(overrides: { port?: number; token?: () => string } = {}): Promise<number | null> {
+    if (!config.dcVoice.enabled) return null;
+    if (overrides.port !== undefined) this.modHubOptions.port = overrides.port;
+    if (overrides.token) this.modHubOptions.token = overrides.token;
+    if (this.modPort !== null) return this.modPort;
+    try {
+      this.modPort = await this.modHub.listen();
+      logger.info(`[ModVoice] listening for the UI mod on 127.0.0.1:${this.modPort}`, 'cyan');
+      return this.modPort;
+    } catch (error) {
+      logger.warn(`[ModVoice] could not listen on ${this.modHubOptions.port} (the voice from the mod is off): ${error instanceof Error ? error.message : String(error)}`);
+      return null;
+    }
+  }
+
+  /** Closes the mod link and every room. Tests and shutdown. */
+  async stopModVoice(): Promise<void> {
+    for (const guildId of [...this.modRooms.keys()]) this.closeDcRoom(guildId);
+    this.modPort = null;
+    await this.modHub.close();
+  }
+
+  private modOwnerOf(uuid: string): ModVoiceRoom | undefined {
+    for (const room of this.modRooms.values()) if (room.owns(uuid)) return room;
+    return undefined;
+  }
+
+  private onModHello(person: ModPerson): void {
+    const room = this.modOwnerOf(person.uuid);
+    if (room) { room.admit(person); return; } // a repeated HELLO: the name or the id may have changed
+    if (person.mode !== 0) void this.admitModPerson(person);
+  }
+
+  private onModMode(person: ModPerson): void {
+    if (person.mode !== 0 && !this.modOwnerOf(person.uuid)) void this.admitModPerson(person);
+  }
+
+  /** Puts a person at the mod into a room (the first one starts it when no call has). Never throws. */
+  private async admitModPerson(person: ModPerson): Promise<void> {
+    if (!config.dcVoice.enabled) return;
+    try {
+      const room = this.pickModRoom() ?? await this.startModOnlyRoom();
+      if (!this.modHub.person(person.uuid) || this.modOwnerOf(person.uuid)) return; // gone or taken meanwhile
+      if (!room) {
+        logger.warn(`[ModVoice] no voice conversation to put ${person.name} in (nothing is bound to the head)`);
+        this.modHub.sendHeard(person.uuid, false, HeardReason.NoRoom, NO_ROOM_TEXT);
+        return;
+      }
+      room.admit(person);
+      logger.info(`[ModVoice] ${person.name} joined ${room.conversationId} (mode ${person.mode}, mic ${person.micOk ? 'ok' : 'none'}, id ${person.id})`, 'cyan');
+    } catch (error) {
+      logger.warn(`[ModVoice] could not admit ${person.name}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
+  /** The room that is running and a person at the mod should join: where the others at the mod are, else a call, else any. */
+  private pickModRoom(): ModVoiceRoom | undefined {
+    const only = config.dcVoice.modGuild ?? '';
+    const rooms = [...this.modRooms.values()].filter(room => !only || room.guildId === only);
+    return rooms.find(room => room.hasModPeople()) ?? rooms.find(room => room.hasDiscord()) ?? rooms[0];
+  }
+
+  private startModOnlyRoom(): Promise<ModVoiceRoom | null> {
+    this.modRoomStarting ??= this.createModOnlyRoom().finally(() => { this.modRoomStarting = null; });
+    return this.modRoomStarting;
+  }
+
+  /** A room with no Discord call, on the first conversation that is bound to the head (see `modTextChannelCandidates`). */
+  private async createModOnlyRoom(): Promise<ModVoiceRoom | null> {
+    const client = await getConfiguredShannonCoreVoiceClient();
+    if (!client) return null;
+    const only = config.dcVoice.modGuild ?? '';
+    for (const { guildId, textChannelId } of this.modTextChannelCandidates()) {
+      if (only && guildId !== only) continue;
+      const existing = this.modRooms.get(guildId);
+      if (existing) return existing;
+      if (!client.isBound(`discord:${guildId}:${textChannelId}`)) continue;
+      const { room, session } = this.buildDcRoom(guildId, textChannelId, client);
+      try {
+        this.dcSessions.set(guildId, session);
+        session.start();
+      } catch (error) {
+        this.closeDcRoom(guildId);
+        throw error;
+      }
+      this.warmRoom(client);
+      logger.info(`[ModVoice] voice conversation started with no Discord call: ${room.conversationId}`, 'cyan');
+      return room;
+    }
+    return null;
+  }
+
+  /**
+   * Where a voice conversation for a guild can be held, best first: the text channel of a call now, the one used last by a call in this
+   * run, the one saved for a call, and then any text channel of a guild the bot can write in (the first use after a restart).
+   */
+  private modTextChannelCandidates(): Array<{ guildId: string; textChannelId: string }> {
+    const found = new Map<string, string>();
+    const add = (guildId: string, textChannelId: string | undefined) => { if (textChannelId && !found.has(guildId)) found.set(guildId, textChannelId); };
+    for (const [guildId, textChannelId] of this.voiceTextChannelIds) add(guildId, textChannelId);
+    for (const [guildId, textChannelId] of this.lastTextChannels) add(guildId, textChannelId);
+    for (const [guildId, textChannelId] of Object.entries(this.listSavedVoiceTextChannels())) add(guildId, textChannelId);
+    // The channel the owner set for her live lines is the one conversation they use for her; after a restart, with no call yet, it is the best guess.
+    const live = liveTextTarget(config.minebotLive.discordChannel);
+    if (live) add(live.guildId, live.channelId);
+    for (const [, guild] of this.client.guilds.cache) {
+      if (found.has(guild.id) || this.helpers.shouldSkipGuild(guild.id)) continue;
+      const me = guild.members.me;
+      const textChannel = me && guild.channels.cache.find(
+        ch => ch.isTextBased() && !ch.isThread() && !ch.isVoiceBased() && ch.permissionsFor(me)?.has('SendMessages') === true,
+      );
+      if (textChannel && !found.has(guild.id)) logger.warn(`[ModVoice] no saved conversation for guild ${guild.id}: taking its first writable text channel (${textChannel.id}); MINEBOT_LIVE_DISCORD_CHANNEL names the right one`);
+      add(guild.id, textChannel ? textChannel.id : undefined);
+    }
+    return [...found].map(([guildId, textChannelId]) => ({ guildId, textChannelId }));
+  }
+
+  /** The id of the guild member (not a bot) whose display name, nickname or user name is one of these (lower case). */
+  private findGuildMemberId(guildId: string, lowerCaseNames: string[]): string | undefined {
+    const guild = this.client.guilds.cache.get(guildId);
+    if (!guild) return undefined;
+    for (const member of guild.members.cache.values()) {
+      if (member.user.bot) continue;
+      const names = [this.helpers.getUserNickname(member.user, guildId), member.displayName, member.user.username]
+        .filter((name): name is string => typeof name === 'string' && name.length > 0)
+        .map(name => name.toLowerCase());
+      if (names.some(name => lowerCaseNames.includes(name))) return member.id;
+    }
+    return undefined;
   }
 
   /**

@@ -43,6 +43,8 @@ type Channel = {
 
 export function createDiscordLiveSpeechSink(client: Pick<Client, 'channels' | 'user' | 'on'>, parts: {
   isRunning(): boolean; target: LiveTextTarget | null; voice?: () => Promise<LiveVoiceMouth | null>; now?: () => number;
+  /** Puts a line in the game's chat; resolves whether it got there. A line that nobody hears (no call, no mod voice) is read there. */
+  gameLine?: (text: string) => Promise<boolean>;
 }): LiveSpeechSink {
   const now = parts.now ?? Date.now;
   let humanAt: number | null = null, mouth: LiveVoiceMouth | null = null, loading: Promise<void> | null = null;
@@ -64,18 +66,21 @@ export function createDiscordLiveSpeechSink(client: Pick<Client, 'channels' | 'u
   };
 
   async function post(item: LiveSpeechItem): Promise<LiveSpeechReceipt> {
+    // Nobody hears it, so people in the world read it in the game's chat; that does not need the Discord channel.
+    const inGame = parts.gameLine && Date.parse(item.expiresAt) > now() ? await parts.gameLine(item.text.slice(0, MAX_LINE)).catch(() => false) : false;
+    const declined = (reason: string): LiveSpeechReceipt => inGame ? { id: item.id, outcome: 'posted' } : { id: item.id, outcome: 'declined', reason };
     const target = parts.target;
-    if (!target || !parts.isRunning()) return { id: item.id, outcome: 'declined', reason: 'no_channel' };
+    if (!target || !parts.isRunning()) return declined('no_channel');
     const channel = client.channels.cache.get(target.channelId) as Channel | undefined;
     if (!channel || channel.guildId !== target.guildId || !channel.isTextBased?.() || typeof channel.send !== 'function') {
-      return { id: item.id, outcome: 'declined', reason: 'no_channel' };
+      return declined('no_channel');
     }
     const bot = client.user ? channel.permissionsFor?.(client.user) : null;
     const write = channel.isThread?.() ? PermissionFlagsBits.SendMessagesInThreads : PermissionFlagsBits.SendMessages;
-    if (!bot?.has(PermissionFlagsBits.ViewChannel) || !bot.has(write)) return { id: item.id, outcome: 'declined', reason: 'no_channel' };
+    if (!bot?.has(PermissionFlagsBits.ViewChannel) || !bot.has(write)) return declined('no_channel');
     const quiet = sinceText();
-    if (quiet !== null && quiet < TEXT_QUIET_MS) return { id: item.id, outcome: 'declined', reason: 'busy' };
-    if (Date.parse(item.expiresAt) <= now()) return { id: item.id, outcome: 'declined', reason: 'expired' };
+    if (quiet !== null && quiet < TEXT_QUIET_MS) return declined('busy');
+    if (Date.parse(item.expiresAt) <= now()) return declined('expired');
     await channel.send({ content: item.text.slice(0, MAX_LINE), allowedMentions: { parse: [], repliedUser: false } });
     return { id: item.id, outcome: 'posted', conversationId: `discord:${target.guildId}:${target.channelId}` };
   }

@@ -115,6 +115,20 @@ describe('the Discord sink', () => {
     expect(d.sent).toEqual([{ content: '@everyone ダイヤだ', allowedMentions: { parse: [], repliedUser: false } }]);
   });
 
+  it('puts a line nobody hears in the game chat too, and that alone is enough when there is no Discord channel', async () => {
+    const lines: string[] = [];
+    const gameLine = async (text: string) => { lines.push(text); return true; };
+    const d = discord();
+    const sink = createDiscordLiveSpeechSink(d.client, { isRunning: () => true, target: { guildId: GUILD, channelId: CHANNEL }, voice: async () => null, now: () => NOW, gameLine });
+    expect(await sink.speak(item('a'))).toEqual({ id: 'a', outcome: 'posted', conversationId: 'discord:111:222' });
+    expect(lines).toEqual(['ダイヤ見つけた！']);
+    const none = createDiscordLiveSpeechSink(discord().client, { isRunning: () => true, target: null, voice: async () => null, now: () => NOW, gameLine });
+    expect(await none.speak(item('b', { text: 'できたよ！どこに置けばいい？' }))).toEqual({ id: 'b', outcome: 'posted' });
+    expect(lines[1]).toBe('できたよ！どこに置けばいい？');
+    const failing = createDiscordLiveSpeechSink(discord().client, { isRunning: () => true, target: null, voice: async () => null, now: () => NOW, gameLine: async () => false });
+    expect(await failing.speak(item('c'))).toMatchObject({ outcome: 'declined', reason: 'no_channel' });
+  });
+
   it('says the line in the voice channel when she is in one, and writes nothing then (the voice records its own)', async () => {
     const d = discord();
     const voice = mouth({ state: () => ({ inVoice: true, humanSpeaking: false, sinceHumanMs: 9000 }) });

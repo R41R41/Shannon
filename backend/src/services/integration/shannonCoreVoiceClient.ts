@@ -45,6 +45,8 @@ export interface VoiceTurnRequest {
   participants: string[];
   heard: VoiceHeardItem[];
   followsShannonTurn: boolean;
+  /** The speaker pressed the talk key for this utterance (the mod's push to talk): the head answers without being named. Sent only when true. */
+  directed?: boolean;
   speakingNow: boolean;
   /** How long before the utterance began she last finished speaking (ms; 0: speaking). The head's follow-up window of 「話しかけられたか」. */
   shannonSpokeMsAgo?: number;
@@ -607,6 +609,7 @@ function turnBody(request: VoiceTurnRequest) {
       userId: item.userId, name: item.name.slice(0, 80), text: item.text.slice(0, 1000), at: item.at,
     })),
     followsShannonTurn: request.followsShannonTurn,
+    ...(request.directed ? { directed: true } : {}),
     speakingNow: request.speakingNow,
     ...(request.shannonSpokeMsAgo === undefined ? {} : { shannonSpokeMsAgo: Math.max(0, Math.round(request.shannonSpokeMsAgo)) }),
     ...(request.fillerId ? { fillerId: request.fillerId.slice(0, 80) } : {}),
@@ -628,6 +631,7 @@ export function converseVoiceBody(request: VoiceTurnRequest): ConverseTurn {
       ...(body.speakerMinecraftName ? { speakerMinecraftName: body.speakerMinecraftName } : {}) },
     presence: {
       participants: body.participants, heard: body.heard, followsShannonTurn: body.followsShannonTurn, speakingNow: body.speakingNow,
+      ...(body.directed ? { directed: true } : {}),
       ...(body.shannonSpokeMsAgo === undefined ? {} : { shannonSpokeMsAgo: body.shannonSpokeMsAgo }),
       ...(body.situation ? { situation: body.situation } : {}),
     },
