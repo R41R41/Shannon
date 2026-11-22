@@ -28,7 +28,7 @@ import { WorldKnowledgeService } from './knowledge/WorldKnowledgeService.js';
 import { createLogger } from '../../utils/logger.js';
 import { CompanionBodyClient } from './integration/CompanionBodyClient.js';
 import { readCompanionBodyToken } from './integration/companionBodyConfig.js';
-import { isAddressedToShannon, listenToPlayerChat, playerUuidByName } from './integration/gameChat.js';
+import { isAddressedToShannon, isFaceTourCommand, listenToPlayerChat, playerUuidByName } from './integration/gameChat.js';
 import { MinebotCompanionBody } from './integration/MinebotCompanionBody.js';
 import { MinebotExpressionBridge } from './integration/expressionBridge.js';
 import { createCommonFcaBody } from './integration/commonFca/createCommonFcaBody.js';
@@ -248,6 +248,11 @@ export class SkillAgent {
       // On the companion world, who spoke is the player chat packet's sender UUID: mineflayer's 'chat' event reads
       // names out of rendered text (system chat, disguised /say, nicknames) and is not listened to there.
       listenToPlayerChat(this.bot as any, speaker => {
+        // The owner (by the packet's sender, as the player list names them) can look through every face before a take.
+        if (!speaker.self && isFaceTourCommand(speaker.message) && speaker.name === CONFIG.resolveMinecraftName('ライ')) {
+          void this.companionBody?.showFaces(line => { try { this.bot.chat(line); } catch { /* chat is only for the owner to read */ } });
+          return;
+        }
         void this.handleChat(speaker.self ? 'I_am_Shannon' : speaker.name, speaker.message, speaker.self ? undefined : speaker.uuid);
       });
       return;
@@ -357,7 +362,7 @@ export class SkillAgent {
     return new MinebotCompanionBody(this.bot as any, this.taskRuntime, client, {
       serverId: settings.serverId, commonFca: this.commonFca, commonFcaBusy: () => this.commonFcaBody?.busy ?? false,
       // Owner 2026-10-26: her mind's face on her skin (ExpressionMod), and the owner's name for 「ライ氏がそばに来た」.
-      expressionBridge: new MinebotExpressionBridge(this.bot as any, { baseUrl: settings.url, token }),
+      expressionBridge: new MinebotExpressionBridge(this.bot as any, { baseUrl: settings.url, token, log: line => log.info(line) }),
       ownerName: () => CONFIG.resolveMinecraftName('ライ'),
       uiModBaseUrl: () => CONFIG.UI_MOD_BASE_URL,
       lineLimit: CONFIG.MINECRAFT_CHAT_MAX_CHARS,

@@ -9,6 +9,11 @@ export function isAddressedToShannon(message: string | null | undefined): boolea
   return ADDRESS.test(message ?? '');
 }
 
+/** The owner's line that asks her to show every face in turn (`!faces`, `!表情`). Whether the speaker is the owner is the caller's to decide. */
+export function isFaceTourCommand(message: string | null | undefined): boolean {
+  return /^\s*[!！](faces|表情)\s*$/i.test(message ?? '');
+}
+
 /**
  * The fields of minecraft-protocol's client 'playerChat' event (src/client/chat.js) this reads. A real player
  * chat packet (player_chat) carries `sender`, the UUID the server says sent it, and `plainMessage`, what that

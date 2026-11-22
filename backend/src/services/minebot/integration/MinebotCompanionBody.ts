@@ -112,6 +112,16 @@ export class MinebotCompanionBody {
     this.log(`MINEBOT_COMPANION_STARTED ${JSON.stringify({ serverId: this.options.serverId })}`);
   }
 
+  /** Looks through every face on her skin, one after another, then back to her mind's face. `say` tells the owner which one is on. */
+  showFaces(say?: (line: string) => void): Promise<void> {
+    const bridge = this.options.expressionBridge;
+    if (this.stopped || !bridge) return Promise.resolve();
+    return bridge.tour({ milliseconds: 3000, onStep: (expression, index, total) => {
+      this.log(`MINEBOT_COMPANION_FACE_TOUR ${index + 1}/${total} ${expression}`);
+      say?.(`${index + 1}/${total} ${expression}`);
+    } });
+  }
+
   /** Open requests are reported as failed (`run_over`), and the claim ends. */
   async stop(code: CompanionReportCode = 'run_over'): Promise<void> {
     if (this.stopped) return;
@@ -168,6 +178,8 @@ export class MinebotCompanionBody {
   noteRun(envelope: { metadata?: Record<string, unknown> } | null | undefined, result: { taskTree?: { status?: string } | null } | null | undefined): void {
     const meta = envelope?.metadata?.companionTask as CompanionTaskMetadata | undefined;
     if (meta?.requestId) this.tasks.noteRun(meta.requestId, result?.taskTree?.status === 'completed');
+    // A request she finished shows on her face at once, before her mind has felt it.
+    if (meta?.requestId && result?.taskTree?.status === 'completed') this.options.expressionBridge?.flash('joyful', 4000);
   }
 
   /** What her body is doing now. Every production task is something someone asked for: busy with a request, or idle. */

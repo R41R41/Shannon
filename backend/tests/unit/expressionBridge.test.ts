@@ -12,12 +12,12 @@ const presence = (expression = 'joyful') => ({ schemaVersion: 1, etag, pollAfter
 const flush = async () => { for (let i = 0; i < 8; i++) await new Promise(resolve => setImmediate(resolve)); };
 type Packet = { channel: string; data: Buffer };
 
-function fixture(fetcher: typeof fetch) {
+function fixture(fetcher: typeof fetch, logs?: string[]) {
   let now = 0; let id = 0; const timers = new Map<number, { fn: () => void; ms: number }>(); const sent: Packet[] = [];
   const bot = new EventEmitter() as any; bot._client = new EventEmitter(); bot._client.uuid = uuid;
   bot.username = 'I_am_Shannon'; bot.player = { uuid }; bot.entity = { position: { x: 0, y: 0, z: 0 }, height: 1.8, yaw: 0 }; bot.players = {};
   bot._client.write = (_name: string, packet: Packet) => sent.push(packet);
-  const bridge = new MinebotExpressionBridge(bot, { baseUrl: 'http://127.0.0.1:9999', token: 'synthetic-test-token', fetcher,
+  const bridge = new MinebotExpressionBridge(bot, { baseUrl: 'http://127.0.0.1:9999', token: 'synthetic-test-token', fetcher, ...(logs ? { log: (line: string) => logs.push(line) } : {}),
     clock: () => now, setTimer: (fn, ms) => { timers.set(++id, { fn, ms }); return id as any; }, clearTimer: timer => { timers.delete(timer as any); } });
   const inside = bridge as any;
   return { bot, bridge, inside, sent, timers, setNow: (n: number) => { now = n; },
@@ -93,6 +93,41 @@ describe('her face from her mind (presence)', () => {
     f.bridge.stop(); const count = f.sent.length; f.bridge.flash('surprised', 1200); expect(f.sent.length).toBe(count);
   });
 
+  it('writes one line when the mod answers and when the face changes, not on every send', async () => {
+    const logs: string[] = [];
+    const f = fixture((async () => Response.json(presence('calm'))) as any, logs); f.bridge.start(); await flush();
+    f.ready(); expect(logs).toEqual(['[ExpressionBridge] ready', '[ExpressionBridge] face calm mind']);
+    f.setNow(6000); f.inside.publish(); f.setNow(11_000); f.inside.publish(); expect(logs).toHaveLength(2);
+    f.bridge.flash('excited', 3500); expect(logs.at(-1)).toBe('[ExpressionBridge] face excited reflex');
+    f.setNow(15_000); f.inside.publish(); expect(logs.at(-1)).toBe('[ExpressionBridge] face calm mind');
+    f.bridge.stop(); expect(logs.join(' ')).not.toMatch(/synthetic-test-token/);
+  });
+
+  it('falls to neutral with one line when the mind cannot be read for long', async () => {
+    const logs: string[] = []; let reads = 0;
+    const f = fixture((async () => { reads += 1; if (reads === 1) return Response.json(presence('calm')); throw new Error('down'); }) as any, logs);
+    f.bridge.start(); f.ready(); await flush();
+    for (let i = 0; i < 3; i++) { f.bridge.refresh(); await flush(); }
+    expect(logs).toContain('[ExpressionBridge] presence unreadable x3');
+    f.setNow(40_000); f.inside.publish();
+    expect(logs.at(-1)).toBe('[ExpressionBridge] face neutral unreadable'); f.bridge.stop();
+  });
+
+  it('shows every face in turn, then the face from her mind again; a reflex does not cut in and stop ends it', async () => {
+    const f = fixture((async () => Response.json(presence('calm'))) as any); f.bridge.start(); f.ready(); await flush();
+    const steps: string[] = []; let done = false;
+    void f.bridge.tour({ milliseconds: 3000, onStep: (expression, index, total) => steps.push(`${index + 1}/${total} ${expression}`) }).then(() => { done = true; });
+    expect(steps).toEqual(['1/22 joyful']);
+    f.bridge.flash('sad', 5000); expect(emotes(f.sent).at(-1)!.data.includes(Buffer.from('sad'))).toBe(false);
+    const fire = () => { const [id, timer] = [...f.timers.entries()].find(([, t]) => t.ms === 3000)!; f.timers.delete(id); timer.fn(); };
+    for (let i = 1; i < 22; i++) { f.setNow(i * 3000); fire(); }
+    expect(steps).toHaveLength(22); expect(steps.at(-1)).toBe('22/22 neutral'); expect(done).toBe(false);
+    f.setNow(22 * 3000); fire(); await flush(); expect(done).toBe(true);
+    expect(emotes(f.sent).at(-1)!.data.includes(Buffer.from('calm'))).toBe(true);
+    // A second tour replaces the first, and stop ends it without a face of its own.
+    const second = f.bridge.tour({ milliseconds: 3000 }); f.bridge.stop(); await second; expect(f.timers.size).toBe(0);
+  });
+
   it('looks at the speaker only locally, near and in front; it never turns her body', () => {
     const bot = { entity: { position: { x: 0, y: 0, z: 0 }, yaw: 0 }, players: { other: { uuid, entity: { position: { x: 1, y: 0, z: -3 } } } } };
     expect(speakerAngles(bot, uuid)!.yaw).toBeGreaterThan(0); bot.players.other.entity.position.z = 3; expect(speakerAngles(bot, uuid)).toBeNull();
@@ -122,5 +157,13 @@ describe('her face from her mind (presence)', () => {
     const big = fixture((async () => new Response('x'.repeat(65_537))) as any); big.bridge.start();
     big.bot._client.emit('custom_payload', { channel: CHANNELS.ready, data: Buffer.from([99]) }); await flush();
     expect(big.inside.ready).toBe(false); expect(big.inside.lease.etag).toBeUndefined(); big.bridge.stop();
+  });
+});
+
+describe('the owner\'s line that shows every face', () => {
+  it('is only the two fixed words, nothing inside a sentence', async () => {
+    const { isFaceTourCommand } = await import('../../src/services/minebot/integration/gameChat.js');
+    for (const line of ['!faces', ' !表情 ', '！faces']) expect(isFaceTourCommand(line)).toBe(true);
+    for (const line of ['faces', 'シャノン、!faces', '!faces now', '', undefined]) expect(isFaceTourCommand(line)).toBe(false);
   });
 });

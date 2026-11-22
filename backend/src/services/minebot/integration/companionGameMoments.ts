@@ -71,7 +71,12 @@ export const GAME_MOMENT_LIMITS = Object.freeze({
 const REFLEX: Readonly<Partial<Record<GameMomentType, { expression: BridgeExpression; milliseconds: number }>>> = Object.freeze({
   'game.hurt': { expression: 'surprised', milliseconds: 1200 },
   'game.danger': { expression: 'surprised', milliseconds: 2000 },
+  'game.milestone': { expression: 'excited', milliseconds: 4000 },
+  'game.night_survived': { expression: 'relieved', milliseconds: 3500 },
+  'game.owner_near': { expression: 'joyful', milliseconds: 3500 },
 });
+/** She died: a sad face for as long as a reflex can last (the respawn and the mod's answer come after it starts). */
+const DEATH_REFLEX = Object.freeze({ expression: 'sad' as BridgeExpression, milliseconds: 5000 });
 
 const FIRST_ITEMS: ReadonlyArray<[string, readonly string[]]> = [
   ['first_iron', ['iron_ingot', 'raw_iron']], ['first_diamond', ['diamond']], ['blaze_rod', ['blaze_rod']],
@@ -134,7 +139,10 @@ export function watchGameMoments(bot: GameMomentBot, options: {
     if (!due(bad ? 'hurt:bad' : 'hurt', bad ? GAME_MOMENT_LIMITS.badHitEveryMilliseconds : GAME_MOMENT_LIMITS.smallHitEveryMilliseconds)) return;
     send('game.hurt', { strength: Math.round(Math.min(1, lost / 20) * 100) / 100 });
   };
-  const onDeath = () => { nightAlive = false; health = undefined; };
+  const onDeath = () => {
+    nightAlive = false; health = undefined;
+    try { options.reflex?.(DEATH_REFLEX.expression, DEATH_REFLEX.milliseconds); } catch { /* her feeling never stops her body */ }
+  };
   const onSpawn = () => { health = typeof bot.health === 'number' ? bot.health : undefined; };
   const onEntityDead = (entity: MomentEntity) => { if (entity?.name === 'ender_dragon') milestone('dragon_killed'); };
 
