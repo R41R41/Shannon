@@ -20,6 +20,24 @@ function fixture() {
 const types = (sent: Array<{ type: string }>) => sent.map(item => item.type);
 
 describe('game moments of her Minecraft body', () => {
+  it('shows a face that lasts long enough to be seen for a milestone, a night lived through, the owner near and her death', () => {
+    const shown: Array<[string, number]> = [];
+    const bot = new EventEmitter() as any;
+    Object.assign(bot, { health: 20, entity: { position: { x: 0, y: 64, z: 0 }, velocity: { y: 0 } }, entities: {}, players: {}, game: { dimension: 'overworld' }, time: { timeOfDay: 6000 },
+      inventory: { items: () => [] } });
+    let clock = 0;
+    const watch = watchGameMoments(bot, { send: () => {}, reflex: (expression, milliseconds) => shown.push([expression, milliseconds]), ownerName: () => 'Rai1241', now: () => clock,
+      setTimer: () => 0 as any, clearTimer: () => {} });
+    bot.emit('death'); expect(shown.at(-1)).toEqual(['sad', 5000]);
+    bot.game.dimension = 'the_nether'; watch.check();
+    expect(shown.at(-1)).toEqual(['excited', 4000]);
+    bot.game.dimension = 'overworld'; bot.time.timeOfDay = 15_000; watch.check(); bot.time.timeOfDay = 23_500; watch.check();
+    expect(shown.at(-1)).toEqual(['relieved', 3500]);
+    clock += GAME_MOMENT_LIMITS.ownerAwayMilliseconds; bot.players = { Rai1241: { entity: { position: { x: 2, y: 64, z: 0 } } } }; watch.check();
+    expect(shown.at(-1)).toEqual(['joyful', 3500]);
+    expect(shown.every(([, ms]) => ms >= 2000)).toBe(true);
+  });
+
   it('tells a hit of one heart or more, small ones at most every 20 s, bad ones at once, with a reflex face', () => {
     const { bot, sent, reflexes, advance } = fixture();
     bot.health = 19.5; bot.emit('health');

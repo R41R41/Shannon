@@ -3,7 +3,8 @@
  * decides the face: this reads `GET /v1/body/presence` (`mood.expression`, at the interval presence asks for) and sends it from the
  * bot's own connection; the server forwards it, as her own, to every player with the mod. A short reflex face (a hit, a near death)
  * is shown at once by the body (`flash`) and then gives way to her mind's face again. No model, memory or navigation here; nothing it
- * learns goes back into what her body does. Ported from ExpressionMod's `integration/minebot/expression-bridge.mjs` (2026-10-08).
+ * learns goes back into what her body does. The only record it keeps is one short line when the mod answers and when the face being
+ * sent changes (never the request, the answer, the token or her mood's cause). Ported from ExpressionMod's `integration/minebot/expression-bridge.mjs` (2026-10-08).
  */
 export const EXPRESSIONS = Object.freeze(['joyful', 'excited', 'amused', 'laughing', 'bashful', 'embarrassed', 'relieved',
   'surprised', 'curious', 'thinking', 'confused', 'determined', 'tender', 'calm', 'jealous', 'wry', 'exasperated', 'annoyed', 'concerned', 'sad',
@@ -108,6 +109,11 @@ export interface ExpressionBridge {
   flash(expression: BridgeExpression, milliseconds: number): void;
   /** Read her mind's face now (after a game moment was sent), instead of at the next interval. */
   refresh(): void;
+  /**
+   * Shows every face in turn (all 22 by default), `milliseconds` each, then lets her mind's face come back. For the owner to check what
+   * each one looks like on her skin. Resolves when it has ended or was stopped; a second call while one is running ends the first.
+   */
+  tour(options?: { milliseconds?: number; expressions?: readonly BridgeExpression[]; onStep?(expression: BridgeExpression, index: number, total: number): void }): Promise<void>;
 }
 
 type Timer = ReturnType<typeof setTimeout>;
@@ -134,6 +140,11 @@ export class MinebotExpressionBridge implements ExpressionBridge {
   private flashExpression: BridgeExpression | undefined;
   private flashUntil = 0;
   private failures = 0;
+  private lastReason = 'mind';
+  private tourId = 0;
+  private touring = false;
+  private tourDone: (() => void) | undefined;
+  private readonly log: (line: string) => void;
   private inFlight = false;
   private refreshRequested = false;
   private abort: AbortController | undefined;
@@ -141,18 +152,18 @@ export class MinebotExpressionBridge implements ExpressionBridge {
   private tickTimer: Timer | undefined;
   private readonly onPayload = (packet: { channel?: string; data?: unknown }) => {
     if (packet.channel === CHANNELS.ready && Buffer.isBuffer(packet.data) && packet.data.length === 1 && packet.data[0] === 1) {
-      this.ready = true; this.publish(true);
+      this.ready = true; this.log('[ExpressionBridge] ready'); this.publish(true);
     }
   };
   private readonly onSpawn = () => this.advertise();
   private readonly onEnd = () => this.stop();
 
-  constructor(private readonly bot: ExpressionBridgeBot, options: { baseUrl: string; token: string; fetcher?: typeof fetch; clock?: () => number;
+  constructor(private readonly bot: ExpressionBridgeBot, options: { baseUrl: string; token: string; log?: (line: string) => void; fetcher?: typeof fetch; clock?: () => number;
     setTimer?: (work: () => void, ms: number) => Timer; clearTimer?: (timer: Timer | undefined) => void }) {
     const url = new URL(options.baseUrl);
     if (url.protocol !== 'http:' || !['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname) || url.username || url.password) throw new Error('EXPRESSION_URL_MUST_BE_LOOPBACK');
     if (typeof options.token !== 'string' || options.token.length < 16 || /[\r\n]/.test(options.token)) throw new Error('EXPRESSION_TOKEN_MISSING');
-    this.baseUrl = url.origin; this.token = options.token;
+    this.baseUrl = url.origin; this.token = options.token; this.log = options.log ?? (() => {});
     this.fetcher = options.fetcher ?? fetch; this.clock = options.clock ?? (() => performance.now());
     this.setTimer = options.setTimer ?? ((work, ms) => setTimeout(work, ms));
     this.clearTimer = options.clearTimer ?? (timer => { if (timer) clearTimeout(timer); });
@@ -170,6 +181,7 @@ export class MinebotExpressionBridge implements ExpressionBridge {
     if (!this.running) return;
     this.activity = 'idle'; this.activityUntil = 0; this.flashUntil = 0;
     this.publish(true, true);
+    this.endTour();
     this.running = false; this.ready = false; this.generation++; this.turnId++;
     this.refreshRequested = false;
     this.abort?.abort(); this.clearTimer(this.pollTimer); this.clearTimer(this.tickTimer);
@@ -196,9 +208,41 @@ export class MinebotExpressionBridge implements ExpressionBridge {
   }
 
   flash(expression: BridgeExpression, milliseconds: number): void {
-    if (!this.running || !isExpression(expression)) return;
+    // While the owner is looking through every face, a reflex does not cut in.
+    if (!this.running || this.touring || !isExpression(expression)) return;
+    this.lastReason = 'reflex';
     this.flashExpression = expression; this.flashUntil = this.clock() + clamp(milliseconds, 250, 5000);
     this.publish(true);
+  }
+
+  tour(options: { milliseconds?: number; expressions?: readonly BridgeExpression[]; onStep?(expression: BridgeExpression, index: number, total: number): void } = {}): Promise<void> {
+    if (!this.running) return Promise.resolve();
+    this.endTour();
+    const id = ++this.tourId; const list = options.expressions ?? EXPRESSIONS; const each = clamp(options.milliseconds ?? 3000, 500, 5000);
+    this.touring = true;
+    return new Promise<void>(resolve => {
+      let timer: Timer | undefined; let index = 0;
+      const finish = () => {
+        this.clearTimer(timer); this.tourDone = undefined;
+        if (id === this.tourId) { this.touring = false; this.flashUntil = 0; this.log('[ExpressionBridge] tour end'); this.publish(true); this.refresh(); }
+        resolve();
+      };
+      this.tourDone = finish;
+      const step = () => {
+        if (!this.running || id !== this.tourId || index >= list.length) { finish(); return; }
+        const expression = list[index]!;
+        this.flashExpression = expression; this.flashUntil = this.clock() + each; this.lastReason = 'tour';
+        try { options.onStep?.(expression, index, list.length); } catch { /* telling the owner never stops the tour */ }
+        index += 1; this.publish(true);
+        timer = this.setTimer(step, each);
+      };
+      step();
+    });
+  }
+
+  private endTour(): void {
+    const done = this.tourDone; this.tourId++;
+    this.touring = false; this.tourDone = undefined; done?.();
   }
 
   refresh(): void {
@@ -235,7 +279,7 @@ export class MinebotExpressionBridge implements ExpressionBridge {
     } catch {
       // Nothing of the request, the answer, the token or her mood is logged.
       if (this.running && generation === this.generation) {
-        this.failures += 1; delay = Math.min(30_000, 5000 * 2 ** Math.min(3, this.failures - 1));
+        this.failures += 1; if (this.failures === 3) this.log('[ExpressionBridge] presence unreadable x3'); delay = Math.min(30_000, 5000 * 2 ** Math.min(3, this.failures - 1));
       }
     } finally { this.clearTimer(timer); if (this.abort === abort) this.inFlight = false; }
     if (this.running && generation === this.generation) {
@@ -259,11 +303,14 @@ export class MinebotExpressionBridge implements ExpressionBridge {
     // A reflex face shows over her mind's for its moment; its lease is its own remaining time.
     const reflex = now < this.flashUntil && this.flashExpression;
     const face = reflex ? { expression: this.flashExpression!, remaining: this.flashUntil - now } : mind;
+    const reason = clearing ? 'clear' : reflex ? this.lastReason : now < this.lease.until ? 'mind' : this.failures > 0 ? 'unreadable' : 'expired';
     try {
       if (force || now - this.lastEmoteAt >= 5000 || face.expression !== this.lastExpression) {
         this.bot._client.write('custom_payload', { channel: CHANNELS.emote,
           data: emoteBytes(uuid, name, clearing ? 'neutral' : face.expression, Math.max(1, face.remaining)) });
-        this.lastEmoteAt = now; this.lastExpression = face.expression;
+        const shown = clearing ? 'neutral' : face.expression;
+        if (shown !== this.lastExpression) this.log(`[ExpressionBridge] face ${shown} ${reason}`);
+        this.lastEmoteAt = now; this.lastExpression = shown;
       }
       const activity = now < this.activityUntil ? (this.activity === 'listening' && now >= this.thinkingAt ? 'thinking' : this.activity) : 'idle';
       const target = activity === 'idle' ? null : speakerAngles(this.bot, this.speaker);
