@@ -25,6 +25,11 @@ export function reconnectKindOfKick(reason: string): ReconnectKind | null {
   return null;
 }
 
+/** The client's own way out (`disconnect.quitting`): the body was asked to leave, or stopped. An ordinary end, not an error. */
+export function isQuitting(reason: string | undefined): reason is string {
+  return /disconnect\.quitting/i.test(String(reason ?? ''));
+}
+
 /** What the end of a connection with no kick calls for (the reason is the socket's or the protocol's), or null for the body's own quit. */
 export function reconnectKindOfEnd(reason: string | undefined): ReconnectKind | null {
   const text = String(reason ?? '');

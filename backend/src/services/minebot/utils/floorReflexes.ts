@@ -225,7 +225,7 @@ export interface FloorState {
   /** Cooldowns, the allowance and the stuck latch of the arrow step-aside, the meal and the armour change (`floorBudget.ts`); absent when denied. */
   budget?: FloorBudget;
   /** r7, the cover: the episode (its digs, when its last hand ended), the next look, the last "no hand" note, and the health seen. */
-  cover?: { since: number; digs: number; lastEnd: number; /** r10: the blocks put on a shooter's line in this episode. */ lines?: number; /** end1108c S9: the steps of this episode. */ steps?: number; /** A confirmed dig did not lower the body: no dig again. */ digFailed?: boolean; /** The primitive refused/failed the dig: preserve its refusal for this episode. */ digRefused?: boolean; /** end1108h26: a seal of this episode failed: not tried again in it. */ sealFailed?: boolean };
+  cover?: { since: number; digs: number; lastEnd: number; /** r10: the blocks put on a shooter's line in this episode. */ lines?: number; /** end1108c S9: the steps of this episode. */ steps?: number; /** A confirmed dig did not lower the body: no dig again. */ digFailed?: boolean; /** The primitive refused/failed the dig: preserve its refusal for this episode. */ digRefused?: boolean; /** end1108h26: a seal of this episode failed: not tried again in it. */ sealFailed?: boolean; /** 11/24: the cells (`x,y,z`) a line block failed to be set in during this episode: not tried again. */ lineFailed?: string[] };
   coverNextAt?: number;
   coverNotedAt?: number;
   healthSeen?: { last: number; fellAt: number };
@@ -307,6 +307,15 @@ const hostileNames = new Set(['zombie', 'husk', 'drowned', 'skeleton', 'stray', 
   'pillager', 'vindicator', 'piglin_brute', 'hoglin', 'zoglin', 'blaze', 'wither_skeleton', 'slime', 'magma_cube', 'phantom']);
 function others(bot: FloorBody): FloorEntity[] {
   return Object.values(bot.entities ?? {}).filter(entity => entity && entity !== bot.entity && entity.position);
+}
+/** Whether a creature (not a dropped item or an orb) stands in a cell, by its box: a block cannot be set there. */
+function creatureIn(bot: FloorBody, cell: { x: number; y: number; z: number }): boolean {
+  return others(bot).some(entity => {
+    if (entity.name === 'item' || entity.name === 'experience_orb') return false;
+    const p = entity.position; if (!p) return false;
+    const half = ((entity as { width?: number }).width ?? 0.6) / 2, height = (entity as { height?: number }).height ?? 1.8;
+    return Math.abs(p.x - (cell.x + 0.5)) < 0.5 + half && Math.abs(p.z - (cell.z + 0.5)) < 0.5 + half && p.y < cell.y + 1 && p.y + height > cell.y;
+  });
 }
 /**
  * Whether an entity is a threat to the body: the legacy system's one answer (`isThreatEntity`, hostileMobHints.ts), not a list of
@@ -1746,7 +1755,7 @@ export function recentShots(bot: FloorBody, state: FloorState, feet: Vec3, t: nu
  */
 /** Under this health, with two shooters or more on the body, the cover lays its block over the head before it steps (the roof ends every line; a step leaves some). */
 const CROSSFIRE_ROOF_HP = 8;
-export function coverChoice(bot: FloorBody, shooters: CoverShooter[], digs = 0, options: { line?: boolean; lines?: number; burning?: boolean; noDig?: boolean; digRefused?: boolean; steps?: number; noSeal?: boolean;
+export function coverChoice(bot: FloorBody, shooters: CoverShooter[], digs = 0, options: { line?: boolean; lines?: number; burning?: boolean; noDig?: boolean; digRefused?: boolean; steps?: number; noSeal?: boolean; /** 11/24: cells a line block already failed in (`x,y,z`). */ lineFailed?: readonly string[];
   clouds?: ReadonlyArray<{ centre: { x: number; y: number; z: number }; radius: number }> } = {}): { cover: Cover | null; why: string } {
   const feet = feetCell(bot as never);
   if (!feet || !shooters.length) return { cover: null, why: '射手がいない' };
@@ -1830,7 +1839,7 @@ export function coverChoice(bot: FloorBody, shooters: CoverShooter[], digs = 0, 
     if (!block) lineWhy = '置くブロックを持っていない';
     else if ((options.lines ?? 0) >= COVER_MAX_LINES) lineWhy = `線上にはもう ${options.lines} 個置いた`;
     else {
-      const found = lineChoice(bot, read, closed, watching, feet);
+      const found = lineChoice(bot, read, closed, watching, feet, new Set(options.lineFailed ?? []));
       if (found && found.left === 0) {
         return { cover: { kind: 'line', cell: found.cell, block: block.name, detail: `線上の ${cellWords(found.cell)} を ${block.name} で塞いだ` }, why: '' };
       }
@@ -1937,7 +1946,7 @@ export function supportCells(bot: FloorBody, feetY: number, closed = solidReader
  * Null when no cell closes any. The sight lines are counted (`openSightLines`): one block rarely closes both the eye's and the chest's.
  */
 function lineChoice(bot: FloorBody, read: ReturnType<typeof bodyReader>, closed: (x: number, y: number, z: number) => boolean, watching: CoverShooter[],
-  feet: { x: number; y: number; z: number }): { cell: { x: number; y: number; z: number }; before: number; left: number } | null {
+  feet: { x: number; y: number; z: number }, failed: ReadonlySet<string> = new Set()): { cell: { x: number; y: number; z: number }; before: number; left: number } | null {
   const at = centreOf(feet);
   const origins = [at.offset(0, 1.62, 0), at.offset(0, 0.9, 0)];
   const cells = new Map<string, { cell: { x: number; y: number; z: number }; near: number }>();
@@ -1969,6 +1978,9 @@ function lineChoice(bot: FloorBody, read: ReturnType<typeof bodyReader>, closed:
   const placeable = [...cells.values()].filter(({ cell }) => {
     const here = read(cell.x, cell.y, cell.z);
     if (!here || !enterable(here) || isFluid(here.name)) return false;
+    // 11/24 (trial, 00:47:40): the place hand refused the cell the shooter stood in six times, about 50 ms apart. A cell with a creature in it, and a cell
+    // that already failed in this episode, are not chosen (the same shape as the seal: someone in the cell, and a failure that is not tried again).
+    if (failed.has(`${cell.x},${cell.y},${cell.z}`) || creatureIn(bot, cell)) return false;
     return [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]].some(([dx, dy, dz]) => read(cell.x + dx, cell.y + dy, cell.z + dz)?.solid === true);
   }).sort((a, b) => a.near - b.near).slice(0, 10);
   let best: { cell: { x: number; y: number; z: number }; before: number; left: number } | null = null;
@@ -1986,12 +1998,12 @@ function lineChoice(bot: FloorBody, read: ReturnType<typeof bodyReader>, closed:
  * of its target walks toward it and forgets it after about three seconds, so it either comes round into the 4 m the engagement rule strikes in, or goes. The block on the line
  * only (no step, no run, no dig), then the body is the planner's. Null when no one block cuts a line (the cover as before).
  */
-export function ambushLine(bot: FloorBody, seeing: CoverShooter[]): Extract<Cover, { kind: 'line' }> | null {
+export function ambushLine(bot: FloorBody, seeing: CoverShooter[], failed: ReadonlySet<string> = new Set()): Extract<Cover, { kind: 'line' }> | null {
   const feet = feetCell(bot as never);
   if (!feet || !seeing.length) return null;
   const block = (bot.inventory?.items() ?? []).filter(item => isPillarBlock(item.name)).sort((a, b) => ((b as { count?: number }).count ?? 1) - ((a as { count?: number }).count ?? 1))[0];
   if (!block) return null;
-  const found = lineChoice(bot, bodyReader(bot as never), solidReader(bot), seeing.slice(0, 1), feet);
+  const found = lineChoice(bot, bodyReader(bot as never), solidReader(bot), seeing.slice(0, 1), feet, failed);
   if (!found) return null;
   return { kind: 'line', cell: found.cell, block: block.name, detail: `線上の ${cellWords(found.cell)} を ${block.name} で塞ぎ、陰で待つ（${seeing[0].entity.name} #${seeing[0].entity.id}、詰めて斬れる体）` };
 }
@@ -3051,7 +3063,7 @@ export function installFloorReflexes(bot: FloorBody, config: FloorConfig = floor
         let open = true;
         try { open = threatExposure(bot as any, lone as any, t) !== 'sealed'; } catch { open = true; }
         if (open) {
-          try { ambushCover = ambushLine(bot, seeing); } catch { ambushCover = null; }
+          try { ambushCover = ambushLine(bot, seeing, new Set(episode?.lineFailed ?? [])); } catch { ambushCover = null; }
           if (ambushCover) ambush = { id, ms: AMBUSH_WAIT_MS };
         }
       }
@@ -3063,7 +3075,7 @@ export function installFloorReflexes(bot: FloorBody, config: FloorConfig = floor
     try {
       const steps = episode?.steps ?? 0;
       choice = ambushCover ? { cover: ambushCover, why: '' } : coverChoice(bot, shooters, Math.max(episode?.digs ?? 0, recentEscapeDigs(state, t)),
-        { ...(shot || noDig || steps >= COVER_MAX_STEPS ? { line: true, lines: episode?.lines ?? 0 } : {}), burning, noDig, digRefused, steps, noSeal: episode?.sealFailed === true });
+        { ...(shot || noDig || steps >= COVER_MAX_STEPS ? { line: true, lines: episode?.lines ?? 0 } : {}), burning, noDig, digRefused, steps, noSeal: episode?.sealFailed === true, lineFailed: episode?.lineFailed });
     } catch { return false; }
     const lead = burning ? '燃えて射手から見えている:' : shot ? `${shooterWords(body.position, seeing)} に${SHOT_WINDOW_MS / 1000}秒で${shot.hits}回撃たれた:` : '体力が減り続け射手から見えている:';
     if (!choice.cover) {
@@ -3090,6 +3102,9 @@ export function installFloorReflexes(bot: FloorBody, config: FloorConfig = floor
         if ((result as CoverResult | undefined)?.dig === 'did_not_drop') run.digFailed = true;
         if ((result as CoverResult | undefined)?.dig === 'failed') run.digRefused = true;
         if (cover.kind === 'seal' && !(result as { success?: boolean } | undefined)?.success) run.sealFailed = true;
+        if (cover.kind === 'line' && !(result as { success?: boolean } | undefined)?.success && (result as { failureType?: string } | undefined)?.failureType !== 'interrupted') {
+          (run.lineFailed ??= []).push(`${cover.cell.x},${cover.cell.y},${cover.cell.z}`);
+        }
         // What it did, and whether the line is cut now (read after the hand: the shooters move too).
         const after = bot.entity?.position;
         let still: CoverShooter[] = [];
