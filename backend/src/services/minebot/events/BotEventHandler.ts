@@ -17,7 +17,8 @@ export class BotEventHandler {
     private bot: CustomBot;
     private taskRuntime: MinebotTaskRuntime;
     private recentMessages: BaseMessage[];
-    private lastHealth: number = 20;
+    /** The health the last `health` event left, or null until the first one (11/24: a body that logged in with 5 was told it had lost 15 against an assumed 20). */
+    private lastHealth: number | null = null;
     private lastOxygen: number = 20;  // 酸素の最大値は20
     private suffocationCheckPending = false;
     private consecutiveDamageCount: number = 0;
@@ -31,7 +32,7 @@ export class BotEventHandler {
         this.bot = bot;
         this.taskRuntime = taskRuntime;
         this.recentMessages = recentMessages;
-        this.lastHealth = bot.health || 20;
+        this.lastHealth = bot.health > 0 ? bot.health : null;
     }
 
     /**
@@ -106,10 +107,12 @@ export class BotEventHandler {
         this.bot.on('health', async () => {
             const currentHealth = this.bot.health || 0;
             const currentTime = Date.now();
+            // The first health this body sees is the base to compare the next with, not a fall from 20.
+            const lastHealth = this.lastHealth ?? currentHealth;
 
             // ダメージ検知
-            if (currentHealth < this.lastHealth) {
-                const damage = this.lastHealth - currentHealth;
+            if (currentHealth < lastHealth) {
+                const damage = lastHealth - currentHealth;
                 const damagePercent = (damage / 20) * 100;
 
                 // 連続ダメージ判定（3秒以内のダメージはカウント）
@@ -155,12 +158,12 @@ export class BotEventHandler {
                 }
 
                 this.lastDamageTime = currentTime;
-            } else if (currentHealth > this.lastHealth) {
+            } else if (currentHealth > lastHealth) {
                 // 回復したら連続カウントをリセット
                 this.consecutiveDamageCount = 0;
             }
 
-            await this.checkSuffocation(currentHealth, this.lastHealth);
+            await this.checkSuffocation(currentHealth, lastHealth);
 
             this.lastHealth = currentHealth;
 
@@ -181,7 +184,7 @@ export class BotEventHandler {
 
     /** Mineflayer emits breath when air_supply changes; detect drowning before HP loss. */
     private registerBreath(): void {
-        this.bot.on('breath', () => { void this.checkSuffocation(this.bot.health ?? 0, this.lastHealth); });
+        this.bot.on('breath', () => { void this.checkSuffocation(this.bot.health ?? 0, this.lastHealth ?? this.bot.health ?? 0); });
     }
 
     private headInsideSolidBlock(): boolean {
@@ -386,13 +389,14 @@ export class BotEventHandler {
             // deathイベントで処理済みだが、フォールバックとして残す。ポータルを通った時の spawn は死亡ではない:
             // そのタスクはディメンションの変化として実行時の側が扱う（paid run L88: ネザーに着いた瞬間に「死亡により
             // タスク失敗」とされていた）。
-            if ((this.diedSinceSpawn || this.lastHealth <= 0) && this.taskRuntime.isRunning()) {
+            if ((this.diedSinceSpawn || (this.lastHealth ?? 1) <= 0) && this.taskRuntime.isRunning()) {
                 const deathReason = this.lastDeathMessage || '死亡によりタスク失敗';
                 this.taskRuntime.failCurrentTaskDueToDeath(deathReason);
             }
 
             // 状態をリセット
-            this.lastHealth = 20;
+            // The health the spawn finds (null when none yet: the first health event is the base). A reset to 20 here made a login at 5 a fall of 15.
+            this.lastHealth = this.bot.health > 0 ? this.bot.health : null;
             this.lastOxygen = 20;
             this.consecutiveDamageCount = 0;
             this.lastDeathMessage = '';

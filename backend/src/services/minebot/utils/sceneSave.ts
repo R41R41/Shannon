@@ -39,6 +39,14 @@ export interface ScenePorts {
 export function selfNames(bot: any): string[] {
   return [bot?.username, bot?._client?.username, bot?.player?.username].filter((name): name is string => typeof name === 'string' && name.length > 0);
 }
+/**
+ * The other players the body sees in the tab list (mineflayer's `bot.players`), without asking the server: the names that are not its own.
+ * A body that has not got its player list yet gives an empty list (nobody is seen).
+ */
+export function othersInTabList(bot: any): string[] {
+  const own = new Set(selfNames(bot).map(name => name.toLowerCase()));
+  return Object.keys(bot?.players ?? {}).filter(name => name.length > 0 && !own.has(name.toLowerCase()));
+}
 export interface SceneResult {
   id: string; dir: string | null; ok: boolean; why: string; saveMs: number; copyMs: number; bytes: number; files: string[];
   dimension: string; center: [number, number, number];

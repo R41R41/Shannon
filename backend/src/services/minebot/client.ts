@@ -58,7 +58,7 @@ import { installSyncInflate } from './utils/syncInflate.js';
 import { cancelActiveActions } from './execution/ActionExecution.js';
 import { installBotLoopWatch } from './utils/eventLoopWatch.js';
 import { installRespawnTracker } from './utils/respawnSettle.js';
-import { ReconnectBudget, reconnectKindOfEnd, reconnectKindOfKick, type ReconnectKind } from './utils/reconnectPolicy.js';
+import { ReconnectBudget, isQuitting, reconnectKindOfEnd, reconnectKindOfKick, type ReconnectKind } from './utils/reconnectPolicy.js';
 
 installCollisionTolerance();
 // Run 24: the inflater waited for turns of a busy event loop, and the keep-alive waited behind the Nether's chunks until the server timed
@@ -261,9 +261,15 @@ export class MinebotClient extends BaseClient {
       // Nothing can be done on a closed connection: the actions still running on it end now, so that they do not hold the body's
       // lease (a move that waited out its whole time left the release unconfirmed, and the next login could not start).
       try { cancelActiveActions(connectedBot, 'disconnected'); } catch { /* the connection is gone anyway */ }
-      const trace = new Error('disconnect trace').stack;
-      log.error(`🔌🔌🔌 BOT DISCONNECTED 🔌🔌🔌 reason: "${reason ?? 'unknown'}" | trace: ${trace}`);
-      void logToWeb('minecraft', 'red', `Bot disconnected: ${reason ?? 'unknown'}`);
+      // 11/24: the client's own way out (the head asked for it, or the body was stopped) is `disconnect.quitting`: an ordinary line, not an error with a trace.
+      if (isQuitting(reason)) {
+        log.info(`🔌 BOT DISCONNECTED（通常の退出）reason: "${reason}"`);
+        void logToWeb('minecraft', 'blue', `Bot disconnected: ${reason}`);
+      } else {
+        const trace = new Error('disconnect trace').stack;
+        log.error(`🔌🔌🔌 BOT DISCONNECTED 🔌🔌🔌 reason: "${reason ?? 'unknown'}" | trace: ${trace}`);
+        void logToWeb('minecraft', 'red', `Bot disconnected: ${reason ?? 'unknown'}`);
+      }
       // A connection that ended without a kick and without anyone's stop (the socket closed, was reset, timed out): back in, after a pause.
       if (current && kickReason === null && !this.explicitlyDisconnected) {
         const kind = reconnectKindOfEnd(reason);
@@ -277,7 +283,8 @@ export class MinebotClient extends BaseClient {
     });
 
     (this.bot as any)._client?.on('end', (reason: string) => {
-      log.error(`🔌 [protocol-level] _client end: "${reason ?? 'unknown'}"`);
+      if (isQuitting(reason)) log.info(`🔌 [protocol-level] _client end: "${reason}"（通常の退出）`);
+      else log.error(`🔌 [protocol-level] _client end: "${reason ?? 'unknown'}"`);
     });
 
     (this.bot as any)._client?.on('error', (err: Error) => {

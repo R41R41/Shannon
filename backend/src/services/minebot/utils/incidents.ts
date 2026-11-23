@@ -4,7 +4,7 @@ import path from 'node:path';
 import { createLogger } from '../../../utils/logger.js';
 import type { ActReport } from './actReport.js';
 import { blackBoxOf, type BlackBox } from './blackbox.js';
-import { SceneSaver, selfNames, type SceneResult } from './sceneSave.js';
+import { SceneSaver, selfNames, othersInTabList, type SceneResult } from './sceneSave.js';
 import { rconCommand } from '../../integration/minecraftLifecycleNative.js';
 import { serverDirectory } from '../../minecraft/freshWorld.js';
 
@@ -456,7 +456,13 @@ export class Incidents {
     let scene: SceneResult | null = null;
     const p = this.bot.entity?.position;
     let pending = false;
-    if (heavy && later && this.options.scene && p) {
+    // 11/24 (a production trial): while the owner is on the server, an act's failure writes its box but not its scene. Each scene's `save-all flush` stops the
+    // server for about a second (42 times in 35 minutes, once 4.5 s: the owner saw it as a stall), and an act's scene is only a copy for reproducing a
+    // failure (the box has the act). Deaths and falls of health still save theirs: they are what the owner's world lost.
+    const ownerHere = kind === 'act' && othersInTabList(this.bot).length > 0;
+    if (heavy && later && ownerHere && this.options.scene) {
+      box?.note('scene_skipped', { id, why: 'owner_present' });
+    } else if (heavy && later && this.options.scene && p) {
       const saver = this.options.scene, center: [number, number, number] = [Math.floor(p.x), Math.floor(p.y), Math.floor(p.z)];
       const dimension = String(this.bot.game?.dimension ?? 'overworld'), meta = { box: id, why, task: box?.task ?? null };
       pending = true;
