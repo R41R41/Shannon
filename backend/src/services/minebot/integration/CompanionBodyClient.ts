@@ -88,6 +88,7 @@ const EVENT_TIMEOUT_MS = 5_000;
 /** The head answers the stop once the body's acknowledgement came or after about 3 s. */
 const STOP_TIMEOUT_MS = 8_000;
 const QUEUE_TIMEOUT_MS = 8_000;
+const MIND_TIMEOUT_MS = 5_000;
 const SERVER_ID = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
 const CAUSE = /^[a-z0-9_.-]{1,32}:[a-z0-9_./-]{1,64}$/;
 const REQUEST_ID = /^[0-9a-f-]{36}$/;
@@ -252,6 +253,17 @@ export class CompanionBodyClient {
     const data = await response.json().catch(() => null) as { rev?: unknown; unchanged?: unknown } | null;
     if (data && typeof data.rev === 'number' && data.unchanged === true) return { rev: data.rev, unchanged: true };
     return queueSnapshot(data);
+  }
+
+  /**
+   * How she feels, for the game screen (`GET /v1/body/mind`, docs/body-contract.md of the head): the answer as the head sent it, to be checked by the caller, or
+   * null when the head could not be reached or has no such route (an older head answers 404).
+   */
+  async mind(): Promise<unknown | null> {
+    const response = await this.fetcher(`${this.baseUrl}/v1/body/mind?scopeKey=owner`, { method: 'GET', headers: { authorization: `Bearer ${this.options.token}` },
+      signal: AbortSignal.timeout(MIND_TIMEOUT_MS) }).catch(() => null);
+    if (!response?.ok) return null;
+    return response.json().catch(() => null);
   }
 
   private post(path: string, body: unknown, timeoutMs: number, signal?: AbortSignal): Promise<Response> {

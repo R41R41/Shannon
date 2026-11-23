@@ -33,6 +33,7 @@ import { MinebotCompanionBody } from './integration/MinebotCompanionBody.js';
 import { MinebotExpressionBridge } from './integration/expressionBridge.js';
 import { createCommonFcaBody } from './integration/commonFca/createCommonFcaBody.js';
 import { CommonFcaUiModBridge } from './integration/commonFca/uiModBridge.js';
+import { UiModMind, mindView } from './integration/commonFca/uiModMind.js';
 import { createFcaUiControls } from './integration/commonFca/uiModControls.js';
 import { speakCompanionReply } from './integration/companionBodyParts.js';
 import type { CommonFcaControlLoop } from './integration/commonFca/controlLoop.js';
@@ -85,6 +86,8 @@ export class SkillAgent {
   private companionBody: MinebotCompanionBody | null = null;
   private commonFcaBody: CommonFcaControlLoop | null = null;
   private fcaUiBridge: CommonFcaUiModBridge | null = null;
+  /** How she feels, posted to the mod's `/mood` (the sign over her head and the mind window). */
+  private uiModMind: UiModMind | null = null;
   /** The body's connection to her mind: the mod's queue controls go through it. */
   private companionClient: CompanionBodyClient | null = null;
   private readonly commonFca = process.env.MINEBOT_COMMON_FCA === 'on';
@@ -393,6 +396,11 @@ export class SkillAgent {
     if (!this.commonFca || !bridge || !body) return;
     // Her mind's request queue is shown to the mod from the bridge, and the mod's queue controls are answered by it.
     if (client) bridge.attachQueue({ snapshot: since => client.queueSnapshot(since) });
+    if (client && !this.uiModMind) {
+      this.uiModMind = new UiModMind({ baseUrl: () => CONFIG.UI_MOD_BASE_URL, read: async () => mindView(await client.mind()), context: () => bridge.mindContext(),
+        log: line => log.info(line) });
+      this.uiModMind.start();
+    }
     this.httpServer.setFcaControls(createFcaUiControls({
       say: (speaker, message) => body.answer(speaker, message),
       uuidOf: name => playerUuidByName(this.bot.players as any, name),
@@ -410,6 +418,8 @@ export class SkillAgent {
   /** Ends the companion body mode for this connection (open requests are reported as run over). */
   async stopCompanionBody(): Promise<boolean> {
     this.fcaUiBridge?.stop();
+    this.uiModMind?.stop();
+    this.uiModMind = null;
     const released = !this.commonFcaBody || await this.commonFcaBody.stop();
     await this.companionBody?.stop('run_over');
     return released;
