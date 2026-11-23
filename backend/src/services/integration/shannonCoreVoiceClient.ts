@@ -162,6 +162,9 @@ export interface VoiceSaidRequest {
   spokenText?: string;
 }
 
+/** What one audience's warm-up of the head's first reply counted (the cache the provider read and wrote); a head without the route answers 404. */
+export interface VoiceWarmAudience { audience: string; warmed: boolean; cacheRead?: number; cacheWrite?: number; milliseconds?: number }
+
 export interface VoiceWordingRequest {
   conversationId: string;
   facts: string[];
@@ -186,6 +189,11 @@ export interface ShannonCoreVoiceClient {
   mouthResult(result: { id: string; status: MouthResultStatus }, options?: { signal?: AbortSignal }): Promise<{ status: 'ok' } | VoiceUnavailable>;
   wording(request: VoiceWordingRequest, options?: { signal?: AbortSignal; timeoutMs?: number }): Promise<{ status: 'ok'; say: boolean; text?: string; tags?: string } | VoiceUnavailable>;
   said(request: VoiceSaidRequest, options?: { signal?: AbortSignal }): Promise<{ status: 'ok' } | VoiceUnavailable>;
+  /**
+   * A call opened (or has been open a while): the head fills the cache of her first spoken reply, with a few output tokens and nothing said or
+   * kept (`POST /v1/platform/voice/warm`). `others`: someone but the owner is in the call. It takes a few seconds; nothing waits for it.
+   */
+  warm(request?: { others?: boolean }, options?: { signal?: AbortSignal; timeoutMs?: number }): Promise<{ status: 'ok'; warmed: boolean; audiences: VoiceWarmAudience[] } | VoiceUnavailable>;
 }
 
 export const VOICE_DECISION_TIMEOUT_MS = 4_000;
@@ -193,6 +201,8 @@ const LINE_IDLE_TIMEOUT_MS = 30_000;
 const SPEECH_FIRST_BYTE_TIMEOUT_MS = 6_000;
 const SPEECH_IDLE_TIMEOUT_MS = 6_000;
 const WORDING_TIMEOUT_MS = 4_000;
+/** The warm-up pays the provider's first compile of her reply's format (about 4-6 s measured); this is only the ceiling. */
+const WARM_TIMEOUT_MS = 20_000;
 /** The WAV goes up as base64 (up to ~1.3 MB) and Groq answers in ~0.3 s; this is only the ceiling. */
 const TRANSCRIBE_TIMEOUT_MS = 15_000;
 
@@ -594,6 +604,20 @@ export function createShannonCoreVoiceClient(
     async said(request, options = {}) {
       const posted = await postJson('said', request, options);
       return posted.status === 'ok' ? { status: 'ok' as const } : posted;
+    },
+
+    async warm(request = {}, options = {}) {
+      const result = await postJson('warm', { others: request.others === true }, { signal: options.signal, timeoutMs: options.timeoutMs ?? WARM_TIMEOUT_MS });
+      if (result.status !== 'ok') return result;
+      const rows = Array.isArray(result.json?.reply) ? result.json!.reply as unknown[] : [];
+      const audiences: VoiceWarmAudience[] = [];
+      for (const row of rows) {
+        if (!isRecord(row) || typeof row.audience !== 'string') continue;
+        audiences.push({ audience: row.audience.slice(0, 40), warmed: row.warmed === true,
+          ...(typeof row.cacheRead === 'number' ? { cacheRead: row.cacheRead } : {}), ...(typeof row.cacheWrite === 'number' ? { cacheWrite: row.cacheWrite } : {}),
+          ...(typeof row.milliseconds === 'number' ? { milliseconds: row.milliseconds } : {}) });
+      }
+      return { status: 'ok' as const, warmed: result.json?.warmed === true, audiences };
     },
   };
   return Object.freeze(client);

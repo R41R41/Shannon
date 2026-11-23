@@ -62,6 +62,7 @@ import { CONFIG as MINEBOT_CONFIG } from '../../minebot/config/MinebotConfig.js'
 import { VoicepeakClient } from '../../voicepeak/client.js';
 import { getConfiguredShannonCoreVoiceClient } from '../../integration/configuredShannonCoreVoiceClient.js';
 import type { ShannonCoreVoiceClient } from '../../integration/shannonCoreVoiceClient.js';
+import { VoiceReplyWarmer } from './replyWarmer.js';
 import { createDcVoiceStt, type DcVoiceStt } from '../../llm/voice/dcVoiceStt.js';
 import { DcVoiceGuildSession, type DcVoiceGuildDeps } from './dcVoiceGuild.js';
 import { EventLoopDelayLogger } from './dcVoiceMetrics.js';
@@ -140,6 +141,8 @@ export class VoiceManager implements VoiceGateway {
   private voiceModeMap: Map<string, 'chat' | 'minebot'> = new Map(); // guildId -> voice mode
   // dc-voice (SHANNON_DC_VOICE=on): per-guild conversation through the head. Absent => the legacy path below.
   private dcSessions: Map<string, DcVoiceGuildSession> = new Map();
+  /** Per guild: the one that asks the head to warm her first reply while a room stands (`replyWarmer.ts`). */
+  private replyWarmers: Map<string, VoiceReplyWarmer> = new Map();
   private dcGeneration: Map<string, number> = new Map();
   // mod-voice: people at the UI mod speak and hear through a TCP link, with or without a Discord call. One room per guild (`dcSessions` holds its session).
   private modRooms: Map<string, ModVoiceRoom> = new Map();
@@ -988,6 +991,8 @@ export class VoiceManager implements VoiceGateway {
     this.dcSessions.delete(guildId);
     this.modRooms.delete(guildId);
     this.roomTextChannels.delete(guildId);
+    this.replyWarmers.get(guildId)?.stop();
+    this.replyWarmers.delete(guildId);
     session?.dispose();
     room?.dispose();
   }
@@ -1039,6 +1044,7 @@ export class VoiceManager implements VoiceGateway {
       const kept = this.modRooms.get(guildId);
       if (kept) {
         kept.attachDiscord(discord);
+        this.startReplyWarmer(guildId, client);
         logger.info(`[DcVoice] the call joined the room that is already running: ${kept.conversationId}`, 'cyan');
         return;
       }
@@ -1053,10 +1059,28 @@ export class VoiceManager implements VoiceGateway {
         throw error;
       }
       this.warmRoom(client);
+      this.startReplyWarmer(guildId, client);
       logger.info(`[DcVoice] head-served voice started: ${conversationId} (openMic=${config.dcVoice.openMic}, mouth=${config.dcVoice.mouth})`, 'cyan');
     } catch (error) {
       logger.warn(`[DcVoice] could not start (legacy voice path stays): ${error instanceof Error ? error.message : String(error)}`);
     }
+  }
+
+  /**
+   * The head fills the cache of her first spoken reply when a room opens and every 25 minutes while it stands (the first reply of a call took 7 s,
+   * the next ones 3.5 s). Fire and forget: a head that cannot do it, or a failure, changes nothing for the call.
+   */
+  private startReplyWarmer(guildId: string, client: ShannonCoreVoiceClient): void {
+    this.replyWarmers.get(guildId)?.stop();
+    const warmer = new VoiceReplyWarmer({ client, others: () => this.peopleInCall(guildId) > 1, log: line => logger.info(line, 'cyan') });
+    this.replyWarmers.set(guildId, warmer);
+    warmer.start();
+  }
+
+  /** How many people (not bots) are in this guild's Discord call; the owner at the UI mod is the same person and is not counted twice. */
+  private peopleInCall(guildId: string): number {
+    const channel = this.client.guilds.cache.get(guildId)?.members.me?.voice.channel;
+    return channel ? [...channel.members.values()].filter(member => !member.user.bot).length : 0;
   }
 
   /** The fillers being voiced warm the voice up already; the head voices only four at once, so no further sound is asked then. */
@@ -1415,6 +1439,7 @@ export class VoiceManager implements VoiceGateway {
         throw error;
       }
       this.warmRoom(client);
+      this.startReplyWarmer(guildId, client);
       logger.info(`[ModVoice] voice conversation started with no Discord call: ${room.conversationId}`, 'cyan');
       return room;
     }
