@@ -39,7 +39,8 @@ describe('go: the climb counts the cells it digs', () => {
     raw.dig = sim.bot.dig; raw.blockAt = sim.bot.blockAt;
     const args: Omit<GoArgs, 'goals'> = { canDig: ['stone'], canPlace: ['cobblestone'], maxDig: 3, maxPlace: 40 };
     const outcome = await drive(sim, go(ctxOf(sim), { goals: [{ x: 0, y: FLOOR + 10, z: 0 }], ...args }));
-    console.log(outcome.ok, outcome.reason, outcome.text);
     expect(outcome.text).not.toMatch(/掘 0・/u);
+    expect(outcome.text).toMatch(/掘 3・/u);
+    expect(outcome.reason).toBe("limit_dig");
   });
 });
