@@ -5,6 +5,8 @@
     "lib": ["ES2022", "DOM"]
   },
   "include": [
+    "src/types.d.ts",
+    "src/types/**/*.d.ts",
     "src/services/line/**/*.ts",
     "src/modules/identity/lineIdentityGate.ts",
     "src/routes/radarRoutes.ts",

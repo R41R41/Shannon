@@ -10,7 +10,7 @@ import { createMotorPort, executeAction } from '../../src/services/minebot/execu
 import { cooldownMs } from '../../src/services/minebot/utils/primitives/attack.js';
 import { installGazeGuard } from '../../src/services/minebot/utils/gazeGuard.js';
 import { ENDERMAN_EYE, ENDERMAN_LEGS, ENDERMAN_STARE_MS, atRoofCentre, endermanView, looksAtEyes, roofInteriorStep } from '../../src/services/minebot/utils/huntEnderman.js';
-import { EndermanCamp, endermanCampObservation } from '../../src/services/minebot/utils/huntEndermanCamp.js';
+import { EndermanCamp, endermanCampObservation, roofSitesBudget } from '../../src/services/minebot/utils/huntEndermanCamp.js';
 import type { StepContext } from '../../src/services/minebot/utils/primitives/common.js';
 import { bodyReader } from '../../src/services/minebot/utils/localMap.js';
 
@@ -241,7 +241,12 @@ describe('fight an enderman from a roofed hole', () => {
     const walls: Array<[number, number, number]> = [];
     for (let y = FLOOR; y <= FLOOR + 6; y++) for (let z = -3; z <= 3; z++) walls.push([6, y, z]);
     const field = makeField({ at: new Vec3(12.5, FLOOR, 0.5), walls });
-    const { json } = await act(field, [{ do: 'fight', target: 'enderman', seconds: 40 }]);
+    // The roof sites are read nearest first only until a wall-clock budget (300 ms); on a slow or loaded machine the sites past the wall, the ones that
+    // see the enderman, were never reached and the line named none (11/23: it failed the same way at c4bcbe07 here). The small world is read whole.
+    const budget = { ...roofSitesBudget };
+    roofSitesBudget.stopMs = 60_000; roofSitesBudget.probeMs = 60_000;
+    let json: any;
+    try { ({ json } = await act(field, [{ do: 'fight', target: 'enderman', seconds: 40 }])); } finally { Object.assign(roofSitesBudget, budget); }
     field.stop();
     console.log('[ender 3]', lineOf(json));
     expect(json.ok).toBe(false);

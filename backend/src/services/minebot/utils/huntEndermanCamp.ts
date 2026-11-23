@@ -936,9 +936,11 @@ export function roofSiteOpenness(read: BlockReader, cell: Cell): number {
 /**
  * end1109p10: endermanRoofSites held the event loop 1.4-2.6 s, 24 times (the fight's stop line reads it up to three times; each of 300 sites
  * completes a roof and reads a line to every enderman), and the reflexes waited behind it. The same read within ROOF_SITES_CACHE_MS from the same
- * feet cell is given again, and the sites are read nearest first only until ROOF_SITES_BUDGET_MS (the probe's own read: ROOF_SITES_PROBE_BUDGET_MS).
+ * feet cell is given again, and the sites are read nearest first only until roofSitesBudget.stopMs (the probe's own read: roofSitesBudget.probeMs).
  */
-const ROOF_SITES_CACHE_MS = 2_000, ROOF_SITES_BUDGET_MS = 300, ROOF_SITES_PROBE_BUDGET_MS = 800;
+const ROOF_SITES_CACHE_MS = 2_000;
+/** The read budgets (ms). Held in an object only so that a test can read a small world whole on a slow machine; nothing else changes them. */
+export const roofSitesBudget = { stopMs: 300, probeMs: 800 };
 const roofSitesCache = new WeakMap<object, Map<string, { at: number; value: { sites: EndermanRoofSite[]; endermen: number } }>>();
 export function endermanRoofSites(bot: any, radius = 16, limit = 5, seenCap = Infinity, around?: Cell): { sites: EndermanRoofSite[]; endermen: number } {
   const feetNow = feetCell(bot);
@@ -949,7 +951,7 @@ export function endermanRoofSites(bot: any, radius = 16, limit = 5, seenCap = In
   if (!cache) { cache = new Map(); roofSitesCache.set(bot, cache); }
   const hit = cache.get(key);
   if (hit && now - hit.at < ROOF_SITES_CACHE_MS) return hit.value;
-  const value = readRoofSites(bot, radius, limit, seenCap, around, now + (seenCap === Infinity ? ROOF_SITES_PROBE_BUDGET_MS : ROOF_SITES_BUDGET_MS));
+  const value = readRoofSites(bot, radius, limit, seenCap, around, now + (seenCap === Infinity ? roofSitesBudget.probeMs : roofSitesBudget.stopMs));
   for (const [k, v] of cache) if (now - v.at >= ROOF_SITES_CACHE_MS) cache.delete(k);
   cache.set(key, { at: now, value });
   return value;
