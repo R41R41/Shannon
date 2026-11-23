@@ -1,5 +1,5 @@
-import { existsSync } from 'node:fs';
-import { pathToFileURL } from 'node:url';
+import { existsSync, readFileSync } from 'node:fs';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('axios', () => {
@@ -26,11 +26,13 @@ const READ: Array<[string, string]> = [
   ['[whispers] 体力5/20', '[whispers] 体力、20のうち5'],
   ['羊毛 3/3個', '羊毛 3個とも'],
   ['骨粉 12/64個', '骨粉、64個のうち12個'],
+  ['羊毛 1/5個', '羊毛、5個のうち1個'],
+  ['耐久 30/32', '耐久、32のうち30'],
 ];
 const LEFT = [
   '5/20', '10/20 に集合', '12:30に会おう', '(-58, 85)', '座標は 120, 64, -300', '11/24の夜', '今日は11/24だよ',
   '2026/11/24 に撮影', '2026/11/24 体力満タン', 'https://example.com/5/20', '/usr/local/5/20/bin', '体力が減った',
-  '1/2個', '1/3本', '体力5/20/3', '[whispers] ふふ', '',
+  '1/2個', '1/3本', '羊毛 1/4個', '羊毛 3/4本', '体力5/20/3', '[whispers] ふふ', '',
 ];
 
 describe('spokenNumbers in the body (VOICEPEAK)', () => {
@@ -52,6 +54,13 @@ describe('spokenNumbers in the body (VOICEPEAK)', () => {
     for (const text of [...READ.map(r => r[0]), ...LEFT, '体力が5/20まで減った。骨粉 12/64個', '満腹度8/20、体力 3/20、羊毛 7/64個']) {
       expect(spokenNumbers(text)).toBe(head.spokenNumbers(text));
     }
+  });
+  // The words and counters the rule knows, and its thresholds, are not all in the table; where the head is here the code itself must be identical,
+  // so a word added or a number changed in only one of the two fails (the header comment may differ).
+  (headFile ? it : it.skip)('has the same code as the head', () => {
+    const code = (path: string) => readFileSync(path, 'utf8').replace(/\r\n/g, '\n').replace(/^[\s\S]*?(?=^const STAT_WORDS)/m, '');
+    const bodyFile = new URL('../../src/services/voicepeak/spokenNumbers.ts', import.meta.url);
+    expect(code(fileURLToPath(bodyFile))).toBe(code(headFile!));
   });
 });
 
