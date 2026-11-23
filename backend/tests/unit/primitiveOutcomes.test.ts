@@ -174,7 +174,8 @@ describe('act: eat after the reflex ate (r43-reflex-ate-first), dig already and 
     const g = open({ at: [8, 64, 8] });
     // A plant the go may not stand on or dig is the floor of the place; under it the ground.
     g.set(14, 64, 8, 'short_grass');
-    const result = await runAct(g.bot, hands([{ do: 'dig', at: [cell(12, 66, 8)] }, { do: 'go', to: cell(14, 65, 8), seconds: 30, canDig: ['stone'] }]));
+    // try1124b: a place 1 to 2 m from a cell one stands in (here the plant's own cell) is walked to (goSnapStand1124.test.ts), so the place that still stops at once is one with nothing near: 4 up in the air.
+    const result = await runAct(g.bot, hands([{ do: 'dig', at: [cell(12, 66, 8)] }, { do: 'go', to: cell(14, 69, 8), seconds: 30, canDig: ['stone'] }]));
     const json = parse(result);
     expect(json.lines[0]).toMatchObject({ do: 'dig', goal: fx.expected.lines[0].goal, end: 'finished', motorOps: 0 });
     expect(json.lines[1]).toMatchObject({ do: 'go', goal: fx.expected.lines[1].goal, end: 'finished', code: 'no_floor', motorOps: 0 });

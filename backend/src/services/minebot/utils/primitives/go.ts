@@ -419,7 +419,12 @@ const isWaterName = (name: string | null) => name === 'water' || name === 'bubbl
  * loaded. Said at the end of a no_floor or dead_end line so that the head's next place is one it can reach. Empty when there is none.
  */
 export function standNearestWords(bot: any, goal: Cell | undefined, within = 6): string {
-  if (!goal) return '';
+  const found = standNearest(bot, goal, within);
+  return found ? `立てる最寄り ${cellText(found.cell)}（行き先から ${Math.round(found.distance * 10) / 10} m）` : '';
+}
+/** The cell `standNearestWords` names, with its distance from the place; null when none or the world is not readable. */
+export function standNearest(bot: any, goal: Cell | undefined, within = 6): { cell: Cell; distance: number } | null {
+  if (!goal) return null;
   try {
     const read = bodyReader(bot);
     let best: Cell | null = null, bestD = Infinity;
@@ -430,9 +435,15 @@ export function standNearestWords(bot: any, goal: Cell | undefined, within = 6):
       if (!standable(read, x, y, z) || hazardAtFeet(bot, x, y, z)) continue;
       best = { x, y, z }; bestD = d;
     }
-    return best ? `立てる最寄り ${cellText(best)}（行き先から ${Math.round(bestD * 10) / 10} m）` : '';
-  } catch { return ''; }
+    return best ? { cell: best, distance: bestD } : null;
+  } catch { return null; }
 }
+/**
+ * try1124b (the owner's test of 11/24, a cake request: 7 of the 14 go refusals no_floor or dead_end of 07:12 to 07:22 named a cell one stands in 1 to 2 m from the place, and each
+ * cost the head a full decision, 4.5 s on average against 2.9 s for a go that arrived): a place that is not stood in (air over a floor one or two down, water under it, a plant
+ * for a floor) with no blocks to lay is walked to the nearest cell one stands in within this many metres, and the line says so (「立てない行き先を最寄りの立てる所へ寄せた」).
+ */
+export const SNAP_STAND_M = 2;
 
 /** Why a body must not stand with its feet at this cell (the contract's hazards that cannot be lifted), or null. */
 export function hazardAtFeet(bot: any, x: number, y: number, z: number): string | null {
@@ -1593,6 +1604,8 @@ export async function goWalk(ctx: StepContext, args: GoArgs): Promise<StepOutcom
   const raisedAt = new Set<number>();
   // end1109s02 S9: with waterOk a place on the water's face is the water cell under it (waterFaceBelow); said in every line.
   const sunk: string[] = [];
+  // try1124b: a place that is not stood in, walked to the nearest cell one stands in within `SNAP_STAND_M`; said in every line.
+  const snapped: string[] = [];
   if (limits.waterOk) {
     cells.forEach((cell, i) => {
       const y = waterFaceBelow(bot, cell);
@@ -1601,7 +1614,7 @@ export async function goWalk(ctx: StepContext, args: GoArgs): Promise<StepOutcom
       cells[i] = { ...cell, y };
     });
   }
-  const tail = () => `${cellText(feetCell(bot) ?? start)} 道 ${state.steps} 歩・掘 ${state.dug}・置 ${state.placed}・引き直し ${state.redraws} 回${pickaxeWords(bot, picksAtStart, state.dug)}${raised.length ? `。地中の行き先を地表へ上げた: ${raised.join("、")}` : ""}${lowered.length ? `。宙の行き先を下の地面へ下ろした: ${lowered.join("、")}` : ""}${sunk.length ? `。水面の行き先を水の中へ下ろした: ${sunk.join("、")}` : ""}${wet.sealed || wet.left ? `。水の隣の掘り: 塞いだ ${wet.sealed}・残り ${wet.left}` : ""}`;
+  const tail = () => `${cellText(feetCell(bot) ?? start)} 道 ${state.steps} 歩・掘 ${state.dug}・置 ${state.placed}・引き直し ${state.redraws} 回${pickaxeWords(bot, picksAtStart, state.dug)}${raised.length ? `。地中の行き先を地表へ上げた: ${raised.join("、")}` : ""}${lowered.length ? `。宙の行き先を下の地面へ下ろした: ${lowered.join("、")}` : ""}${sunk.length ? `。水面の行き先を水の中へ下ろした: ${sunk.join("、")}` : ""}${snapped.length ? `。立てない行き先を最寄りの立てる所へ寄せた: ${snapped.join("、")}` : ""}${wet.sealed || wet.left ? `。水の隣の掘り: 塞いだ ${wet.sealed}・残り ${wet.left}` : ""}`;
   const fail = (code: string, reason: string, hint: string): StepOutcome => {
     const at = feetCell(bot) ?? start;
     const head = `go 止まった ${code}: `;
@@ -1683,6 +1696,15 @@ export async function goWalk(ctx: StepContext, args: GoArgs): Promise<StepOutcom
   // Run 45 (hold 1): a place in the air with nothing to lay under it (no canPlace held) is said at once too.
   const placing = place.held.length > 0;
   const grounded = limits.range < 1 ? safeCells.filter(cell => !floorlessAt(bot, cell, rule, placing)) : safeCells;
+  // try1124b: no block to lay and no place stood in (and no waterOk: run 52's refusal of a dry place over water for a swimmer stays), but a cell one stands in within `SNAP_STAND_M` of it: go there (the line says so). A place nothing is near stops at once, as before.
+  if (!grounded.length && !placing && !limits.waterOk && limits.range < 1) {
+    for (const cell of safeCells) {
+      const near = standNearest(bot, cell, SNAP_STAND_M);
+      if (!near || grounded.some(known => known.x === near.cell.x && known.y === near.cell.y && known.z === near.cell.z)) continue;
+      grounded.push(near.cell);
+      snapped.push(`${cellText(cell)}→${cellText(near.cell)}`);
+    }
+  }
   if (!grounded.length) {
     // A portal's cell has no floor to ask for (an End portal is a sheet over lava): it is entered with walk, as its target, not with go.
     const portalCell = safeCells.find(cell => /^(end_portal|nether_portal|end_gateway)$/u.test(String(nameAt(bot, cell.x, cell.y, cell.z) ?? '')));
