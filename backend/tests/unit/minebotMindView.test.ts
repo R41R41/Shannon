@@ -55,7 +55,7 @@ describe('reading her mind\'s answer', () => {
     const view = mindView(answer())!;
     const push = moodPush(view, { thinking: '骨を集めたい', node: { title: '骨を集める', reason: '粉にして肥料にする' } }, 0);
     expect(push).toMatchObject({ thinking: '骨を集めたい', node: { title: '骨を集める', reason: '粉にして肥料にする' } });
-    expect(moodPush(view, { thinking: 'あ'.repeat(500), node: null }, 0).thinking).toHaveLength(120);
+    expect(moodPush(view, { thinking: 'あ'.repeat(500), node: null }, 0).thinking).toHaveLength(240);
   });
 
   it('counts a strength within a twentieth, and the ages, as the same push', () => {

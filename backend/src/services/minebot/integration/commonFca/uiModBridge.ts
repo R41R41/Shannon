@@ -367,7 +367,7 @@ export class CommonFcaUiModBridge implements CommonFcaObserver {
     if (!task?.current) return null;
     const shown = task.plan ? this.shownNode(task) : null;
     const node = shown ? task.plan?.nodes.find(item => item.id === shown) : undefined;
-    return { thinking: clip(task.progress, 120), node: node ? { title: clip(node.title, 60), ...(node.reason ? { reason: clip(node.reason, 80) } : {}) } : null };
+    return { thinking: clip(task.progress, 240), node: node ? { title: clip(node.title, 120), ...(node.reason ? { reason: clip(node.reason, 240) } : {}) } : null };
   }
 
   /** The task shown as current, if any. */

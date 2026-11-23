@@ -58,7 +58,7 @@ export function mindView(raw: unknown): MindView | null {
   const since = typeof feeling.since === 'string' && Number.isFinite(Date.parse(feeling.since)) ? feeling.since : undefined;
   return {
     generatedAt: value.generatedAt, pollAfterSeconds: poll,
-    feeling: { primary: feeling.primary, intensity, cause: text(feeling.cause, 60), ...(since ? { since } : {}) },
+    feeling: { primary: feeling.primary, intensity, cause: text(feeling.cause, 240), ...(since ? { since } : {}) },
     mood: { valence: Number(value.mood?.valence) || 0, arousal: unit(value.mood?.arousal) ?? 0, openness: unit(value.mood?.openness) ?? 0 },
     flow,
   };
@@ -73,9 +73,9 @@ export function moodPush(view: MindView, context: MindContext | null, receivedAg
     sinceSeconds: view.feeling.since ? ago(view.feeling.since) : -1,
     valence: view.mood.valence, arousal: view.mood.arousal,
     flow: view.flow.map(point => ({ feeling: point.primary, intensity: point.intensity, agoSeconds: ago(point.at) })),
-    thinking: context ? text(context.thinking, 120) : '',
+    thinking: context ? text(context.thinking, 240) : '',
   };
-  if (context?.node?.title) push.node = { title: text(context.node.title, 60), ...(context.node.reason ? { reason: text(context.node.reason, 80) } : {}) };
+  if (context?.node?.title) push.node = { title: text(context.node.title, 120), ...(context.node.reason ? { reason: text(context.node.reason, 240) } : {}) };
   return push;
 }
 
