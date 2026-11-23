@@ -70,19 +70,12 @@ export function jstStamp(nowMs: number): string {
   return `${jst.slice(0, 4)}${jst.slice(5, 7)}${jst.slice(8, 10)}T${jst.slice(11, 13)}${jst.slice(14, 16)}`;
 }
 
-/**
- * `<prefix>-<JST YYYYMMDDTHHMM>` plus `-s<seed>` when `level-seed` is set. The seed is not trimmed (the server-side script does not
- * trim it): every Unicode code point outside A-Za-z0-9- becomes one `-` (a space at either end too, and an emoji is one `-`, not
- * two), at most 32 of them; so -77 gives `-s-77`.
- */
-export function freshWorldId(prefix: string, nowMs: number, seed = ''): string {
-  const stamp = jstStamp(nowMs);
-  const suffix = Array.from(seed, ch => /^[A-Za-z0-9-]$/.test(ch) ? ch : '-').slice(0, 32).join('');
-  const id = `${prefix}-${stamp}${suffix ? `-s${suffix}` : ''}`;
+/** `<prefix>-<JST YYYYMMDDTHHMM>`. The seed is never part of the id: the id is logged, put into prompts and shown, and the server-side new-world.sh makes the same form. */
+export function freshWorldId(prefix: string, nowMs: number): string {
+  const id = `${prefix}-${jstStamp(nowMs)}`;
   if (!WORLD_ID.test(id)) throw new FreshWorldRefused('world_id_invalid');
   return id;
 }
-
 /** Nothing was changed: the world, the id file and the server are as they were. */
 export class FreshWorldRefused extends Error {
   constructor(readonly reason: string) { super(`FRESH_WORLD_REFUSED:${reason}`); }
@@ -192,7 +185,7 @@ export async function prepareFreshWorld(options: FreshWorldOptions): Promise<Fre
   } catch (error) { throw error instanceof FreshWorldRefused ? error : new FreshWorldRefused('level_dir_unreadable'); }
 
   const nowMs = now();
-  const worldId = freshWorldId(path.basename(options.serverDir), nowMs, properties.get('level-seed') ?? '');
+  const worldId = freshWorldId(path.basename(options.serverDir), nowMs);
   // What the id file holds now, byte for byte, so that it can be put back exactly: null = there is no file.
   const file = worldIdFilePath(root), temporary = `${file}.${process.pid}.tmp`;
   let before: string | null;

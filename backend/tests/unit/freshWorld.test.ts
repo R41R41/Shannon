@@ -92,27 +92,9 @@ describe('world id from the file', () => {
 });
 
 describe('fresh world id and level name', () => {
-  it('formats shannon-home-<JST YYYYMMDDTHHMM>, with -s<seed> when a seed is configured', () => {
+  it('formats shannon-home-<JST YYYYMMDDTHHMM> and never puts the seed in the id', () => {
     expect(freshWorldId('shannon-home', T)).toBe('shannon-home-20261019T1204');
     expect(freshWorldId('shannon-home', Date.UTC(2026, 9, 19, 16, 0, 59))).toBe('shannon-home-20261020T0100');
-    expect(freshWorldId('shannon-home', T, '12345')).toBe('shannon-home-20261019T1204-s12345');
-    expect(freshWorldId('shannon-home', T, '-77')).toBe('shannon-home-20261019T1204-s-77');
-    // Not trimmed (the server-side script does not trim): blanks at the ends become '-' like any other character.
-    expect(freshWorldId('shannon-home', T, ' my seed/../x ')).toBe('shannon-home-20261019T1204-s-my-seed----x-');
-    expect(freshWorldId('shannon-home', T, ' ')).toBe('shannon-home-20261019T1204-s-');
-    // One '-' per Unicode code point, not per UTF-16 unit (an emoji is one), and the cut is 32 code points.
-    expect(freshWorldId('shannon-home', T, 'a😀b')).toBe('shannon-home-20261019T1204-sa-b');
-    expect(freshWorldId('shannon-home', T, '日本')).toBe('shannon-home-20261019T1204-s--');
-    expect(freshWorldId('shannon-home', T, '😀'.repeat(40))).toBe(`shannon-home-20261019T1204-s${'-'.repeat(32)}`);
-    expect(freshWorldId('shannon-home', T, 'a'.repeat(50))).toBe(`shannon-home-20261019T1204-s${'a'.repeat(32)}`);
-  });
-  it('only makes ids the reader accepts (the same pattern as MINEBOT_PLACES_WORLD_ID), whatever the seed', () => {
-    const { dir } = fakeServer();
-    for (const seed of ['', '0', '-77', '12345', 'hello world', ' my seed/../x ', 'a:b_c.d', 'ü日本', '-', '--', 'a'.repeat(200), '9223372036854775807', '$(rm -rf)']) {
-      const id = freshWorldId('shannon-home', T, seed);
-      expect(WORLD_ID.test(id), id).toBe(true); expect(id.length).toBeLessThanOrEqual(128);
-      fs.writeFileSync(path.join(dir, WORLD_ID_FILE), id + '\n'); expect(readWorldIdFile(dir), id).toBe(id);
-    }
   });
   it('parses properties the way the server reads them (last wins, comments ignored)', () => {
     const p = parseServerProperties('# c\r\nlevel-name=a\r\n! x\nlevel-name = b\nlevel-seed=\n');
@@ -161,9 +143,9 @@ describe('prepareFreshWorld', () => {
     expect(fs.readFileSync(path.join(dir, MOVED, 'earlier'), 'utf8')).toBe(MOVED); expect(fs.readFileSync(path.join(dir, `${MOVED}-2`, 'earlier'), 'utf8')).toBe(`${MOVED}-2`);
     expect(fs.existsSync(path.join(dir, `${MOVED}-3`, 'level.dat'))).toBe(true);
   });
-  it('puts a configured seed in the id and leaves level-seed as configured', async () => {
+  it('keeps a configured seed out of the id and leaves level-seed as configured', async () => {
     const { dir } = fakeServer(PROPERTIES.replace('level-seed=', 'level-seed=424242'));
-    expect((await prepareFreshWorld({ serverDir: dir, now: () => T, portClosed: closed })).worldId).toBe('shannon-home-20261019T1204-s424242');
+    expect((await prepareFreshWorld({ serverDir: dir, now: () => T, portClosed: closed })).worldId).toBe('shannon-home-20261019T1204');
     expect(fs.readFileSync(path.join(dir, 'server.properties'), 'utf8')).toContain('level-seed=424242');
   });
   it('works when the world is already gone, and when the id file never existed', async () => {
