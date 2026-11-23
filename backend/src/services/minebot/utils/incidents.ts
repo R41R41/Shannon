@@ -132,7 +132,8 @@ export function heavyReason(report: Pick<ActReport, 'ok' | 'lines' | 'stoppedBy'
         : /掘ると流れ込む/u.test(line.line) ? 'liquid'
           : /掘ると落ちてくる/u.test(line.line) ? 'falling_blocks' : 'flowing_ceiling'
       : '';
-    const key = `${task}|explained|${line.do}|${said.code}|${said.where}|${cause}`;
+    // Not the task's: a new task id (the head draws its plan again) is the same hand stopping at the same place for the same reason.
+    const key = `explained|${line.do}|${said.code}|${said.where}|${cause}`;
     if (!seen.has(key)) { seen.add(key); return null; }
     return `explained:${line.do}/${said.code}`;
   }
@@ -157,7 +158,7 @@ export function heavyReason(report: Pick<ActReport, 'ok' | 'lines' | 'stoppedBy'
   const failed = report.lines.find(line => line.status !== 'done' && line.status !== 'skipped');
   if (failed) {
     const code = /止まった (\w+)/u.exec(failed.line)?.[1] ?? report.stoppedBy ?? 'failed';
-    const key = `${task}|${failed.do}|${code}`;
+    const key = `${failed.do}|${code}`;
     if (!seen.has(key)) { seen.add(key); return `first:${failed.do}/${code}`; }
   }
   return null;
@@ -167,7 +168,8 @@ export class Incidents {
   hold: Hold | null = null;
   /** The scene port (RCON), for the server's tick (continue contracts, 8); null without one. */
   sceneSaver(): SceneSaver | null { return this.options.scene ?? null; }
-  private readonly seen = new Set<string>();
+  /** The kinds of stop seen (first, explained). The production options give one that outlives the body's connection (a respawn in a new login is not a first again). */
+  private readonly seen: Set<string>;
   private lowestHp: number | null = null;
   private died = false;
   private readonly falls: Array<[number, number]> = [];
@@ -192,7 +194,8 @@ export class Incidents {
     return result;
   }
 
-  constructor(private readonly bot: any, private readonly options: { holdFile: string; scene?: SceneSaver | null; now?: () => number }) {
+  constructor(private readonly bot: any, private readonly options: { holdFile: string; scene?: SceneSaver | null; now?: () => number; seen?: Set<string> }) {
+    this.seen = options.seen ?? new Set<string>();
     try { this.hold = JSON.parse(fs.readFileSync(options.holdFile, 'utf8')) as Hold; } catch { this.hold = null; }
     if (this.hold && this.box()) this.box()!.task = this.hold.task;
     if (this.hold) log.warn(`⏸ 保留のまま起動した ${this.hold.id}（タスク ${this.hold.task}、世界 ${this.hold.frozen ? '停止中' : '動いている'}）`);
@@ -492,6 +495,11 @@ export function withIncidentText(text: string, incident: Incident | null): strin
   } catch { return text; }
 }
 
+/** The kinds of stop the body has seen since the process began: a new login (a new bot) does not make the same hand stopping the same way a first again (11/24 trial: go/cancelled and use/failure were saved twice, 20 minutes apart, across a rejoin). */
+const SEEN_CAP = 400;
+const processSeen = new Set<string>();
+const sharedSeen = (): Set<string> => { if (processSeen.size > SEEN_CAP) processSeen.clear(); return processSeen; };
+
 const incidents = new WeakMap<object, Incidents>();
 export function incidentsOf(bot: object): Incidents | null { return incidents.get(bot) ?? null; }
 export function installIncidents(bot: any, options: ConstructorParameters<typeof Incidents>[1]): Incidents {
@@ -516,8 +524,8 @@ export function incidentOptions(bot: any): ConstructorParameters<typeof Incident
   const serverDir = process.env.MINEBOT_SCENE_SERVER_DIR ?? serverDirectory('shannon-home') ?? (fs.existsSync(path.join(home, 'server.properties')) ? home : null);
   let password = '';
   try { password = passwordFile ? fs.readFileSync(passwordFile, 'utf8').trim() : ''; } catch { password = ''; }
-  if (!Number.isInteger(port) || !password || !serverDir) return { holdFile, scene: null };
+  if (!Number.isInteger(port) || !password || !serverDir) return { holdFile, scene: null, seen: sharedSeen() };
   const scene = new SceneSaver({ command: (text, timeoutMs) => rconCommand({ port, password }, text, undefined, timeoutMs), serverDir,
     root: path.resolve(process.env.MINEBOT_SCENE_DIR ?? 'saves/minecraft/scenes'), self: () => selfNames(bot) });
-  return { holdFile, scene };
+  return { holdFile, scene, seen: sharedSeen() };
 }
