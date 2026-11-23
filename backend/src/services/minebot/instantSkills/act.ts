@@ -10,6 +10,7 @@ import { bodyReader, cellKey, facingOfYaw, feetCell, noteMapStop, type Cell, typ
 import { aroundText, clip, closedWord, keepActReport, renderActReport, stoppedLine, type ActReport, type HandLine, type HandStatus, type StoppedBy } from '../utils/actReport.js';
 import { aggregateGoal, isReliable, type GoalOutcome, type InventoryEvent, type Progress } from '../integration/commonFca/continueContract.js';
 import { actContextOf } from '../utils/actContext.js';
+import { toolsLeftWords } from '../utils/toolWear.js';
 import { lifeOf } from '../utils/life.js';
 import { handReasons, SELF_COUNTING, trackPack } from '../utils/packEvents.js';
 import { cutByOf, finishedVerdict, numberEvents, stoppedFromOutside, type HandVerdict } from '../utils/handOutcome.js';
@@ -680,7 +681,10 @@ export async function runAct(bot: any, hands: ActHand[], stopIf?: ActStopIf, fac
     const reason = String(signal?.reason ?? '');
     if (/^(floor-|constant:|auto-|lava|breath)/u.test(reason) || REFLEX_NAMES[reason]) stopWith(`${reflexName(reason)}`, 'interrupted_by_reflex');
     // A tool that broke with no spare of its kind in the pack (types/skills.ts cuts the command there): said as that, with the way on (S2 lab, a 125 m Nether walk, one iron pickaxe).
-    else if (reason === 'tool_broke') stopWith('道具が壊れて止まった（同じ種類以上の予備が荷に無い）。作るか拾って持ってから、同じ手をもう一度', 'cancelled');
+    else if (reason === 'tool_broke') {
+      const broken = (nativeActionHost(bot) as { toolBreaks?: Array<{ name: string; part?: string }> }).toolBreaks?.filter(entry => !entry.part || entry.part === 'hand').at(-1)?.name;
+      stopWith(`${broken ? `${broken} が壊れて止まった` : '道具が壊れて止まった'}（同じ種類以上の予備が荷に無い）。今の道具: ${toolsLeftWords(bot, broken)}。作るか拾って持ってから、同じ手をもう一度`, 'cancelled');
+    }
     else stopWith(`命令が止められた（${reason || 'cancel'}）`, reason === 'deadline' || reason === 'timeout' ? 'timeout' : 'cancelled');
   };
   signal?.addEventListener('abort', onCut, { once: true });

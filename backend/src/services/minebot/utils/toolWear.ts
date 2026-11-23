@@ -30,6 +30,20 @@ export function describeRemainingTools(bot: unknown): string {
 }
 
 /**
+ * What is left to work with after a tool broke, short enough for a stop's line: the tools of the kind that broke first (a pickaxe for a pickaxe), then the others, as
+ * "wooden_pickaxe 残り 53/59". 11/24: the stop said only that the stone pickaxe broke; a wooden pickaxe with 53 uses (it digs stone and andesite) stayed unsaid.
+ */
+export function toolsLeftWords(bot: unknown, brokenName?: string, max = 3): string {
+  const items = (bot as WearBot | undefined)?.inventory?.items?.() ?? [];
+  const kind = brokenName?.includes('_') ? brokenName.split('_').slice(1).join('_') : '';
+  const tools = items.filter(item => typeof item.maxDurability === 'number' && item.maxDurability > 0)
+    .sort((x, y) => Number(y.name.endsWith(`_${kind}`) && !!kind) - Number(x.name.endsWith(`_${kind}`) && !!kind));
+  if (!tools.length) return 'なし';
+  const words = tools.slice(0, max).map(item => `${item.name} 残り ${Math.max(0, item.maxDurability! - (item.durabilityUsed ?? 0))}/${item.maxDurability}`);
+  return words.join('・') + (tools.length > max ? `・ほか ${tools.length - max} 個` : '');
+}
+
+/**
  * A pickaxe with fewer uses left than this (or than a quarter of its whole) is one that may not see out the next mining order: run
  * 18 used 80 uses of an iron pickaxe on eleven iron ores in one mine-block (D24; 96 of a stone one on eleven ores, D11), and at D44
  * its iron, stone and wooden pickaxes broke one after another inside one order, with no word before of how little was left.

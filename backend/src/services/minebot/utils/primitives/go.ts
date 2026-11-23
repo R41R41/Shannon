@@ -323,10 +323,12 @@ export const PICK_LOW = 20;
  * with nothing said in the go lines; the head learnt of it only when no pickaxe was left and the iron 16 below was out of reach.
  * A go that dug, or after which a pickaxe it began with is gone, says the pickaxe left, and says it plainly when it is near breaking or gone.
  */
-export function pickaxeWords(bot: any, atStart: Array<{ name: string }>, dug: number): string {
+export function pickaxeWords(bot: any, atStart: Array<{ name: string; left?: number }>, dug: number): string {
   const now = pickaxesOf(bot);
   const lost = atStart.filter(pick => !now.some(left => left.name === pick.name)).map(pick => pick.name);
-  if (!dug && !lost.length) return '';
+  // 11/24 (a stone pickaxe at 11 uses broke in a 30-level climb whose line said 掘 0): the wear is read from the pickaxe itself, not only from the digs the go counted.
+  const worn = atStart.some(pick => typeof pick.left === 'number' && now.some(left => left.name === pick.name && left.left < pick.left!));
+  if (!dug && !lost.length && !worn) return '';
   const broke = lost.length ? `・${lost.join('・')} が壊れた` : '';
   if (!now.length) return `${broke}・ツルハシ無し（石・鉄を掘るには作り直す）`;
   const best = now[0];
@@ -1822,6 +1824,8 @@ export async function goWalk(ctx: StepContext, args: GoArgs): Promise<StepOutcom
   /** A block the server did not take is not a floor: the route executor is not let walk on (run 40 bench: go went on over a refused place and fell four cells). */
   const refusedAt = new Map<string, number>();
   let lastDugKey = '';
+  /** A cell the hand itself dug (the climb's roof, floor and blocker go through the dig primitive, which bypasses the host's counted dig): it counts as a dig of the way, for the limit and for the line. */
+  const countHandDig = () => { state.dug++; lastWork = Date.now(); };
   /** Set by a first refusal of a cell: the route is drawn again (the main loop looks at it right after the walk ends). */
   let drawAfterRefusal = false;
   const refusedPlace = (facts = '', cell: Cell | null = null) => {
@@ -2207,6 +2211,7 @@ export async function goWalk(ctx: StepContext, args: GoArgs): Promise<StepOutcom
           try { dug = await dig(ctx, { at: [short.cell], collect: false, thin: true }); } finally { manualBusy = false; }
           // The body drops onto the floor under the one dug: it is let land (the ground under it is read again) before the next level.
           const gone = dug.ok && blockAt(bot, short.cell)?.name !== floorBlock.name;
+          if (dug.ok) countHandDig();
           if (gone) { await wait(ctx, 250); await waitUntil(ctx, () => bot.entity?.onGround === true && Math.abs(bot.entity?.velocity?.y ?? 0) < 0.1, 2500); continue; }
         }
         return { levels, stop: fail('low_floor', short.top > 0 ? `足元 ${cellText(short.cell)} の ${short.name} は高さ ${short.top.toFixed(2)} で、跳んでも積む高さに届かない`
@@ -2228,6 +2233,7 @@ export async function goWalk(ctx: StepContext, args: GoArgs): Promise<StepOutcom
         let dug: StepOutcome;
         try { dug = await dig(ctx, { at: [roof], collect: false }); } finally { manualBusy = false; }
         if (hole && dug.ok) hole.digs++;
+        if (dug.ok) countHandDig();
         if (!dug.ok) return { levels, stop: fail(dug.reason === 'lava_behind' ? 'lava' : 'dead_end', dug.text.slice(0, 90), '別の場所から') };
       }
       // Run 59 (hold 3): a rail (or a torch, a flower) in the feet cell takes the level's block: it is dug like the roof when canDig allows,
@@ -2242,6 +2248,7 @@ export async function goWalk(ctx: StepContext, args: GoArgs): Promise<StepOutcom
         manualBusy = true;
         let dug: StepOutcome;
         try { dug = await dig(ctx, { at: [blocker.cell], collect: false }); } finally { manualBusy = false; }
+        if (dug.ok) countHandDig();
         if (!dug.ok || climbBlocker(bot, feetCell(bot)!)) return { levels, stop: fail('dead_end', dug.ok ? `${blocker.words}（掘っても残った）` : dug.text.slice(0, 90), '別の場所から') };
       }
       manualBusy = true;
