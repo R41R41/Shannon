@@ -361,6 +361,15 @@ export class CommonFcaUiModBridge implements CommonFcaObserver {
     this.publish();
   }
 
+  /** What the mind window shows of her task: how she sees it going (the task's progress, one line), and the plan node in hand (with the planner's reason). Null with no current task. */
+  mindContext(): { thinking: string; node: { title: string; reason?: string } | null } | null {
+    const task = this.task;
+    if (!task?.current) return null;
+    const shown = task.plan ? this.shownNode(task) : null;
+    const node = shown ? task.plan?.nodes.find(item => item.id === shown) : undefined;
+    return { thinking: clip(task.progress, 120), node: node ? { title: clip(node.title, 60), ...(node.reason ? { reason: clip(node.reason, 80) } : {}) } : null };
+  }
+
   /** The task shown as current, if any. */
   currentTaskId(): string | null { return this.task?.current ? this.task.id : null; }
 
