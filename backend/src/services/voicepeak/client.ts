@@ -2,6 +2,7 @@ import axios from 'axios';
 import { config } from '../../config/env.js';
 import { models } from '../../config/models.js';
 import { logger } from '../../utils/logger.js';
+import { spokenNumbers } from './spokenNumbers.js';
 
 export interface VoicepeakEmotion {
   happy?: number;
@@ -96,7 +97,9 @@ export class VoicepeakClient {
    * 英語をカタカナ読みに変換（TTS の発音改善用）
    * ASCII 英字を含まないテキストはそのまま返す
    */
-  async convertEnglishToKatakana(text: string): Promise<string> {
+  async convertEnglishToKatakana(rawText: string): Promise<string> {
+    // 体力5/20 -> 体力、20のうち5, before the katakana pass (which would turn 体力 into katakana and hide the count).
+    const text = spokenNumbers(rawText);
     if (!/[a-zA-Z]/.test(text)) return text;
 
     try {
@@ -178,6 +181,8 @@ export class VoicepeakClient {
   }
 
   private async _synthesizeCore(convertedText: string, options?: VoicepeakOptions): Promise<Buffer> {
+    // Every VOICEPEAK path ends here; reading twice changes nothing. The caption and the record are not touched.
+    convertedText = spokenNumbers(convertedText);
     const body = {
       text: convertedText,
       narrator: options?.narrator ?? this.defaultNarrator,
