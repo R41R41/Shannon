@@ -4,6 +4,7 @@ import { woodHits, WOOD_SCAN_HITS, TREE_SCAN_M } from './treeSearch.js';
 import { currentMarks } from './mapMarks.js';
 import { FOOD_ANIMALS } from './nearbyNeeds.js';
 import { feetCell, type Cell } from './localMap.js';
+import { growthOf } from './primitives/growthReading.js';
 
 /**
  * What lies near, by what it is for (run 7, 11/11: the planner had a line of trees "oak_log×12" and one cow at 9.5 m, and took the cow and the minimum of wood): one entry
@@ -67,6 +68,22 @@ interface Body {
 const cache = new WeakMap<object, { at: number; from: Cell; dimension: string; list: NearbyResource[] }>();
 const cellOf = (position: { x: number; y: number; z: number }) => ({ x: Math.floor(position.x), y: Math.floor(position.y), z: Math.floor(position.z) });
 const flat = (a: { x: number; z: number }, b: { x: number; z: number }) => Math.hypot(a.x - b.x, a.z - b.z);
+
+/**
+ * A crop's growth as its place's note: 「育った」 at its last stage, else 「育ち中 2/7」 (the stage and the last stage: a seedling dug before it is grown gives only a seed, so the head
+ * reads from the note how far it is from being worth digging). Undefined for a kind with no stage or a block that does not read.
+ */
+function cropStage(bot: Body, hit: LoadedBlockHit, matureAge: number | undefined): string | undefined {
+  if (matureAge === undefined) return undefined;
+  try {
+    const block = bot.blockAt?.(hit.position, false);
+    const age = Number(block?.getProperties?.().age);
+    if (!Number.isFinite(age)) return undefined;
+    if (age >= matureAge) return '育った';
+    const growth = growthOf(bot, block);
+    return `育ち中 ${age}/${growth && growth.age === age ? growth.max : matureAge}`;
+  } catch { return undefined; }
+}
 
 /** The nearest `SITES` places, a place being skipped when it lies within SAME_PLACE_M of one already named. `hits` come nearest first. */
 function nearestSites(hits: LoadedBlockHit[], note?: (hit: LoadedBlockHit) => string | undefined): NearbyResource['sites'] {
@@ -171,10 +188,7 @@ function computeList(bot: Body, feet: Cell, now: number): NearbyResource[] {
         if (!kindHits.length) continue;
         const age = MATURE_AGE[name];
         let grown = 0;
-        const grownNote = (hit: LoadedBlockHit): string | undefined => {
-          if (age === undefined) return undefined;
-          try { return Number(bot.blockAt?.(hit.position, false)?.getProperties?.().age) >= age ? '育った' : '育ち中'; } catch { return undefined; }
-        };
+        const grownNote = (hit: LoadedBlockHit): string | undefined => cropStage(bot, hit, age);
         if (age !== undefined) for (const hit of kindHits.slice(0, 64)) if (grownNote(hit) === '育った') grown++;
         list.push({ purpose: 'food_village', kind: CROP_LABEL[name] ?? name, count: kindHits.length, range: VILLAGE_M,
           sites: nearestSites(kindHits, hit => name === 'hay_block' ? `作れば最大パン ${kindHits.length * 3}` : age !== undefined ? `${grownNote(hit) ?? ''}（育った ${grown}/${Math.min(kindHits.length, 64)}）` : undefined) });
@@ -212,10 +226,7 @@ function computeList(bot: Body, feet: Cell, now: number): NearbyResource[] {
           continue;
         }
         const age = MATURE_AGE[name];
-        const grownNote = (hit: LoadedBlockHit): string | undefined => {
-          if (age === undefined) return undefined;
-          try { return Number(bot.blockAt?.(hit.position, false)?.getProperties?.().age) >= age ? '育った' : '育ち中'; } catch { return undefined; }
-        };
+        const grownNote = (hit: LoadedBlockHit): string | undefined => cropStage(bot, hit, age);
         list.push({ purpose: 'plant', kind: name, count: kindHits.length, range: PLANT_M, sites: nearestSites(kindHits, grownNote) });
       }
     } catch { /* plants are only a list: none read, none said */ }

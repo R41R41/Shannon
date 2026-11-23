@@ -84,6 +84,17 @@ describe('nearby resources', () => {
     expect(nearbyResources(bodyIn(worldWith([[3, 39, 3, 'stone']]), new Vec3(0.5, 40, 0.5)), 1_000).filter(item => item.purpose === 'plant')).toEqual([{ purpose: 'plant', kind: 'sugar_cane', count: 0, range: 96, sites: [] }]);
   });
 
+  it('says the growth of a crop as its stage over the last stage (a young one gives only its seed when dug), and 育った at the last', () => {
+    const built = worldWith([[31, 39, 31, 'stone'], [31, 40, 31, 'wheat'], [20, 39, 20, 'stone'], [20, 40, 20, 'beetroots']]);
+    const list = nearbyResources(bodyIn(built, new Vec3(0.5, 40, 0.5)), 1_000);
+    expect(list.find(item => item.purpose === 'plant' && item.kind === 'wheat')!.sites[0].note).toBe('育ち中 0/7');
+    expect(list.find(item => item.purpose === 'plant' && item.kind === 'beetroots')!.sites[0].note).toBe('育ち中 0/3');
+    const grown = worldWith([[31, 39, 31, 'stone']]);
+    const registry = grown.registry;
+    grown.world.sync.setBlockStateId(new Vec3(31, 40, 31), registry.blocksByName.wheat.minStateId + 7);
+    expect(nearbyResources(bodyIn(grown, new Vec3(0.5, 40, 0.5)), 1_000).find(item => item.kind === 'wheat')!.sites[0].note).toBe('育った');
+  });
+
   it('groups cane hits by column with the lowest cane as the root', () => {
     const hits = [[6, 41, 5], [6, 40, 5], [6, 42, 5], [9, 40, 5]].map(([x, y, z]) => ({ name: 'sugar_cane', position: new Vec3(x, y, z), distance: Math.hypot(x, z) }));
     expect(caneStandsOf(hits)).toMatchObject([{ root: { x: 6, y: 40, z: 5 }, height: 3 }, { root: { x: 9, y: 40, z: 5 }, height: 1 }]);

@@ -174,17 +174,27 @@ export function summarizeScan(bot: ScanBody, scan: SlicedScanResult & { coverage
   if (get('bell').count) facts.push(`村の鐘が ${wayWords(centre, get('bell').hits[0])}`);
   if (get('bed').count) facts.push(`ベッドが ${wayWords(centre, get('bed').hits[0])}`);
   // Iron ore: the nearest (often buried: dug to), and the nearest with a face open to the air (walked to).
+  // 1123 (the shoot rehearsal): the one hand written here ("open ?? nearest") sent the head down 40 cells for open iron while a buried vein lay 12 m off, and a vein it
+  // reached on the surface gave 3 ores in 13 seconds. Both are now said with what decides between them (how far, how many cells to dig, how big the vein is); the head chooses.
   const iron = get('iron');
   if (!nether && !end && iron.count) {
     const open = scan.found.has('iron_open') ? get('iron_open').hits[0] ?? null : undefined;
-    row(2, '鉄鉱石', iron.count, iron.hits[0], open ? `｜空気に面した最寄り ${at(open)} ${wayWords(centre, open)}` : open === null ? '｜空気に面したものは見つからない（埋まっている）' : '');
-    // 1107b: the fact reached the head in all five scans (open iron 2-24 m across, 14-20 down) and was never used: it said where, not how or why.
-    // The way to it (down: vertical, then mine at the cell) and what it is for (three make the iron pickaxe) are said with it.
-    const aim = open ?? iron.hits[0];
-    const down = Math.floor(centre.y) - aim.y;
-    const how = down >= 4 ? `vertical（shaft）で y${aim.y} まで下り mine で掘る` : 'mine で掘る';
-    // Run 5: one cell is enough (the body follows the rest of the vein), so the hand is written out with the real name and cell (the head listed dig cells or wrote none).
-    facts.push(`${open ? '空気に面した鉄鉱石' : '鉄鉱石'}が ${wayWords(centre, aim)}（石のツルハシで ${how}。3 個で鉄のツルハシ）→ 手: mine ${aim.name} ${aim.x},${aim.y},${aim.z} count=3（1 マスで足りる。残りの鉱脈は体がたどる）`);
+    const near = iron.hits[0];
+    const nearIsOpen = !!open && open.x === near.x && open.y === near.y && open.z === near.z;
+    const feetY = Math.floor(centre.y);
+    const across = (hit: ScanCellHit) => Math.round(Math.hypot(hit.x + 0.5 - centre.x, hit.z + 0.5 - centre.z));
+    const vein = (hit: ScanCellHit) => { const size = veinSize(read, hit); return `${size.count}${size.capped ? '+' : ''}個の塊`; };
+    // A buried one is walked to on the surface and dug through: about the across plus the way down in cells. An open one: stairs down, then a walk.
+    const dig = (hit: ScanCellHit) => `${across(hit) + Math.max(0, feetY - hit.y)}マス掘り歩き`;
+    const stairs = (hit: ScanCellHit) => { const down = feetY - hit.y; return down >= 4 ? `階段${down}段+歩き${across(hit)}m` : `歩き${across(hit)}m`; };
+    const nearNote = nearIsOpen ? `${vein(near)}・空気に面す・${stairs(near)}` : `${vein(near)}・埋まり・${dig(near)}`;
+    const openNote = open && !nearIsOpen ? `${vein(open)}・${stairs(open)}` : '';
+    row(2, '鉄鉱石', iron.count, near, `${nearNote}${openNote ? `｜空気に面した最寄り ${at(open!)} ${wayWords(centre, open!)} ${openNote}` : open === null ? '｜空気に面したものは見つからない（埋まっている）' : ''}`);
+    // Each candidate keeps the hand 1107b found needed (the real name and cell; one cell is enough, the body follows the rest of the vein).
+    const pick = (hit: ScanCellHit) => `手: mine ${hit.name} ${hit.x},${hit.y},${hit.z} count=3`;
+    const tail = '（石のツルハシで掘る。3 個で鉄のツルハシ。1 マス指せば残りの鉱脈は体がたどる）';
+    if (openNote) facts.push(`鉄鉱石は2候補: 近い鉄 ${wayWords(centre, near)}（${nearNote}。${pick(near)}）／空気に面した鉄 ${wayWords(centre, open!)}（${openNote}。${pick(open!)}）。掘る段数が少ない方が早いが、塊が要る個数より小さければ次の近い鉄へ${tail}`);
+    else facts.push(`${nearIsOpen ? '空気に面した' : ''}鉄鉱石が ${wayWords(centre, near)}（${nearNote}。${pick(near)}）${tail}`);
   }
   // Water: a source (a bucket fills only there).
   const water = get('water');
@@ -280,6 +290,23 @@ function poolHeads(sources: ScanCellHit[]): Array<{ hit: ScanCellHit; joined: nu
   }
   return heads;
 }
+/** How many iron ores join `start` (26 neighbours, read as loaded), counted up to a cap: a vein of one is told from a vein of many. */
+function veinSize(read: BlockReader, start: { x: number; y: number; z: number }, cap = 24): { count: number; capped: boolean } {
+  const key = (x: number, y: number, z: number) => `${x},${y},${z}`;
+  const seen = new Set([key(start.x, start.y, start.z)]);
+  const queue = [start];
+  for (let i = 0; i < queue.length && seen.size < cap; i++) {
+    const cell = queue[i];
+    for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (let dz = -1; dz <= 1; dz++) {
+      if (!dx && !dy && !dz) continue;
+      const x = cell.x + dx, y = cell.y + dy, z = cell.z + dz, k = key(x, y, z);
+      if (seen.has(k) || seen.size >= cap) continue;
+      if (IRON.includes(read(x, y, z)?.name ?? '')) { seen.add(k); queue.push({ x, y, z }); }
+    }
+  }
+  return { count: seen.size, capped: seen.size >= cap };
+}
+
 const SIX: ReadonlyArray<readonly [number, number, number]> = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
 
 /** The summary's reads, one step at a time (a `yield` after each pool, each frame batch, each chest, each spawner). */
@@ -387,6 +414,23 @@ export async function scanWorld(bot: ScanBody, options: { radiusChunks?: number;
   // The collections of the last slices are told to the observer after the work: one turn of the loop before the words are read.
   await new Promise(resolve => setImmediate(resolve));
   return { ...summary, longestSliceMs: Math.round(slicer.longest * 10) / 10, longestSliceWords: slicer.longestWords() };
+}
+
+/**
+ * 1123: a full scan the head asked for (mc_probe kind scan) was said to the head and then dropped, so the observation went on showing the scan of the spawn
+ * (an hour old, from where the body stood then). A full, finished scan of the dimension the body is in now replaces it, with its own base and times in the first
+ * row (the same words as a spawn's), so the head can tell how old it is and from where. A narrower or cut scan keeps the old one. The next spawn replaces it as before.
+ */
+export function keepProbeScan(bot: { worldScan?: WorldScanState; game?: { dimension?: unknown } }, summary: WorldScanSummary,
+  centre: { x: number; y: number; z: number }, startedAt: string, at: string): boolean {
+  if (summary.partial || summary.preliminary || summary.coverage !== undefined) return false;
+  const cell = { x: Math.floor(centre.x), y: Math.floor(centre.y + 1e-3), z: Math.floor(centre.z) };
+  const head = `走査（mc_probe・計測基点 (${cell.x},${cell.y},${cell.z})・開始 ${startedAt}・観測 ${at}）: `;
+  const { longestSliceMs: _longest, longestSliceWords: _words, ...kept } = summary;
+  const loaded = `読み込み ${summary.chunks} チャンク（約 ${summary.reach}m）`;
+  bot.worldScan = { ...kept, text: `${head}${kept.text}（${loaded}）`, rows: [`${head}範囲 ${loaded}`, ...kept.rows].slice(0, MAX_ROWS),
+    trigger: bot.worldScan?.trigger ?? 'login', startedAt, at, dimension: String(bot.game?.dimension ?? ''), center: cell };
+  return true;
 }
 
 // ===== The scan at a spawn (world.scan) =====
