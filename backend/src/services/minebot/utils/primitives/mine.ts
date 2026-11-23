@@ -6,7 +6,7 @@ import { blockAt, cellNow, cellText, eyeDistance, findItem, freeSlots, inventory
 import { cheaperThanAsked, dig } from './dig.js';
 import { pickup } from './pickup.js';
 import { canWorkOn } from './getNear.js';
-import { go } from './go.js';
+import { go, sealedAtWords } from './go.js';
 import { dugCellName, noteDugCell } from './dugCells.js';
 import { steadyInWater } from './footing.js';
 import { withProgress } from './progressUnits.js';
@@ -56,6 +56,9 @@ const POCKET_MIN_DIG = 6;
 const FAILS_IN_A_ROW = 3;
 /** The longest the way to one cell may take, and how many cells that cannot be reached end the hand (the cells behind the same rock will not be reached either). */
 const APPROACH_SECONDS = 15;
+/** A way cut by that cap that dug or walked at least this much is walked on (at most this many more times, and never past the hand's own time). */
+const APPROACH_MIN_WORK = 4;
+const APPROACH_ROUNDS = 8;
 const UNREACHABLE_CELLS = 2;
 const PICK_EVERY = 3;
 const NEIGHBOURS: Array<[number, number, number]> = [];
@@ -380,9 +383,31 @@ async function mineVein(ctx0: StepContext, args: MineArgs, result: { dug: number
       .filter(at => { const name = blockAt(bot, at)?.name; return name !== undefined && !isLiquid(name); });
     if (!beside.length) return { fatal: false, reason: 'unreachable', text: `${placeText(bot, cell)} のまわりに立てる所が無い` };
     const roadLeft = Math.max(0, roadBudget - result.road - pocketDug);
-    const gone = await go(ctx, { goals: beside, range: 0, canDig: roadLeft > 0 ? roadWords : undefined, maxDig: roadLeft, canPlace: undefined,
-      seconds: Math.max(5, Math.min(APPROACH_SECONDS, (ctx.deadline - Date.now()) / 1000)) });
-    result.road += Number(gone.data?.work?.dug ?? 0);
+    // 11/24 trial: a rock beside the ore that canDig does not name (andesite among stone) is a goal go cannot stand in, and go raises such a goal to the ground over it: the body
+    // "arrived" there, 7 cells above the ore, and the ore was left as "went beside it, cannot reach". Those cells are not goals; when none is left, the rock is named.
+    const allowed = new Set(roadLeft > 0 ? roadWords : []);
+    const standable = beside.filter(at => !sealedAtWords(bot, at, { names: allowed }, false));
+    if (roadLeft > 0 && !standable.length) {
+      const rocks = [...new Set(beside.map(at => String(blockAt(bot, at)?.name ?? '')).filter(name => name && !allowed.has(name)))];
+      return { fatal: false, reason: 'unreachable', text: `${placeText(bot, cell)} の隣はどれも canDig に無い物（${rocks.slice(0, 4).join('・')}）。掘って近づくなら canDig に ${rocks[0] ?? '岩'} を足す（鉱石は岩の中にある）` };
+    }
+    const goals = standable.length ? standable : beside;
+    const walkOnce = async () => {
+      const left = Math.max(0, roadBudget - result.road - pocketDug);
+      const walked = await go(ctx, { goals, range: 0, canDig: left > 0 ? roadWords : undefined, maxDig: left, canPlace: undefined,
+        seconds: Math.max(5, Math.min(APPROACH_SECONDS, (ctx.deadline - Date.now()) / 1000)) });
+      result.road += Number(walked.data?.work?.dug ?? 0);
+      return walked;
+    };
+    let gone = await walkOnce();
+    // 11/24 trial: an ore 38 below, maxDig 80 and 120 s given: the way was cut at APPROACH_SECONDS with a third of it dug, and the cell was left as "cannot be reached". The cap is for a way
+    // that does not move; a way that was digging and walking when it came is walked on from where it stands, as far as the hand's time and the road's budget go.
+    for (let round = 0; round < APPROACH_ROUNDS && !gone.ok && gone.reason === 'limit_time' && Date.now() < ctx.deadline - 5000; round++) {
+      const work = gone.data?.work;
+      if (Number(work?.dug ?? 0) + Number(work?.steps ?? 0) < APPROACH_MIN_WORK) break;
+      if (roadBudget - result.road - pocketDug <= 0 || reachable(cell)) break;
+      gone = await walkOnce();
+    }
     approachNote = /計画の道: [^。（）]*/u.exec(gone.text)?.[0] ?? '';
     await wait(ctx, 100);
     if (reachable(cell)) return null;
@@ -397,7 +422,7 @@ async function mineVein(ctx0: StepContext, args: MineArgs, result: { dug: number
     if (!gone.ok && gone.reason === 'limit_time' && Date.now() >= ctx.deadline) return { fatal: true, reason: 'limit_time', text: `${seconds} 秒の上限に着いた` };
     if (!gone.ok && gone.reason === 'limit_time') return { fatal: false, reason: 'unreachable', text: `${placeText(bot, cell)} へ ${APPROACH_SECONDS} 秒近づいても届かない` };
     const spent = roadBudget > 0 && roadLeft === 0;
-    const allowed = roadLeft > 0 ? `許された物（${roadWords.join('・')}）だけを掘っても` : spent ? `道の掘り ${result.road} マス（maxDig ${roadBudget} を使い切った）で` : '掘らずに（maxDig が 0）';
+    const allowedText = roadLeft > 0 ? `許された物（${roadWords.join('・')}）だけを掘っても` : spent ? `道の掘り ${result.road} マス（maxDig ${roadBudget} を使い切った）で` : '掘らずに（maxDig が 0）';
     // end1109o04: iron ore 14 blocks down "had no way without digging"; the hand was not sent again with a dig list, and she called the
     // iron far and waited for the night. Without one, the stop says the same hand with the rock to dig.
     const needed = Number(/掘る所が (\d+)/u.exec(gone.text)?.[1]);
@@ -405,7 +430,7 @@ async function mineVein(ctx0: StepContext, args: MineArgs, result: { dug: number
     if (advice) return { fatal: false, reason: 'unreachable', text: `${advice}（${placeText(bot, cell)} へ届く道が無い）` };
     const retry = spent ? (Number.isFinite(needed) && needed > 0 ? ''
         : `。まだ遠いなら maxDig を ${roadBudget} より大きくする（ただし近くの別の鉱脈のほうが早くないか先に見る）`) : roadLeft > 0 ? '' : `。maxDig を 1 以上にすれば（既定 ${DEFAULT_MAX_DIG}）、岩（${ROCK_ROAD}）を掘って近づく（鉱石は岩の中にあるので、掘る道なら普通は届く）`;
-    return { fatal: false, reason: 'unreachable', text: `${placeText(bot, cell)} へ${allowed}届く道が無い（${why.slice(0, 70)}）${retry}` };
+    return { fatal: false, reason: 'unreachable', text: `${placeText(bot, cell)} へ${allowedText}届く道が無い（${why.slice(0, 70)}）${retry}` };
   }
 }
 
