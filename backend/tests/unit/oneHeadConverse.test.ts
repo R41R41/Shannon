@@ -152,3 +152,19 @@ describe('a voice-channel utterance through the head (SHANNON_ONE_HEAD)', () => 
     expect(off.isBound('discord:777:888')).toBe(false);
   });
 });
+
+describe('what the head is told of the place of the speaker and of the call', () => {
+  const request: VoiceTurnRequest = {
+    requestId: 'req-2', conversationId: 'discord:777:888', voiceChannelId: '999', sourceUserId: '444', sourceDisplayName: 'たろう',
+    userMessage: 'おいで', observedAt: '2026-10-20T10:00:00.000Z', participants: ['444'], heard: [], followsShannonTurn: false, speakingNow: false,
+  };
+
+  it('carries the place and whether she is in the call, only when they are known', () => {
+    const turn = converseVoiceBody({ ...request, speakerPosition: { x: 1, y: 2, z: 3, dimension: 'overworld' }, inCall: false });
+    expect(turn.who.speakerPosition).toEqual({ x: 1, y: 2, z: 3, dimension: 'overworld' });
+    expect(turn.presence.inCall).toBe(false);
+    const bare = converseVoiceBody(request);
+    expect(bare.who).not.toHaveProperty('speakerPosition');
+    expect(bare.presence).not.toHaveProperty('inCall');
+  });
+});

@@ -522,3 +522,86 @@ describe('runDcVoiceTurn: how she speaks', () => {
     expect(set).toHaveBeenCalledWith({ mode: 'chatty' }, '7');
   });
 });
+
+describe('runDcVoiceTurn: where the speaker stands, whether she is in the call, and being asked into the call', () => {
+  const quiet: VoiceTurnLine = { type: 'done', reply: '', silent: true, reason: 'table_talk' };
+  const asked = () => scriptedTurn({ respond: true, filler: null }, [sentence(0, 'いくね。'), { type: 'call', action: 'join' } as VoiceTurnLine, done('いくね。')]);
+
+  it('tells the head the place of the speaker and whether she is in the call, and says nothing of what the body does not know', async () => {
+    const known = setup({ turn: scriptedTurn({ respond: false, filler: null }, [quiet]),
+      env: { speakerPosition: (name, userId) => (name === 'Rai1241' && userId === '7' ? { x: 10, y: 64, z: -3, dimension: 'overworld' } : undefined),
+        speakerMinecraftName: () => 'Rai1241', inCall: () => false } });
+    await runDcVoiceTurn(known.env, known.item);
+    expect(known.client.turn.mock.calls[0]![0]).toMatchObject({ speakerPosition: { x: 10, y: 64, z: -3, dimension: 'overworld' }, inCall: false });
+    const inCall = setup({ turn: scriptedTurn({ respond: false, filler: null }, [quiet]), env: { inCall: () => true, speakerPosition: () => undefined } });
+    await runDcVoiceTurn(inCall.env, inCall.item);
+    expect(inCall.client.turn.mock.calls[0]![0]).toMatchObject({ inCall: true });
+    expect(inCall.client.turn.mock.calls[0]![0]).not.toHaveProperty('speakerPosition');
+    const without = setup({ turn: scriptedTurn({ respond: false, filler: null }, [quiet]) });
+    await runDcVoiceTurn(without.env, without.item);
+    expect(without.client.turn.mock.calls[0]![0]).not.toHaveProperty('inCall');
+    expect(without.client.turn.mock.calls[0]![0]).not.toHaveProperty('speakerPosition');
+  });
+
+  it('comes into the call for whoever asked, once her own words are over and not before', async () => {
+    const order: string[] = [];
+    let over = false;
+    let hooked = false;
+    const joined = vi.fn((userId: string) => { order.push(`join ${userId} over=${over}`); });
+    const t = setup({
+      turn: asked(),
+      speech: { ms: () => { if (!hooked) { hooked = true; void t.sessions[0]!.whenDone().then(() => { over = true; }); } return 200; } },
+      env: { joinCall: joined, speakerIsOwner: () => false },
+    });
+    await runDcVoiceTurn(t.env, t.item);
+    await t.sessions[0]!.whenDone();
+    expect(order).toEqual(['join 7 over=true']); // a guest's ask is carried out the same way
+  });
+
+  it('comes too when she is silent (the reply is written), and not at all without the line of the head', async () => {
+    const silent = vi.fn();
+    const quietAsk = setup({ turn: asked(), env: { speech: () => ({ mode: 'silent', rate: 'normal' }), gameLine: async () => true, joinCall: silent } });
+    await runDcVoiceTurn(quietAsk.env, quietAsk.item);
+    expect(silent).toHaveBeenCalledTimes(1);
+    const none = vi.fn();
+    const plain = setup({ turn: scriptedTurn({ respond: true, filler: null }, [sentence(0, 'はい。'), done('はい。')]), env: { joinCall: none } });
+    await runDcVoiceTurn(plain.env, plain.item);
+    expect(none).not.toHaveBeenCalled();
+  });
+
+  it('a failure to come is logged, not thrown into the turn', async () => {
+    const t = setup({ turn: asked(), env: { joinCall: async () => { throw new Error('no channel'); } } });
+    const result = await runDcVoiceTurn(t.env, t.item);
+    expect(result.responded).toBe(true);
+    await sleep(10);
+    expect(t.warns.some(line => line.includes('joinCall failed: no channel'))).toBe(true);
+  });
+});
+
+describe('runDcVoiceTurn: a short sound before the decision for words said with the talk key held', () => {
+  const longText = 'ちょっと相談したいことがあるんだけど';
+
+  it('is played for words meant for her even with others in the call and the recorded sounds off for people alone', async () => {
+    const t = setup({ turn: scriptedTurn({ respond: true, filler: null }, [sentence(0, 'いいよ。'), done('いいよ。')]), env: { participants: () => ['8'], soloFillers: false } });
+    t.item.text = longText;
+    t.item.directed = true;
+    await runDcVoiceTurn(t.env, t.item);
+    expect((t.client.turn.mock.calls[0]![0] as { fillerId?: string }).fillerId).toBe('un');
+    expect((await t.sessions[0]!.whenDone()).spokenText).toBe('うん。いいよ。');
+  });
+
+  it('is not played, for one alone, when the recorded sounds are off and the words were not said with the key', async () => {
+    const t = setup({ turn: scriptedTurn({ respond: true, filler: { id: 'un', text: 'うん。' } }, [sentence(0, 'いいよ。'), done('いいよ。')]), env: { participants: () => [], soloFillers: false } });
+    t.item.text = longText;
+    await runDcVoiceTurn(t.env, t.item);
+    expect((t.client.turn.mock.calls[0]![0] as { fillerId?: string }).fillerId).toBeUndefined();
+    expect((await t.sessions[0]!.whenDone()).spokenText).toBe('いいよ。'); // the sound the head names is held back too
+  });
+
+  it('is still played for one alone when the recorded sounds are on (as before)', async () => {
+    const t = setup({ turn: scriptedTurn({ respond: true, filler: null }, [sentence(0, 'いいよ。'), done('いいよ。')]), env: { participants: () => [] } });
+    t.item.text = longText;
+    await runDcVoiceTurn(t.env, t.item);
+    expect((t.client.turn.mock.calls[0]![0] as { fillerId?: string }).fillerId).toBe('un');
+  });
+});

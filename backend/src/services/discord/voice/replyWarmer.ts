@@ -13,6 +13,8 @@ export interface ReplyWarmerDependencies {
   client: Pick<ShannonCoreVoiceClient, 'warm'>;
   /** Whether someone but the owner is in the call (the head warms the audiences it may then hear). */
   others(): boolean;
+  /** The conversation this room serves (`discord:<guild>:<text channel>`): the head warms the system its binding makes the first reply with. */
+  conversationId?(): string | undefined;
   log(line: string): void;
   everyMs?: number;
   /** Timer functions, for a test. */
@@ -53,7 +55,8 @@ export class VoiceReplyWarmer {
   private async ask(reason: string): Promise<void> {
     const { client, others, log } = this.dependencies;
     try {
-      const result = await client.warm({ others: others() });
+      const conversationId = this.dependencies.conversationId?.();
+      const result = await client.warm({ others: others(), ...(conversationId ? { conversationId } : {}) });
       if (result.status !== 'ok') {
         log(`[DcVoice] reply warm-up (${reason}) not done: ${result.reason}${result.httpStatus ? ` ${result.httpStatus}` : ''}`);
         return;

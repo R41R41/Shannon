@@ -36,6 +36,7 @@ import { CommonFcaUiModBridge } from './integration/commonFca/uiModBridge.js';
 import { UiModMind, mindView } from './integration/commonFca/uiModMind.js';
 import { createFcaUiControls } from './integration/commonFca/uiModControls.js';
 import { speakCompanionReply } from './integration/companionBodyParts.js';
+import { placementFromBot, registerPlayerPlacementReader } from './integration/playerPlacement.js';
 import type { CommonFcaControlLoop } from './integration/commonFca/controlLoop.js';
 import { skillCategory } from './execution/SkillExecutor.js';
 import {
@@ -895,6 +896,8 @@ export class SkillAgent {
         sendGameChatLimited(this.bot, text);
       }
     });
+    // Where a person who speaks to her stands, read from the players this body can see when the voice side asks.
+    registerPlayerPlacementReader(name => placementFromBot(this.bot as never, name));
 
     registerMinebotVoiceChatHandler(async ({ userName, message, guildId, channelId }: MinebotVoiceChatInput) => {
       const mcName = CONFIG.resolveMinecraftName(userName);

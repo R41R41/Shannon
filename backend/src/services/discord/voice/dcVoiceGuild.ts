@@ -49,6 +49,8 @@ export interface DcVoiceGuildDeps {
   player: SpeechPlayer;
   client: ShannonCoreVoiceClient;
   fillers: FillerSource;
+  /** Whether a recorded sound may play before the decision to a person alone in the call (see `DcVoiceTurnEnv.soloFillers`). Absent: yes. */
+  soloFillers?: boolean;
   stt: DcVoiceStt;
   voicepeakWav: (text: string) => Promise<Buffer>;
   /** The old path for one utterance; resolves when its playback is over. */
@@ -61,6 +63,12 @@ export interface DcVoiceGuildDeps {
   onTurnState?: (userId: string, state: 'listening' | 'thinking' | 'idle') => void;
   /** The Minecraft name of a speaker (by Discord name; by id for a person at the mod), when known; it goes to the head with each turn. */
   minecraftName?: (displayName: string, userId?: string) => string | undefined;
+  /** Where a speaker stands in the game, by their Minecraft name (whole blocks), when the body can see them; it goes to the head with each turn. */
+  speakerPosition?: (minecraftName: string | undefined, userId: string) => { x: number; y: number; z: number; dimension?: string } | undefined;
+  /** Whether she is in this room's Discord call now. */
+  inCall?: () => boolean;
+  /** Brings her into the Discord call of this speaker (else the owner's): the head's reply said someone asked her to. */
+  joinCall?: (userId: string) => void | Promise<void>;
   /** Whether a person at the mod is the owner (their id there may be `mc:<uuid>`, which the head cannot tell from a guest). */
   isOwner?: (userId: string) => boolean;
   /** Whether two microphones in the room may have heard the same voice (a person at the mod is in it); with none, every utterance stands alone. */
@@ -502,6 +510,7 @@ export class DcVoiceGuildSession implements MouthHost {
       title: () => this.deps.title?.(),
       client: this.deps.client,
       fillers: this.deps.fillers,
+      soloFillers: this.deps.soloFillers,
       player: this.deps.player,
       silencedAt: () => this.silencedAt,
       speech: this.deps.speech,
@@ -512,6 +521,9 @@ export class DcVoiceGuildSession implements MouthHost {
       shannonSpokeMsAgo: (startedAt: number) => this.shannonSpokeMsAgo(startedAt),
       speakerMinecraftName: (name: string, userId?: string) => this.deps.minecraftName?.(name, userId),
       speakerIsOwner: (userId: string) => this.deps.isOwner?.(userId) === true,
+      speakerPosition: this.deps.speakerPosition,
+      inCall: this.deps.inCall,
+      joinCall: this.deps.joinCall,
       showUnanswered: this.deps.showUnanswered,
       participants: () => this.deps.humanIds(),
       heard: (userId: string) => this.queue.heard(userId),

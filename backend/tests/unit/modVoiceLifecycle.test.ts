@@ -63,7 +63,6 @@ const YUMMY = '22222222-2222-4222-8222-222222222222';
 
 type Manager = import('../../src/services/discord/voice/VoiceManager.js').VoiceManager;
 let VoiceManagerClass: typeof import('../../src/services/discord/voice/VoiceManager.js').VoiceManager;
-let NOTICE = '';
 
 interface RoomLike { hasDiscord(): boolean; owns(uuid: string): boolean; shannonSuppressesOpenMic(): boolean; hearingIds(): string[] }
 interface Internals {
@@ -108,7 +107,6 @@ function drivenLifecycle(reply: LifecycleHeadReply | null = { ok: true, lifecycl
 
 async function makeManager(lifecycle: ShannonLifecycle, options: { channels?: Map<string, unknown> } = {}) {
   ({ VoiceManager: VoiceManagerClass } = await import('../../src/services/discord/voice/VoiceManager.js'));
-  NOTICE = (await import('../../src/services/discord/voice/VoiceManager.js')).CALL_MOVED_TO_MOD_NOTICE;
   const client = { users: { cache: new Map() }, guilds: { cache: new Map() }, channels: { cache: options.channels ?? new Map() } };
   const manager: Manager = new VoiceManagerClass(client as never, {
     getUserNickname: (user: { id: string }) => `nick-${user.id}`,
@@ -276,49 +274,37 @@ describe('VoiceManager: the call while she is in the game', () => {
     return { driven, text, internals, call, sim, manager };
   }
 
-  it('stops listening to the call\'s open microphones while she is in the game (people at the mod hold the conversation), keeps push-to-talk, and listens again when she has left', async () => {
+  it('keeps listening to the call\'s open microphones and push-to-talk while she is in the game, and still sends her voice to people at the mod through the mod alone', async () => {
     const { driven, internals, call } = await withCall();
     call.receiver.speak('u9');
     expect(call.receiver.subscriptions.map(s => s.userId)).toEqual(['u9']); // before: heard as always
     call.receiver.quiet('u9');
 
     driven.set('joined');
-    expect(internals.modRooms.get('111')!.shannonSuppressesOpenMic()).toBe(true);
+    expect(internals.modRooms.get('111')!.shannonSuppressesOpenMic()).toBe(true); // the voice out still goes by the mod only
     call.receiver.speak('u8');
-    expect(call.receiver.subscriptions.map(s => s.userId)).toEqual(['u9']); // an open microphone: not listened to
+    expect(call.receiver.subscriptions.map(s => s.userId)).toEqual(['u9', 'u8']); // an open microphone: still listened to
 
     internals.activeVoiceUsers.set('111', 'u7'); // push-to-talk
     call.receiver.speak('u7');
-    expect(call.receiver.subscriptions.map(s => s.userId)).toEqual(['u9', 'u7']);
+    expect(call.receiver.subscriptions.map(s => s.userId)).toEqual(['u9', 'u8', 'u7']);
 
     driven.set('absent'); // out of the game: the flag is down at once (absentMs 0 here)
     expect(internals.modRooms.get('111')!.shannonSuppressesOpenMic()).toBe(false);
     call.receiver.speak('u6');
-    expect(call.receiver.subscriptions.map(s => s.userId)).toEqual(['u9', 'u7', 'u6']);
+    expect(call.receiver.subscriptions.map(s => s.userId)).toEqual(['u9', 'u8', 'u7', 'u6']);
   });
 
-  it('lets go of what an open microphone was saying at the moment she goes in, but not push-to-talk', async () => {
-    const { driven, internals, call } = await withCall();
+  it('does not let go of what the call was saying, nor post a notice to the call, when she goes into the game', async () => {
+    const { driven, internals, call, text } = await withCall();
     internals.activeVoiceUsers.set('111', 'u7');
     call.receiver.speak('u9');
     call.receiver.speak('u7');
-    expect(call.receiver.subscriptions.map(s => s.userId)).toEqual(['u9', 'u7']);
     driven.set('joined');
-    expect(call.receiver.stream('u9').destroyed).toBe(true);
+    expect(call.receiver.stream('u9').destroyed).toBe(false);
     expect(call.receiver.stream('u7').destroyed).toBe(false);
-  });
-
-  it('says once, in the call\'s text channel, that the call is no longer listened to, once for each time she goes in, and never in a room nobody at the mod holds', async () => {
-    const { driven, text } = await withCall();
-    driven.set('joined');
-    await waitFor(() => text.send.mock.calls.length === 1, 1_000, 'the notice');
-    expect(text.send).toHaveBeenCalledWith(NOTICE);
-    driven.set('joined'); // no change
-    driven.set('absent');
     await sleep(20);
-    expect(text.send).toHaveBeenCalledTimes(1);
-    driven.set('joined');
-    await waitFor(() => text.send.mock.calls.length === 2, 1_000, 'the notice for the second time');
+    expect(text.send).not.toHaveBeenCalled();
   });
 
   it('keeps listening to the call, and says nothing, when the person at the mod has the voice off', async () => {

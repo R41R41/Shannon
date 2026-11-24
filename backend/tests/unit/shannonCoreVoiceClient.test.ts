@@ -136,6 +136,24 @@ describe('turn', () => {
     expect(JSON.parse(String(fetcher.mock.calls[0]![1]!.body))).toMatchObject({ speechMode: 'chatty', speechRate: 'normal' });
   });
 
+  it('reads a call line (someone asked her into the call), drops one with another action, and sends the place and the call flag when known', async () => {
+    const lines = [
+      '{"type":"decision","respond":true,"filler":null}\n',
+      '{"type":"sentence","index":0,"text":"いくね。"}\n',
+      '{"type":"call","action":"join"}\n',
+      '{"type":"call","action":"leave"}\n',
+      '{"type":"done","reply":"いくね。"}\n',
+    ].join('');
+    const fetcher = fetchReturning((_url, init) => streamResponse([encoder.encode(lines)], { signal: init.signal as AbortSignal, status: 200 }));
+    const client = createShannonCoreVoiceClient(configuration, fetcher as typeof fetch)!;
+    const open = await client.turn({ ...request, speakerPosition: { x: 5, y: 70, z: -8, dimension: 'overworld' }, inCall: false });
+    expect(open.status).toBe('ok');
+    if (open.status !== 'ok') return;
+    const got = await collect(open.lines);
+    expect(got.filter(line => line.type === 'call')).toEqual([{ type: 'call', action: 'join' }]);
+    expect(JSON.parse(String(fetcher.mock.calls[0]![1]!.body))).toMatchObject({ speakerPosition: { x: 5, y: 70, z: -8, dimension: 'overworld' }, inCall: false });
+  });
+
   it('posts exactly the fields the head accepts, with the bearer token, to /v1/platform/voice/turn', async () => {
     const fetcher = fetchReturning(() => streamResponse(['{"type":"decision","respond":false,"filler":null}\n{"type":"done","reply":"","silent":true,"reason":"table_talk"}\n'], { status: 200 }));
     const client = createShannonCoreVoiceClient(configuration, fetcher as typeof fetch)!;
