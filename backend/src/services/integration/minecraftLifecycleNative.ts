@@ -43,6 +43,18 @@ export function nativePlayers(text: string): readonly string[] | null {
   return players.length === Number(match[1]) && new Set(players).size === players.length ? players : null;
 }
 
+/**
+ * The player names of Minecraft's native list-uuids output, by uuid ("name (uuid)" for each), or null when the output does not read as that.
+ * Names are only for telling who is there; every decision is made from the uuids (`nativePlayers`).
+ */
+export function nativePlayerNames(text: string): ReadonlyMap<string, string> | null {
+  const match = /^There are (\d+) of a max of \d+ players online:(.*)$/s.exec(text.trim());
+  if (!match) return null;
+  const names = new Map<string, string>();
+  for (const entry of match[2].matchAll(/([A-Za-z0-9_]{1,16})\s*\(([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\)/gi)) names.set(entry[2].toLowerCase(), entry[1]);
+  return names.size === Number(match[1]) ? names : null;
+}
+
 /** Small bounded RCON transport. Every command is supplied by this module, never by a model or API caller. */
 export function rconCommand(config: { port: number; password: string }, command: string, signal?: AbortSignal, timeoutMs = 2500): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -138,13 +150,13 @@ export class MinecraftLifecycleNative {
   capabilities(): readonly string[] { return this.ports.prepareFreshWorld ? [LIFECYCLE_CAPABILITY_FRESH_WORLD] : []; }
   async observe(): Promise<MinecraftLifecycleState> {
     const local = this.ports.botState();
-    let running: MinecraftLifecycleState['running'] = 'unknown', players: readonly string[] | null = null;
+    let running: MinecraftLifecycleState['running'] = 'unknown', players: readonly string[] | null = null, names: ReadonlyMap<string, string> | null = null;
     try {
       const process = await this.ports.processState();
       if (process === 'running') {
         // Read after the process state, so a shutdown that began during that read is seen. While the server stops itself, nothing
         // connects to RCON (see ShutdownWindow): the players and the running state stay unknown until the process is gone.
-        if (!this.shutdown.active()) { players = nativePlayers(await this.ports.command('list uuids')); if (players) running = 'running'; }
+        if (!this.shutdown.active()) { const listed = await this.ports.command('list uuids'); players = nativePlayers(listed); if (players) { running = 'running'; names = nativePlayerNames(listed); } }
       }
       else if (process === 'stopped') {
         this.shutdown.clear();
@@ -154,9 +166,12 @@ export class MinecraftLifecycleNative {
       }
     } catch { /* stays unknown; process/RCON uncertainty is not absence */ }
     const localMatches = local.serverId === this.ports.serverId && local.uuid === this.ports.botUuid;
+    // The same players the count has: the names of those the list wrote (all of them, or none are sent).
+    const others = players ? players.filter(uuid => !this.ports.onlineMode || uuid !== this.ports.botUuid) : null;
+    const playerNames = names && others && others.every(uuid => names!.has(uuid)) ? others.map(uuid => names!.get(uuid)!) : null;
     const bot = local.phase === 'absent' ? 'absent' : localMatches && players?.includes(this.ports.botUuid) && local.phase === 'joined' ? 'joined' : 'unknown';
     return { serverId: this.ports.serverId, observedAt: new Date(this.now()).toISOString(), running, bot,
-      otherPlayers: players ? players.filter(uuid => !this.ports.onlineMode || uuid !== this.ports.botUuid).length : running === 'stopped' ? 0 : null };
+      otherPlayers: others ? others.length : running === 'stopped' ? 0 : null, ...(playerNames ? { playerNames } : {}) };
   }
   async execute(c: MinecraftLifecycleCommand, signal: AbortSignal): Promise<MinecraftLifecycleReceipt> {
     let state = await this.observe();

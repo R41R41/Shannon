@@ -10,6 +10,11 @@ export interface MinecraftLifecycleState {
   running: 'running' | 'stopped' | 'unknown'; bot: 'joined' | 'absent' | 'unknown';
   /** Authoritative count after excluding only the configured bot's authenticated UUID. Null means unknown. */
   otherPlayers: number | null;
+  /**
+   * The names of those players (the same ones `otherPlayers` counts), as the game's own list wrote them. Optional and never checked as part of a
+   * frame: a body or an API that predates it ignores it, and a name that does not read is left out by the API one by one.
+   */
+  playerNames?: readonly string[];
 }
 export interface MinecraftLifecycleAuthority {
   scopeKey: string; origin: 'owner_request' | 'own_time';
