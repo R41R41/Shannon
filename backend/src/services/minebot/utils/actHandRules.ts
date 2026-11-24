@@ -62,8 +62,10 @@ export const HAND_RULES: Readonly<Record<string, HandRule>> = {
       ?? (hand.furnaces !== undefined && (!Number.isInteger(hand.furnaces) || hand.furnaces < 1 || hand.furnaces > 4) ? 'furnaces は 1〜4' : null)
       ?? (hand.at !== undefined && hand.at.length > 4 ? 'at は 4 つまで' : null) },
   // 2026-11-05: when and where she sleeps is the head's; the body sets the bed, sleeps and takes it back (utils/primitives/sleep).
-  sleep: { needs: [], may: ['item', 'seconds'],
-    check: hand => seconds(hand, 10, 60) ?? (hand.item !== undefined && !/^[a-z_]+_bed$/u.test(hand.item) ? 'item はベッドの id（例 white_bed）' : null) },
+  sleep: { needs: [], may: ['item', 'seconds', 'on'],
+    check: hand => hand.on === false ? (hand.seconds !== undefined && (hand.seconds < 60 || hand.seconds > 300) ? 'on=false の seconds は 60〜300（寝ない秒数。省くと朝まで）' : null)
+      : hand.on === true ? (hand.seconds !== undefined ? 'on=true（寝ないを解く）に seconds は付けない' : null)
+        : seconds(hand, 10, 60) ?? (hand.item !== undefined && !/^[a-z_]+_bed$/u.test(hand.item) ? 'item はベッドの id（例 white_bed）' : null) },
 };
 
 /** The fields a kind takes (needed, then optional, then the common ones), for a refusal that names them. */

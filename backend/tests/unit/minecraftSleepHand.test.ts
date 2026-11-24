@@ -499,3 +499,48 @@ describe('optional sleep guard on the registered native motor port', () => {
     expect(calls).toEqual([['block_place', { location: new Vec3(1, 64, 0) }, 'opaque trailing argument']]);
   });
 });
+
+// 11/25: "not tonight" is the head's word (`on=false`): the booking the body keeps could not be taken back, and it lay down at dusk in the middle of a night's request.
+describe('sleep on=false (not tonight) and on=true', () => {
+  it('drops the booking a day sleep made, so that dusk does not lay her down at the next break between hands', async () => {
+    const bot = body({ time: { timeOfDay: 6000 } });
+    const skill = skilled(bot, async () => ({ success: true, nightPassed: true, bedLeft: false }));
+    expect((await sleep(ctxOf(bot), {})).text).toContain('寝る予約');
+    expect(bot.sleepDue).toBeTruthy();
+    const out = await sleep(ctxOf(bot), { on: false });
+    expect(out).toMatchObject({ ok: true });
+    expect(out.text).toContain('今夜は寝ない');
+    expect(out.text).toContain('寝る予約は消した');
+    expect(bot.sleepDue).toBeNull();
+    bot.time.timeOfDay = NIGHT;
+    expect(await fireSleepDue(ctxOf(bot), 'go', 0)).toBeNull();
+    expect(skill.runImpl).not.toHaveBeenCalled();
+  });
+  it('says so when there was no booking, and lies down at once for nothing: no bed is placed, at night too', async () => {
+    const bot = body();
+    const skill = skilled(bot, async () => ({ success: true, nightPassed: true }));
+    const out = await sleep(ctxOf(bot), { on: false });
+    expect(out.ok).toBe(true);
+    expect(out.text).toContain('予約は無かった');
+    expect(skill.runImpl).not.toHaveBeenCalled();
+  });
+  it('on=true ends nothing in the body (the head keeps the skip): it neither sleeps nor drops a booking', async () => {
+    const bot = body({ time: { timeOfDay: 6000 } });
+    const skill = skilled(bot, async () => ({ success: true, nightPassed: true }));
+    await sleep(ctxOf(bot), {});
+    const out = await sleep(ctxOf(bot), { on: true });
+    expect(out.ok).toBe(true);
+    expect(bot.sleepDue).toBeTruthy();
+    expect(skill.runImpl).not.toHaveBeenCalled();
+  });
+  it('takes on=false with seconds 60 to 300 and on=true alone; a sleep with no on is as before', () => {
+    expect(handProblem({ do: 'sleep', on: false } as never)).toBeNull();
+    expect(handProblem({ do: 'sleep', on: false, seconds: 120 } as never)).toBeNull();
+    expect(handProblem({ do: 'sleep', on: false, seconds: 30 } as never)).toContain('60〜300');
+    expect(handProblem({ do: 'sleep', on: false, seconds: 400 } as never)).toContain('60〜300');
+    expect(handProblem({ do: 'sleep', on: true } as never)).toBeNull();
+    expect(handProblem({ do: 'sleep', on: true, seconds: 60 } as never)).toContain('on=true');
+    expect(handProblem({ do: 'sleep', seconds: 30 } as never)).toBeNull();
+    expect(handProblem({ do: 'sleep', seconds: 90 } as never)).toContain('10');
+  });
+});
