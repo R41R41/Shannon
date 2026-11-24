@@ -25,7 +25,7 @@ import { insideStructure, mapMarkLines, watchedEntityFacts } from '../utils/mapM
 import { deepWaterWords } from '../utils/primitives/waterExit.js';
 import { feetWaterWords } from '../utils/primitives/footing.js';
 import { foodPointsOf } from '../utils/foodPoints.js';
-import { worldScanView } from '../utils/worldScanState.js';
+import { scanAtNow, worldScanView } from '../utils/worldScanState.js';
 import { biomeFitsDimension } from '../utils/biomeNames.js';
 
 /** 1113 N1: the stops of the way back as one line (the Nether always; elsewhere from three stops), from the gate on; undefined with none. */
@@ -475,7 +475,7 @@ export function captureWorldObservation(bot?: unknown, options: { threatReach?: 
       try { const stops = recentStopLines(observedBot as never); if (stops.length) out.recentStops = stops; } catch { /* none */ }
       try { out.foodPoints = foodPointsOf(observedBot as never); } catch { /* none */ }
       // r4: the scan made at the last spawn (utils/worldScan), as it was made: the same object until the next spawn's scan replaces it.
-      try { const scan = worldScanView(observedBot); if (scan) out.scan = scan; } catch { /* none */ }
+      try { const scan = worldScanView(observedBot); if (scan) out.scan = scanAtNow(observedBot, scan); } catch { /* none */ }
       return out;
     })() : {}),
     ...(() => {
