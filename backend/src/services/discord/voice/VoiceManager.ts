@@ -75,12 +75,13 @@ import {
   SPEECH_OWNER_ONLY_NOTICE, type SpeechState,
 } from '../../common/speechMode.js';
 import { ModVoiceRoom, canHearCall, type DiscordAttach } from './modVoiceRoom.js';
-import { VoicePeople } from './voicePeople.js';
+import { MOD_ID_PREFIX, VoicePeople } from './voicePeople.js';
 import { getShannonLifecycle, LIFECYCLE_TEXT, type LifecycleAction, type LifecycleNotify, type ShannonLifecycle } from '../../integration/shannonLifecycle.js';
 import { createGameSubtitle, postGameChatLine } from './gameSubtitle.js';
 import { createSpeechRecorder } from './speechRecorder.js';
 import { superviseDisconnectOnce } from './voiceReconnect.js';
-import { getSpeechFillerStore, NO_FILLERS } from './speechFillerStore.js';
+import { getSpeechFillerStore } from './speechFillerStore.js';
+import { playerPlacementOf } from '../../minebot/integration/playerPlacement.js';
 import { formatVoiceCastReply, getVoiceTimingStats, isVoiceCastOwner, warmCallVoice } from './voiceCast.js';
 import type { TurnItem } from './turnQueue.js';
 import { getVoiceMouth } from './voiceMouth.js';
@@ -100,9 +101,6 @@ export function isOwnerMinecraftName(name: string | undefined, ownerDiscordName 
 
 /** Said once, on a mod person's own screen, when no voice conversation can be started for them. */
 const NO_ROOM_TEXT = '声の会話は今つながっていません（この会話が頭に束ねられていません）。';
-
-/** Said once in the call's text channel when she goes into the game while people at the mod hold the conversation: the call is no longer listened to. */
-export const CALL_MOVED_TO_MOD_NOTICE = 'いまマイクラに入っているので、通話の声は聞いていません。話しかけるには PTT（押して話す）か、マイクラの MOD からお願いします';
 
 export interface VoiceManagerHelpers {
   getUserNickname: (user: User, guildId?: string) => string;
@@ -205,9 +203,10 @@ export class VoiceManager implements VoiceGateway {
 
   /** Call once after the Discord client is ready to load fillers */
   async onReady(): Promise<void> {
-    // The recorded fillers are the old voice: neither loaded nor voiced unless SHANNON_DC_VOICE_FILLER is on (owner 2026-10-21).
+    // The old path's recorded fillers are the old voice: not loaded unless SHANNON_DC_VOICE_FILLER is on (owner 2026-10-21). The head's short sounds are
+    // voiced whenever the voice conversation is on: they are what is played before the reply to words said with the talk key held.
     if (config.dcVoice.filler) loadFillers().catch(err => logger.warn(`[Discord] Filler loading failed: ${err}`));
-    if (config.dcVoice.enabled && config.dcVoice.filler) {
+    if (config.dcVoice.enabled) {
       void getConfiguredShannonCoreVoiceClient()
         .then(client => (client ? getSpeechFillerStore().warmUp(client) : undefined))
         .catch(err => logger.warn(`[DcVoice] filler warm-up failed: ${err}`));
@@ -468,6 +467,24 @@ export class VoiceManager implements VoiceGateway {
     }
   }
 
+  /**
+   * She was asked to come into the Discord call: the call the speaker is in now, else the owner's. Nothing when she is in a call already, when the
+   * person is in none, or when the guild cannot say (the person is then told nothing: she said she would come, and the log says why she did not).
+   */
+  private async joinCallOf(guildId: string, userId: string, room: ModVoiceRoom): Promise<void> {
+    if (room.hasDiscord() || this.voiceConnections.has(guildId)) return;
+    const guild = this.client.guilds.cache.get(guildId);
+    if (!guild) { logger.warn(`[ModVoice] the call join: guild ${guildId} is not known`); return; }
+    const ownerNames = ['ライ', ...MINEBOT_CONFIG.resolveDiscordNames(MINEBOT_CONFIG.resolveMinecraftName('ライ'))].map(name => name.toLowerCase());
+    const owner = this.findGuildMemberId(guildId, ownerNames);
+    const speakers = [userId, owner].filter((id): id is string => typeof id === 'string' && !id.startsWith(MOD_ID_PREFIX));
+    const channelId = speakers.map(id => guild.voiceStates.cache.get(id)?.channelId).find((id): id is string => typeof id === 'string' && id.length > 0);
+    if (!channelId) { logger.warn(`[ModVoice] the call join: neither the speaker nor the owner is in a voice channel of ${guildId}`); return; }
+    const joined = await this.joinChannel(channelId);
+    if (joined.ok) logger.info(`[ModVoice] came into the call ${channelId} as asked`, 'cyan');
+    else logger.warn(`[ModVoice] the call join failed: ${joined.error ?? 'unknown'}`);
+  }
+
   /** The text channel of an API join: the one saved for this guild, else the voice channel's own text chat, else any the bot can write in. */
   private textChannelForApiJoin(voiceChannel: import('discord.js').VoiceBasedChannel): string {
     const saved = this.loadVoiceTextChannel(voiceChannel.guildId);
@@ -552,7 +569,7 @@ export class VoiceManager implements VoiceGateway {
       return;
     }
     const changed = name !== undefined;
-    const redo = changed && config.dcVoice.filler;
+    const redo = changed && config.dcVoice.enabled;
     // The old voice's fillers are dropped now; the new ones are voiced in the background.
     if (redo) void getSpeechFillerStore().restart(client).catch(() => undefined);
     // The fillers being voiced again warm the voice up already; without them one short sound does.
@@ -1072,7 +1089,8 @@ export class VoiceManager implements VoiceGateway {
    */
   private startReplyWarmer(guildId: string, client: ShannonCoreVoiceClient): void {
     this.replyWarmers.get(guildId)?.stop();
-    const warmer = new VoiceReplyWarmer({ client, others: () => this.peopleInCall(guildId) > 1, log: line => logger.info(line, 'cyan') });
+    const warmer = new VoiceReplyWarmer({ client, others: () => this.peopleInCall(guildId) > 1,
+      conversationId: () => this.modRooms.get(guildId)?.conversationId, log: line => logger.info(line, 'cyan') });
     this.replyWarmers.set(guildId, warmer);
     warmer.start();
   }
@@ -1085,8 +1103,8 @@ export class VoiceManager implements VoiceGateway {
 
   /** The fillers being voiced warm the voice up already; the head voices only four at once, so no further sound is asked then. */
   private warmRoom(client: ShannonCoreVoiceClient): void {
-    const fillersLoading = config.dcVoice.filler && getSpeechFillerStore().size === 0;
-    if (config.dcVoice.filler) void getSpeechFillerStore().warmUp(client).catch(() => undefined);
+    const fillersLoading = getSpeechFillerStore().size === 0;
+    void getSpeechFillerStore().warmUp(client).catch(() => undefined);
     // The call voice's choice is read now, so a failure of her voice before the first answer is known not to go to VOICEPEAK.
     void client.voiceCast().catch(() => undefined);
     // Joining the call: the voice's first connection is made now, not when the first person is waiting for an answer.
@@ -1148,14 +1166,19 @@ export class VoiceManager implements VoiceGateway {
       },
       humanIds: () => room.humanIds(),
       dedupEnabled: () => room.hasModPeople(),
-      // While her body is in the game and people at the mod hold the conversation, the call's open microphones are not listened to (push-to-talk is).
+      // The call's people are listened to whether or not her body is in the game; someone who speaks through the mod is taken from the mod alone
+      // (`CompositeReceiver` leaves their Discord side out), so one voice is never heard twice.
       shouldListen: (userId) => room.isModActive(userId)
-        || (room.hasDiscord() && this.getVoiceMode(guildId) !== 'minebot' && ((openMic && !room.shannonSuppressesOpenMic()) || this.activeVoiceUsers.get(guildId) === userId)),
+        || (room.hasDiscord() && this.getVoiceMode(guildId) !== 'minebot' && (openMic || this.activeVoiceUsers.get(guildId) === userId)),
       player: room.player,
       minecraftName: (displayName, userId) => (userId ? room.minecraftNameOf(userId) : undefined) ?? minecraftNameOf(displayName),
       isOwner: (userId) => isOwnerMinecraftName(room.minecraftNameOf(userId)),
       client,
-      fillers: config.dcVoice.filler ? getSpeechFillerStore() : NO_FILLERS,
+      fillers: getSpeechFillerStore(),
+      soloFillers: config.dcVoice.filler,
+      speakerPosition: (minecraftName) => playerPlacementOf(minecraftName),
+      inCall: () => room.hasDiscord(),
+      joinCall: (userId) => this.joinCallOf(guildId, userId, room),
       stt: dcStt,
       voicepeakWav: (text) => voicepeak.synthesize(text),
       // The old path speaks into the Discord call only; with no call it has nothing to say it into.
@@ -1257,31 +1280,13 @@ export class VoiceManager implements VoiceGateway {
   }
 
   /**
-   * Her body went into / out of the game. Every room is told; in a room where people at the mod hold the conversation, what the call's open
-   * microphones were saying is let go, and the call's people are told once (in text, never in voice) how to talk to her now. Leaving needs nothing:
-   * the rooms listen to their call again by themselves. She stays in the Discord call all the while.
+   * Her body went into / out of the game. Every room is told (it sends what she says to people at the mod through the mod only, see `hearingIds`).
+   * The call's people are listened to all the while: she stays in the Discord call, and anyone there may speak to her.
    */
   private onShannonInGame(inGame: boolean): void {
     if (this.shannonInGame === inGame) return;
     this.shannonInGame = inGame;
     for (const room of this.modRooms.values()) room.setShannonInGame(inGame);
-    if (!inGame) return;
-    for (const [guildId, room] of this.modRooms) {
-      if (!room.shannonSuppressesOpenMic()) continue;
-      this.dcSessions.get(guildId)?.dropOpenMicSpeech();
-      if (room.discordHumanCount() > 0) void this.postCallNotice(guildId, CALL_MOVED_TO_MOD_NOTICE);
-    }
-  }
-
-  private async postCallNotice(guildId: string, text: string): Promise<void> {
-    const channelId = this.roomTextChannels.get(guildId);
-    if (!channelId) return;
-    try {
-      const channel = this.client.channels.cache.get(channelId);
-      if (channel?.isTextBased() && 'send' in channel) await (channel as TextChannel).send(text);
-    } catch (error) {
-      logger.warn(`[ModVoice] could not post the notice to ${channelId}: ${error instanceof Error ? error.message : String(error)}`);
-    }
   }
 
   /** The current way she speaks, to one person at the mod, or (uuid null) to everybody. */

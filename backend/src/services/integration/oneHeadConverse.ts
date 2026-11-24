@@ -15,7 +15,9 @@ export interface ConverseTurn {
   observedAt: string;
   modality: 'voice' | 'text';
   where: { platform: 'discord'; conversationId: string; conversationKind: 'channel' | 'dm'; title?: string; voiceChannelId?: string };
-  who: { userId: string; displayName: string };
+  who: { userId: string; displayName: string; speakerMinecraftName?: string; speakerIsOwner?: boolean;
+    /** Where the speaker stands in the game (whole blocks), when the body could read it; never guessed. */
+    speakerPosition?: { x: number; y: number; z: number; dimension?: string } };
   presence: {
     participants: string[];
     heard?: Array<{ userId: string; name: string; text: string; at: string }>;
@@ -26,6 +28,8 @@ export interface ConverseTurn {
     /** Ms since she last finished speaking (0: speaking now): the head's follow-up window (SHANNON_ADDRESSED). */
     shannonSpokeMsAgo?: number;
     situation?: string;
+    /** She is in this conversation's Discord call now (`false`: only the game's voice, so a spoken 「おいで」 can bring her in). */
+    inCall?: boolean;
   };
   words: string;
   voice?: { fillerId?: string; sttMs?: number; utteranceMs?: number };

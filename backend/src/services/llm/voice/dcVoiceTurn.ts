@@ -40,6 +40,12 @@ export interface DcVoiceTurnEnv {
   /** Where the first sound of a reply is counted per call voice (`voice_cast` shows it); default: the shared one. */
   voiceStats?: Pick<VoiceTimingStats, 'recordReply' | 'recordSynthesis'>;
   fillers: FillerSource;
+  /**
+   * Whether the recorded sounds may be played to a person who is alone in the call before the head has decided (owner 2026-10-21: off unless
+   * SHANNON_DC_VOICE_FILLER; a sound would play before a decision not to answer). Absent: yes. Words said with the talk key held are always answered,
+   * so a sound before the decision is allowed for them whatever this says.
+   */
+  soloFillers?: boolean;
   player: Pick<SpeechPlayer, 'open'>;
   /**
    * When the voice was last stopped by hand (ms on `now`; 0 or absent: never). A turn that began before it, or whose words were over before
@@ -62,6 +68,12 @@ export interface DcVoiceTurnEnv {
   speakerMinecraftName?(displayName: string, userId?: string): string | undefined;
   /** Whether this person at the mod is the owner (by the mod's own name for them). Never true for a person who speaks only on Discord. */
   speakerIsOwner?(userId: string): boolean;
+  /** Where the speaker stands in the game (whole blocks), when the body can see them: told to the head with the turn. Absent or undefined: not known. */
+  speakerPosition?(minecraftName: string | undefined, userId: string): { x: number; y: number; z: number; dimension?: string } | undefined;
+  /** Whether she is in the conversation's Discord call now (false: only the game's voice). Absent: not said. */
+  inCall?(): boolean;
+  /** Brings her into the Discord call of this speaker (else the owner's), when the head's reply says someone asked her to. Called once the turn's own voice is over. */
+  joinCall?(userId: string): void | Promise<void>;
   participants(): string[];
   heard(excludeUserId: string): HeardEntry[];
   situation(): string | undefined;
@@ -159,6 +171,8 @@ export async function runDcVoiceTurn(env: DcVoiceTurnEnv, item: TurnItem): Promi
   const silent = speech.mode === 'silent';
   const spokeAgo = env.shannonSpokeMsAgo?.(item.startedAt);
   const minecraftName = env.speakerMinecraftName?.(item.name, item.userId);
+  const placement = env.speakerPosition?.(minecraftName, item.userId);
+  const inCall = env.inCall?.();
   const request: VoiceTurnRequest = {
     requestId,
     conversationId: env.conversationId,
@@ -168,6 +182,8 @@ export async function runDcVoiceTurn(env: DcVoiceTurnEnv, item: TurnItem): Promi
     sourceDisplayName: item.name,
     ...(minecraftName ? { speakerMinecraftName: minecraftName } : {}),
     ...(env.speakerIsOwner?.(item.userId) ? { speakerIsOwner: true } : {}),
+    ...(placement ? { speakerPosition: placement } : {}),
+    ...(typeof inCall === 'boolean' ? { inCall } : {}),
     userMessage: item.text,
     observedAt: new Date(item.endAt).toISOString(),
     participants: [...new Set([...env.participants(), item.userId])].slice(0, 50),
@@ -195,6 +211,19 @@ export async function runDcVoiceTurn(env: DcVoiceTurnEnv, item: TurnItem): Promi
     const change = pendingSpeech;
     pendingSpeech = null;
     if (change) { try { env.setSpeech?.(change, item.userId); } catch (error) { env.warn?.(`setSpeech failed: ${error instanceof Error ? error.message : String(error)}`); } }
+  };
+
+  /**
+   * Someone asked her to come into the call (the head's `call` line). She goes in when the turn's own voice is over ("いくね" is said, then she
+   * comes), for whoever asked: the body looks for the call that speaker is in, else the owner's.
+   */
+  let pendingJoin = false;
+  const applyCall = () => {
+    if (!pendingJoin) return;
+    pendingJoin = false;
+    try {
+      void Promise.resolve(env.joinCall?.(item.userId)).catch((error: unknown) => env.warn?.(`joinCall failed: ${error instanceof Error ? error.message : String(error)}`));
+    } catch (error) { env.warn?.(`joinCall failed: ${error instanceof Error ? error.message : String(error)}`); }
   };
 
   // Written from callbacks, so kept in an object (control-flow narrowing would otherwise pin these to null).
@@ -336,6 +365,8 @@ export async function runDcVoiceTurn(env: DcVoiceTurnEnv, item: TurnItem): Promi
           env.warn?.(`turn intent: ${line.kind} delivered=${line.delivered === true}`);
         } else if (line.type === 'speech') {
           takeSpeech(line);
+        } else if (line.type === 'call') {
+          pendingJoin = true;
         } else if (line.type === 'error') {
           state.error = { status: line.status, error: line.error };
           break;
@@ -353,6 +384,7 @@ export async function runDcVoiceTurn(env: DcVoiceTurnEnv, item: TurnItem): Promi
     if (!written.length) metrics.path = 'none';
     finishLog();
     applySpeech();
+    applyCall();
     return { responded: written.length > 0, path: metrics.path, settled: Promise.resolve() };
   };
 
@@ -361,7 +393,7 @@ export async function runDcVoiceTurn(env: DcVoiceTurnEnv, item: TurnItem): Promi
   postHeard(); // she answers: show what she heard, ahead of the reply's own post
   if (silent) return await runSilentReply();
   const { session: playback, stoppedPromise } = ensurePlayback();
-  if (open.decision.filler && !fillerQueued) {
+  if (open.decision.filler && !fillerQueued && (env.soloFillers !== false || item.directed === true)) {
     const stored = env.fillers.get(open.decision.filler.id);
     if (stored) {
       const writer = playback.addSegment(stored.text || open.decision.filler.text, 'filler');
@@ -395,6 +427,8 @@ export async function runDcVoiceTurn(env: DcVoiceTurnEnv, item: TurnItem): Promi
           env.warn?.(`turn intent: ${line.kind} delivered=${line.delivered === true}`);
         } else if (line.type === 'speech') {
           takeSpeech(line);
+        } else if (line.type === 'call') {
+          pendingJoin = true;
         } else if (line.type === 'error') {
           state.error = { status: line.status, error: line.error };
           break; // nothing after an error line is spoken
@@ -451,6 +485,7 @@ export async function runDcVoiceTurn(env: DcVoiceTurnEnv, item: TurnItem): Promi
   if (state.stopped) {
     const result = finalize(state.stopped);
     applySpeech();
+    applyCall();
     return { responded: true, path: metrics.path, settled: result.settled };
   }
   // Lines are over (done / error / broken stream): no more sentences, let the audio finish.
@@ -459,6 +494,7 @@ export async function runDcVoiceTurn(env: DcVoiceTurnEnv, item: TurnItem): Promi
   const report = await stoppedPromise;
   const result = finalize(report);
   applySpeech(); // her own words are over: now she changes
+  applyCall(); // and now she comes
   const spokenSomething = report.segments.some(segment => segment.playedChars > 0);
   return { responded: spokenSomething || sentences.length > 0, path: metrics.path, settled: result.settled };
 }
@@ -468,15 +504,17 @@ const APOLOGY_OR_THANKS = /ごめん|すみません|申し訳|ありがと|感�
 let lastEarlyFillerId = '';
 
 /**
- * The backchannel to start before the decision: only for one person alone in the VC, a message of at least 8
+ * The backchannel to start before the decision: for one person alone in the VC (when switched on) or for words said with the talk key held, a message of at least 8
  * characters, and not for urgent words, apologies or thanks (a "うん" would be wrong there). Short clips first.
  */
 export function pickEarlyFiller(
-  env: Pick<DcVoiceTurnEnv, 'fillers' | 'random'>,
-  item: Pick<TurnItem, 'userId' | 'text'>,
+  env: Pick<DcVoiceTurnEnv, 'fillers' | 'random' | 'soloFillers'>,
+  item: Pick<TurnItem, 'userId' | 'text'> & { directed?: boolean },
   participants: string[],
 ): { id: string; text: string; pcm: Buffer } | null {
-  if (participants.length !== 1 || participants[0] !== item.userId) return null;
+  // Alone in the call (when the recorded sounds are on for that), or words said with the talk key held (the head always answers those).
+  const alone = participants.length === 1 && participants[0] === item.userId && env.soloFillers !== false;
+  if (!alone && item.directed !== true) return null;
   const text = item.text.trim();
   if (text.length < 8 || URGENT_WORDS.test(text) || APOLOGY_OR_THANKS.test(text)) return null;
   const all = env.fillers.ids()

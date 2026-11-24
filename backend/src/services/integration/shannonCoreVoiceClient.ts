@@ -42,6 +42,10 @@ export interface VoiceTurnRequest {
   speakerMinecraftName?: string;
   /** The speaker is the owner, known by the body from the mod (a person at the mod has no Discord id of their own). Sent only when true. */
   speakerIsOwner?: boolean;
+  /** Where the speaker stands in the game (whole blocks), when the body could read it. Absent: not known. */
+  speakerPosition?: { x: number; y: number; z: number; dimension?: string };
+  /** She is in this conversation's Discord call now (false: only the game's voice, so a spoken 「おいで」 can bring her in). Absent: not said. */
+  inCall?: boolean;
   userMessage: string;
   /** ISO time the utterance ended */
   observedAt: string;
@@ -74,6 +78,8 @@ export type VoiceTurnLine =
   | { type: 'intent'; kind: string; delivered?: boolean; taskId?: string }
   /** The owner asked her to speak differently (at least one of the two). The body checks again that the speaker is the owner. */
   | { type: 'speech'; mode?: 'chatty' | 'needed' | 'silent'; rate?: 'low' | 'normal' | 'high' }
+  /** Someone asked her to come into the Discord call (the body takes the call the speaker is in now, else the owner's). */
+  | { type: 'call'; action: 'join' }
   | {
     type: 'done';
     reply: string;
@@ -193,7 +199,7 @@ export interface ShannonCoreVoiceClient {
    * A call opened (or has been open a while): the head fills the cache of her first spoken reply, with a few output tokens and nothing said or
    * kept (`POST /v1/platform/voice/warm`). `others`: someone but the owner is in the call. It takes a few seconds; nothing waits for it.
    */
-  warm(request?: { others?: boolean }, options?: { signal?: AbortSignal; timeoutMs?: number }): Promise<{ status: 'ok'; warmed: boolean; audiences: VoiceWarmAudience[] } | VoiceUnavailable>;
+  warm(request?: { others?: boolean; conversationId?: string }, options?: { signal?: AbortSignal; timeoutMs?: number }): Promise<{ status: 'ok'; warmed: boolean; audiences: VoiceWarmAudience[] } | VoiceUnavailable>;
 }
 
 export const VOICE_DECISION_TIMEOUT_MS = 4_000;
@@ -607,7 +613,7 @@ export function createShannonCoreVoiceClient(
     },
 
     async warm(request = {}, options = {}) {
-      const result = await postJson('warm', { others: request.others === true }, { signal: options.signal, timeoutMs: options.timeoutMs ?? WARM_TIMEOUT_MS });
+      const result = await postJson('warm', { others: request.others === true, ...(request.conversationId ? { conversationId: request.conversationId.slice(0, 240) } : {}) }, { signal: options.signal, timeoutMs: options.timeoutMs ?? WARM_TIMEOUT_MS });
       if (result.status !== 'ok') return result;
       const rows = Array.isArray(result.json?.reply) ? result.json!.reply as unknown[] : [];
       const audiences: VoiceWarmAudience[] = [];
@@ -635,6 +641,8 @@ function turnBody(request: VoiceTurnRequest) {
     sourceDisplayName: request.sourceDisplayName.slice(0, 80),
     ...(request.speakerMinecraftName ? { speakerMinecraftName: request.speakerMinecraftName.slice(0, 80) } : {}),
     ...(request.speakerIsOwner ? { speakerIsOwner: true } : {}),
+    ...(request.speakerPosition ? { speakerPosition: request.speakerPosition } : {}),
+    ...(typeof request.inCall === 'boolean' ? { inCall: request.inCall } : {}),
     userMessage: request.userMessage.slice(0, 1000),
     observedAt: request.observedAt,
     participants: request.participants.slice(0, 50),
@@ -664,12 +672,14 @@ export function converseVoiceBody(request: VoiceTurnRequest): ConverseTurn {
       ...(title ? { title } : {}) },
     who: { userId: body.sourceUserId, displayName: body.sourceDisplayName,
       ...(body.speakerMinecraftName ? { speakerMinecraftName: body.speakerMinecraftName } : {}),
-      ...(body.speakerIsOwner ? { speakerIsOwner: true } : {}) },
+      ...(body.speakerIsOwner ? { speakerIsOwner: true } : {}),
+      ...(body.speakerPosition ? { speakerPosition: body.speakerPosition } : {}) },
     presence: {
       participants: body.participants, heard: body.heard, followsShannonTurn: body.followsShannonTurn, speakingNow: body.speakingNow,
       ...(body.directed ? { directed: true } : {}),
       ...(body.shannonSpokeMsAgo === undefined ? {} : { shannonSpokeMsAgo: body.shannonSpokeMsAgo }),
       ...(body.situation ? { situation: body.situation } : {}),
+      ...(typeof body.inCall === 'boolean' ? { inCall: body.inCall } : {}),
     },
     words: body.userMessage,
     voice: {
@@ -712,6 +722,8 @@ function parseLine(raw: unknown): VoiceTurnLine | null {
       if (!mode && !rate) return null;
       return { type: 'speech', ...(mode ? { mode } : {}), ...(rate ? { rate } : {}) };
     }
+    case 'call':
+      return raw.action === 'join' ? { type: 'call', action: 'join' } : null;
     case 'done': {
       const timings = isRecord(raw.timings) ? raw.timings : undefined;
       return {
