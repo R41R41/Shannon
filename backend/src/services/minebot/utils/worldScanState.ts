@@ -51,7 +51,7 @@ const IRON_ROW = /^鉄鉱石[^]*?最寄り \((-?\d+),(-?\d+),(-?\d+)\)/u;
 
 /**
  * The scan is taken once at a spawn and its ore rows were said as they were then: a vein the body had since mined out stayed a row of "鉄鉱石 ×N 最寄り (x,y,z)" and
- * a hand to mine it (11/25: she walked about 2 minutes to an iron she had dug out, and lost 3 of the pickaxe's uses). The observation's copy of the scan is read against the
+ * a hand to mine it (she walked about 2 minutes to an iron she had dug out, and lost 3 of the pickaxe's uses). The observation's copy of the scan is read against the
  * world as it is now: where a named ore's cell is loaded and no longer that block, the row says it was mined (the cell and what stands there) and the hand to it is not offered.
  * A cell that is not loaded is left as the scan said it. The scan object itself is not changed.
  */
@@ -65,8 +65,12 @@ export function scanAtNow(bot: unknown, scan: WorldScanState): WorldScanState {
     const match = IRON_ROW.exec(row);
     if (!match) return row;
     const there = standing(Number(match[1]), Number(match[2]), Number(match[3]));
-    return there !== null && !/iron_ore$/u.test(there)
-      ? `鉄鉱石: 走査の最寄り (${match[1]},${match[2]},${match[3]}) は今は ${there}（掘り済み）。走査の鉄の行はもう使えない。残りの鉄は地図・目印か mc_probe kind=scan で確かめる` : row;
+    if (there === null || /iron_ore$/u.test(there)) return row;
+    // The row may carry a second candidate (「｜空気に面した最寄り (x,y,z) …」): keep it when its cell still holds iron.
+    const second = /｜空気に面した最寄り \((-?\d+),(-?\d+),(-?\d+)\)[^]*$/u.exec(row);
+    const secondThere = second ? standing(Number(second[1]), Number(second[2]), Number(second[3])) : null;
+    const kept = second && (secondThere === null || /iron_ore$/u.test(secondThere)) ? second[0] : '';
+    return `鉄鉱石: 走査の最寄り (${match[1]},${match[2]},${match[3]}) は今は ${there}（掘り済み）。この最寄りの行はもう使えない。残りの鉄は地図・目印か mc_probe kind=scan で確かめる${kept}`;
   });
   const sentences = scan.text.split('。').map(sentence => {
     const hands = [...sentence.matchAll(MINE_HAND)];

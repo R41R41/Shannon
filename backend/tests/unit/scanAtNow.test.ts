@@ -26,6 +26,7 @@ describe('the scan read against the world now', () => {
     expect(out).not.toBe(s);
     expect(out.rows[0]).toContain('掘り済み');
     expect(out.rows[0]).toContain('(-102,59,-133) は今は air');
+    expect(out.rows[0]).toContain('｜空気に面した最寄り (-79,62,-104)');
     expect(out.rows[1]).toBe(s.rows[1]);
     expect(out.text).toContain('（ただし (-102,59,-133) は今は air＝掘り済み）');
     expect(out.text).toContain('mine iron_ore -79,62,-104');
