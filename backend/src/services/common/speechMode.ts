@@ -7,6 +7,10 @@
  *
  * The rate (low / normal / high) only matters while chatty; it is kept through the other modes. Who may change this is decided by the
  * caller (the owner only); this holds the value, saves it and tells the listeners when it changed.
+ *
+ * What the owner chose is remembered through a restart for `SPEECH_REMEMBER_MS` and then goes back to the default (chatty, normal): the
+ * file records when it was written. A choice of a day before (a button tried in passing) must not decide how she sounds the next day, and the
+ * default is how she talks while she plays.
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -18,12 +22,21 @@ export interface SpeechState { mode: SpeechMode; rate: SpeechRate }
 
 export const DEFAULT_SPEECH: SpeechState = { mode: 'chatty', rate: 'normal' };
 
+/** How long a value the owner chose is kept across a restart (12 hours); an older one is the default. */
+export const SPEECH_REMEMBER_MS = 12 * 60 * 60 * 1000;
+
 /**
  * The kinds of live line that are still said (or, when silent, written) when she is not chatty: the end of a request and the
- * question that goes with it, a request for help when stuck, and a danger. The head's writer keeps the same list (`@shannon/mind`);
- * a test compares them. Everything else in the live kinds is a monologue.
+ * question that goes with it, a request for help when stuck, a danger, and the voice of what happens to her and around her (a hit, a scare,
+ * getting away, winning, coming back, a find, the view, a person near, hunger, night and morning). The head's writer keeps the same list
+ * (`@shannon/mind`); a test compares them. What is left out is the monologue of her work (a step, a plan, a material, a thought, a stage
+ * of the run, and the words she says for being quiet).
  */
-export const SPEECH_NEEDED_KINDS: readonly string[] = ['task_done', 'stuck', 'near_death', 'died'];
+export const SPEECH_NEEDED_KINDS: readonly string[] = [
+  'task_done', 'stuck', 'near_death', 'died',
+  'attacked', 'scared', 'surprised', 'got_away', 'killed', 'respawned', 'scenery', 'player_near', 'hungry', 'night_fell', 'morning', 'slept',
+  'diamond_found', 'armor_complete', 'tool_made', 'dimension_entered', 'structure_found', 'item_got', 'dragon_stage', 'blaze_seen', 'lava_escape', 'lava_near',
+];
 
 export function isNeededKind(kind: string | undefined): boolean {
   return kind !== undefined && SPEECH_NEEDED_KINDS.includes(kind);
@@ -62,9 +75,9 @@ export class SpeechStore {
   private state: SpeechState = { ...DEFAULT_SPEECH };
   private readonly listeners = new Set<SpeechListener>();
 
-  /** `file`: where the value is kept (read now, written at every change); none keeps it in memory only. */
-  constructor(private readonly file?: string, private readonly warn?: (line: string) => void) {
-    if (file) this.state = readSpeechFile(file);
+  /** `file`: where the value is kept (read now, written at every change); none keeps it in memory only. `now`: the clock (tests). */
+  constructor(private readonly file?: string, private readonly warn?: (line: string) => void, private readonly now: () => number = Date.now) {
+    if (file) this.state = readSpeechFile(file, now());
   }
 
   get(): SpeechState { return { ...this.state }; }
@@ -90,7 +103,7 @@ export class SpeechStore {
     const temp = `${this.file}.${process.pid}.tmp`;
     try {
       fs.mkdirSync(path.dirname(this.file), { recursive: true });
-      fs.writeFileSync(temp, JSON.stringify({ version: 1, mode: this.state.mode, rate: this.state.rate }));
+      fs.writeFileSync(temp, JSON.stringify({ version: 1, mode: this.state.mode, rate: this.state.rate, at: this.now() }));
       fs.renameSync(temp, this.file);
     } catch (error) {
       this.warn?.(`[Speech] could not save ${path.basename(this.file)}: ${error instanceof Error ? error.message : String(error)}`);
@@ -99,10 +112,15 @@ export class SpeechStore {
   }
 }
 
-/** A missing or broken file, or a value this body does not know, is the default. */
-export function readSpeechFile(file: string): SpeechState {
+/**
+ * A missing or broken file, or a value this body does not know, is the default; so is a value written more than `SPEECH_REMEMBER_MS` before
+ * `now` (when it was written is `at` in the file, else the file's own time).
+ */
+export function readSpeechFile(file: string, now: number = Date.now()): SpeechState {
   try {
     const raw = JSON.parse(fs.readFileSync(file, 'utf8')) as Record<string, unknown>;
+    const at = typeof raw.at === 'number' && Number.isFinite(raw.at) ? raw.at : fs.statSync(file).mtimeMs;
+    if (now - at > SPEECH_REMEMBER_MS) return { ...DEFAULT_SPEECH };
     return { mode: speechModeFromName(raw.mode) ?? DEFAULT_SPEECH.mode, rate: speechRateFromName(raw.rate) ?? DEFAULT_SPEECH.rate };
   } catch {
     return { ...DEFAULT_SPEECH };
@@ -119,7 +137,7 @@ export function getSpeechState(): SpeechStore {
 }
 
 /** Tests only: a fresh, in-memory store (or one over a file). */
-export function resetSpeechStateForTests(file?: string): SpeechStore {
-  shared = new SpeechStore(file);
+export function resetSpeechStateForTests(file?: string, now?: () => number): SpeechStore {
+  shared = new SpeechStore(file, undefined, now);
   return shared;
 }
