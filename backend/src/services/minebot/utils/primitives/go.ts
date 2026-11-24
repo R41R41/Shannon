@@ -37,6 +37,7 @@ import { holeUnderCentreWords, magmaAtFootprint } from '../magmaFootprint.js';
 import { airPerchHint } from '../shaftDown.js';
 import { framesAround, FRAME_SEARCH_MAX } from '../huntFrameSearch.js';
 import { ROOF_KEEP, roofBlocksKeptFromGo } from '../huntEnderman.js';
+import { laidSneaking } from './placeFaces.js';
 
 const waterExitText = (bot: any, feet: Cell) => { const exit = waterExitWords(bot, feet); return exit ? `。${exit}` : ''; };
 
@@ -248,8 +249,13 @@ export const GO_EXPOSED_WINDOW_MS = 45_000;
 export const GO_EXPOSED_HEADWAY_M = 2;
 /** The most mendings of a stuck body, without any headway between them, before the stop `stuck`. */
 export const GO_REPAIRS = 5;
-/** The most levels a climb makes before the way is drawn again. */
-const CLIMB_CHUNK = 4;
+/** The most levels a climb makes before the way is looked at again (the body goes on climbing in between: a climb of 44 levels stopped every 4 for a whole search). */
+const CLIMB_CHUNK = 12;
+/**
+ * How long the look at the way takes between runs of a climb. The search finds a way only where the ground lets the body walk (the route search lays no towers), so
+ * it is a glance: a way that is there comes in 1 to 270 ms (the live record), and a way that is not there ran its whole 1.5 s every 4 levels (26 % of a climb's time).
+ */
+const CLIMB_PEEK_MS = 150;
 /** A sealed place nearer (flat) than this is never raised to the ground over it; one beyond, with ground at most SEALED_NEAR_DEPTH over it, is (end1109s01b S9). */
 const SEALED_NEAR_M = 6;
 const SEALED_NEAR_DEPTH = 12;
@@ -1908,7 +1914,7 @@ export async function goWalk(ctx: StepContext, args: GoArgs): Promise<StepOutcom
     const at = host.entity?.position?.clone?.() ?? null;
     const facts = () => { const cell = placedCell(rest[0], rest[1]); return cell ? placeFacts(host, cell, topOfJump(), at ?? undefined) : ''; };
     const heldName = String(host.heldItem?.name ?? '');
-    try { result = await originalPlace.apply(host, rest); }
+    try { result = await laidSneaking(host, rest[0], async () => originalPlace.apply(host, rest)); }
     catch (error) {
       // The library gives up when the server's update does not come: that too is a place the server did not take (an interruption is not).
       if (counting && !/Action interrupted|Motor owner expired/u.test(String((error as Error)?.message))) {
@@ -2038,11 +2044,11 @@ export async function goWalk(ctx: StepContext, args: GoArgs): Promise<StepOutcom
   const busy = () => manualBusy || ((!!nav.isMining?.() || !!nav.isBuilding?.()) && Date.now() - lastWork < 5000);
 
   /** The route found without walking it: its status and the cells it breaks and fills. */
-  const plan = async (movements: any, goal: any, ms: number, track = true): Promise<Plan> => {
+  const plan = async (movements: any, goal: any, ms: number, track = true, glance = false): Promise<Plan> => {
     toolKept.clear();
     const searchStarted = Date.now();
     timing.searches++;
-    const generator = nav.getPathFromTo(movements, bot.entity.position, goal, { timeout: Math.max(300, Math.min(ms, searchSlice)) });
+    const generator = nav.getPathFromTo(movements, bot.entity.position, goal, { timeout: glance ? Math.max(1, Math.min(ms, searchSlice)) : Math.max(300, Math.min(ms, searchSlice)) });
     let result = generator.next().value?.result ?? { status: 'noPath', path: [] };
     // The search answers a tick (40 ms) at a time while it is still going; here it is let finish (its own time bounds it), the body's other work
     // (its packets, its physics, the act's watch) getting its turn between the ticks.
@@ -2347,6 +2353,8 @@ export async function goWalk(ctx: StepContext, args: GoArgs): Promise<StepOutcom
   };
 
   let attempt = 0, noway = 0, mends = 0, partialWalks = 0, plansAsked = 0;
+  /** The height a climb that has begun is going to (the next round looks at the way for a moment and climbs on). */
+  let climbOn: number | null = null;
   /**
    * S8 (2026-11-05; S4's c1 lab: 144 m, one of four ended 44 m short on search_timeouts in a row; 249 m, four search_timeouts): the same search from the same place ran
    * out of its time twice, and the part it found comes no nearer. The body cuts the way itself: a point on the straight line 24 m on (then 12 m), any height within
@@ -2434,7 +2442,19 @@ export async function goWalk(ctx: StepContext, args: GoArgs): Promise<StepOutcom
       const from = bot.entity.position.clone();
       // The way is drawn before the body moves: a way that is not found is not walked half (the executor walks the closest it found), and a way
       // that breaks or fills more than the limits is not begun.
-      const drawn = await plan(movements, legGoal, Math.min(searchCap, timeLeft()));
+      // A climb goes on where it stands: the way is looked at for a moment (a way that opens is walked), else the next levels are climbed with no search at all.
+      let glanced: Plan | null = null;
+      const climbingTo: number | null = climbOn;
+      climbOn = null;
+      if (climbingTo !== null && (feetCell(bot)?.y ?? climbingTo) < climbingTo) {
+        glanced = await plan(movements, legGoal, Math.min(searchCap, timeLeft(), CLIMB_PEEK_MS), true, true);
+        if (glanced.status !== 'success') {
+          const more = await timed('climbMs', () => climb(climbingTo));
+          if (more.levels > 0) { climbOn = climbingTo; noway = 0; state.redraws++; continue; }
+          if (more.stop) return more.stop;
+        }
+      }
+      const drawn = glanced && glanced.status === 'success' ? glanced : await plan(movements, legGoal, Math.min(searchCap, timeLeft()));
       // Run 47 (hold 6): the same search from the same place that ran out of its time once runs out again: it is not drawn a second time.
       if (drawn.status === 'timeout') {
         const here = feetCell(bot);
@@ -2569,7 +2589,7 @@ export async function goWalk(ctx: StepContext, args: GoArgs): Promise<StepOutcom
           if (again) return again;
         }
         const climbed = await timed('climbMs', () => climb(lowest));
-        if (climbed.levels > 0) { noway = 0; state.redraws++; continue; }
+        if (climbed.levels > 0) { climbOn = lowest; noway = 0; state.redraws++; continue; }
         if (climbed.stop) return climbed.stop;
       }
       if (found.status === 'timeout') {

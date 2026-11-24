@@ -6,6 +6,7 @@ import { centreInColumn } from '../tunnelWalk.js';
 import { noteOwned } from '../ownedBlocks.js';
 import { blockAt, cellNow, cellText, DIRECTION_JA, DIRECTIONS, eyeDistance, findItem, guard, inventoryCount, isAirLike, placeText, stopped,
   StepStopped, USE_REACH, wait, waitUntil, type StepContext, type StepOutcome } from './common.js';
+import { laidSneaking, opensOnClick } from './placeFaces.js';
 import { withProgress } from './progressUnits.js';
 import { noteStation } from './stationLedger.js';
 import { laidLate, LATE_ANSWER_MS } from './laidLate.js';
@@ -193,10 +194,14 @@ async function placeCells(ctx: StepContext, args: PlaceArgs, tally: { laid: numb
     if (creature) return result(stopped(bot, 'creature_in_cell', withNearby(bot, cell, `${placeText(bot, cell)} に ${creature.name} がいて置けない`, room), cell));
     const order = args.against ? [args.against] : ORDER;
     let reference: any = null, side = '';
-    for (const direction of order) {
-      const [dx, dy, dz] = DIRECTIONS[direction];
-      const neighbour = blockAt(bot, { x: cell.x + dx, y: cell.y + dy, z: cell.z + dz });
-      if (neighbour && neighbour.boundingBox === 'block') { reference = neighbour; side = direction; break; }
+    // A block that answers a click (a crafting table, a furnace) is set against only when no other face is beside the cell (the click would open it); then while sneaking.
+    for (const quiet of [true, false]) {
+      for (const direction of order) {
+        const [dx, dy, dz] = DIRECTIONS[direction];
+        const neighbour = blockAt(bot, { x: cell.x + dx, y: cell.y + dy, z: cell.z + dz });
+        if (neighbour && neighbour.boundingBox === 'block' && (!quiet || !opensOnClick(neighbour))) { reference = neighbour; side = direction; break; }
+      }
+      if (reference) break;
     }
     if (!reference) {
       let allAir = true;
@@ -231,7 +236,7 @@ async function placeCells(ctx: StepContext, args: PlaceArgs, tally: { laid: numb
     };
     try {
       beforeSend();
-      const placed = await guard(ctx, Promise.resolve(bot.placeBlock(reference, face, beforeSend)), 4000);
+      const placed = await laidSneaking(bot, reference, () => guard(ctx, Promise.resolve(bot.placeBlock(reference, face, beforeSend)), 4000));
       if (!placed) throw new Error('timeout');
     } catch (error) {
       if (changed) return result(changed);

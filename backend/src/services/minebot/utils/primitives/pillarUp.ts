@@ -5,6 +5,7 @@ import { isDoorlike } from '../walkRules.js';
 import { placeFacts } from '../placeFacts.js';
 import { blockAt, cellNow, cellText, findItem, guard, inventoryCount, isAirLike, placeText, stopped, StepStopped, wait, waitUntil,
   type StepContext, type StepOutcome } from './common.js';
+import { creatureInCell, laidSneaking } from './placeFaces.js';
 import { withProgress } from './progressUnits.js';
 import { waterExitWords } from './waterExit.js';
 
@@ -132,7 +133,7 @@ async function pillarLevels(ctx: StepContext, args: PillarArgs, tally: { climbed
         if (!held?.value.held) return stopped(bot, 'equip_failed', `${args.block} を手に持てなかった`, feet);
       }
       await guard(ctx, Promise.resolve(bot.look(bot.entity.yaw, -Math.PI / 2, true)), 1000);
-      let placed = false, lastError = '', attempts = 0, maxY = bot.entity.position.y, filledBy = '';
+      let placed = false, lastError = '', attempts = 0, maxY = bot.entity.position.y, filledBy = '', crowdedBy = '';
       let placedFrom: { x: number; y: number; z: number } | null = null;
       let now = feetCell(bot)!;
       let laid = false;
@@ -148,10 +149,13 @@ async function pillarLevels(ctx: StepContext, args: PillarArgs, tally: { climbed
           // Run 48 (hold 4): a block sent while the body is falling is met by the body: by the time the server handles the place (two ticks) the feet are lower, in the cell (the lab: 5 of 6 'placed' and nothing there).
           if (y + 2 * Math.min(vy, 0) < feet.y + 1 + PILLAR_FALL_MARGIN) continue;
           if (!pillarEmpty(blockAt(bot, feet))) { filledBy = cellNow(bot, feet); break; }
+          // A creature whose box is in the cell is no answer from the server at all (the last stand's three places, 1.5 s each, with zombies round the body): it is not sent while one is there.
+          const crowd = creatureInCell(bot, feet);
+          if (crowd) { crowdedBy = String(crowd.name ?? '生き物'); continue; }
           attempts++;
           placedFrom = bot.entity.position.clone?.() ?? { ...bot.entity.position };
           try {
-            await guard(ctx, Promise.resolve(bot.placeBlock(floor, new Vec3(0, 1, 0))), 1500);
+            await laidSneaking(bot, floor, () => guard(ctx, Promise.resolve(bot.placeBlock(floor, new Vec3(0, 1, 0))), 1500));
             placed = true;
           } catch (error) {
             if (error instanceof StepStopped || /Action interrupted/u.test(String((error as Error)?.message))) throw error;
@@ -171,15 +175,17 @@ async function pillarLevels(ctx: StepContext, args: PillarArgs, tally: { climbed
         // a block was laid and the feet did not come up on it.
         const what = !placed && !attempts && filledBy
           ? `跳んでいる間に足元が ${filledBy} になった（積む前）`
-          : !placed && !attempts
-            ? `置ける高さ（足が y=${(feet.y + feetOver).toFixed(2)} 以上、上向きの速さ 0.14 以下）に跳びの最高 y=${maxY.toFixed(2)} で届かず、置く処理に入れなかった`
+          : !placed && !attempts && crowdedBy
+            ? `足元のマスに ${crowdedBy} が入っていて置けなかった（置いても返事が無い）`
+            : !placed && !attempts
+              ? `置ける高さ（足が y=${(feet.y + feetOver).toFixed(2)} 以上、上向きの速さ 0.14 以下）に跳びの最高 y=${maxY.toFixed(2)} で届かず、置く処理に入れなかった`
             : !placed
               ? `置こうとして ${attempts} 回とも断られた（${lastError}）`
               : !laid
                 ? `置けたと返ったが足元は ${cellNow(bot, feet)} のまま`
                 : `${args.block} は置けたが足がその上に乗らなかった`;
         // Run 43: with the cell over the head and how much of the body was in the cell (the server refuses a place into the body).
-        const short = !placed && attempts ? `断られた ${attempts} 回` : !placed ? '跳びが届かない' : !laid ? '置けたと返ったが無い' : '乗れなかった';
+        const short = !placed && attempts ? `断られた ${attempts} 回` : !placed ? (crowdedBy ? `${crowdedBy} が足元のマスに居る` : '跳びが届かない') : !laid ? '置けたと返ったが無い' : '乗れなかった';
         return stopped(bot, 'not_placed', `${done + 1}段目が積めなかった（${short}。${placeFacts(bot, feet, maxY, placedFrom ?? undefined)}）: ${what}（足元 ${cellText(feet)} は今 ${cellNow(bot, feet)}、置こうとした ${attempts} 回）。${done}段登った`, feet);
       }
       done++;

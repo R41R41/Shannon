@@ -9,6 +9,7 @@ import { nativeActionHost } from '../../execution/ActionExecution.js';
 import { blockAt, cellText, fullPackWatch, eyeDistance, guard, inventoryCount, letGo, StepStopped, USE_REACH, wait, waitUntil, type StepContext, type StepOutcome } from './common.js';
 import { blockInHand, digRuleOf, hasFace, mayLayAt, NEVER_DIG, placeNamesOf } from './go.js';
 import { PILLAR_FALL_MARGIN, shortFloor } from './pillarUp.js';
+import { laidSneaking, opensOnClick } from './placeFaces.js';
 import { ThreatExposedError, threatsExposedBy } from '../exposureGuard.js';
 import { exposeAllows } from './dig.js';
 import { verticalProblem } from '../actHandRules.js';
@@ -314,7 +315,7 @@ export async function vertical(ctx: StepContext, args: VerticalArgs): Promise<St
     const now0 = inventoryCount(bot, block), last = stockMark.get(block);
     const before = last !== undefined && now0 < last ? last : now0;
     const watch = watchPlace(cell, block);
-    try { await guard(ctx, Promise.resolve(bot.placeBlock(reference, face)), 4000); } catch (error) {
+    try { await laidSneaking(bot, reference, () => guard(ctx, Promise.resolve(bot.placeBlock(reference, face)), 4000)); } catch (error) {
       if (isInterrupt(error)) { watch.cancel(); throw error; }
       // The library gives up when the server's update does not come; the cell itself is looked at through the update wait below.
     }
@@ -343,9 +344,13 @@ export async function vertical(ctx: StepContext, args: VerticalArgs): Promise<St
     const block = pickBlock();
     if (!block) return { ok: false, reason: 'no_block' };
     let reference: any = null, face: Vec3 | null = null;
-    for (const [, dx, dy, dz] of ORDER) {
-      const neighbour = blockAt(bot, shift(cell, dx, dy, dz));
-      if (hasFace(neighbour)) { reference = neighbour; face = new Vec3(-dx, -dy, -dz); break; }
+    // A block that answers a click (a crafting table or furnace this body put down) is set against only when no other face is beside the cell: the click would open it.
+    for (const quiet of [true, false]) {
+      for (const [, dx, dy, dz] of ORDER) {
+        const neighbour = blockAt(bot, shift(cell, dx, dy, dz));
+        if (hasFace(neighbour) && (!quiet || !opensOnClick(neighbour))) { reference = neighbour; face = new Vec3(-dx, -dy, -dz); break; }
+      }
+      if (reference) break;
     }
     if (!reference || !face) return { ok: false, reason: 'no_face' };
     if (eyeDistance(bot, cell) > USE_REACH) return { ok: false, reason: 'unreachable' };
