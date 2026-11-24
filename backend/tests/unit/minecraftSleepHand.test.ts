@@ -500,7 +500,7 @@ describe('optional sleep guard on the registered native motor port', () => {
   });
 });
 
-// 11/25: "not tonight" is the head's word (`on=false`): the booking the body keeps could not be taken back, and it lay down at dusk in the middle of a night's request.
+// "Not tonight" is the head's word (`on=false`): the booking the body keeps could not be taken back, and it lay down at dusk in the middle of a night's request.
 describe('sleep on=false (not tonight) and on=true', () => {
   it('drops the booking a day sleep made, so that dusk does not lay her down at the next break between hands', async () => {
     const bot = body({ time: { timeOfDay: 6000 } });

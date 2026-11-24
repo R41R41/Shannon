@@ -91,7 +91,7 @@ export async function sleep(ctx: StepContext, args: SleepArgs): Promise<StepOutc
   const bot = ctx.bot;
   // The line is the contract's own, like mine's and make's: `sleep 止まった <code>: ...` (utils/handCodes has the closed words).
   const none = (code: string, text: string, at?: Cell) => stopped(bot, code, `sleep 止まった ${code}: ${text}`, at);
-  // 11/25: "not tonight" is the head's word (`on=false`, with its own memory of how long): the booking the body keeps is the one thing here that the head could not take back (a booking made by day
+  // "Not tonight" is the head's word (`on=false`, with its own memory of how long): the booking the body keeps is the one thing here that the head could not take back (a booking made by day
   // lay down at dusk in the middle of a night's request). `on=true` ends the skip, which the head holds; the body has nothing to undo.
   if (args.on === false) {
     const booked = !!(bot as SleepDueHost).sleepDue;
