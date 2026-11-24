@@ -5,7 +5,7 @@
  */
 import { afterEach, describe, expect, it } from 'vitest';
 import {
-  SpeechStore, SPEECH_NEEDED_KINDS, speechLabel, speechModeFromArg, speechModeFromName, speechRateFromArg, speechRateFromName, readSpeechFile,
+  SpeechStore, SPEECH_NEEDED_KINDS, SPEECH_REMEMBER_MS, speechLabel, speechModeFromArg, speechModeFromName, speechRateFromArg, speechRateFromName, readSpeechFile,
   type SpeechState,
 } from '../../src/services/common/speechMode.js';
 import fs from 'node:fs';
@@ -96,16 +96,43 @@ describe('speechMode', () => {
     expect(speechLabel('chatty', 'low')).toBe('話し方：よく話す（少なめ）');
     expect(speechLabel('needed', 'high')).toBe('話し方：必要な時だけ');
     expect(speechLabel('silent', 'low')).toBe('話し方：話さない');
-    expect([...SPEECH_NEEDED_KINDS]).toEqual(['task_done', 'stuck', 'near_death', 'died']);
+    expect(SPEECH_NEEDED_KINDS.slice(0, 4)).toEqual(['task_done', 'stuck', 'near_death', 'died']);
+    // The head's list (`@shannon/mind` `SPEECH_NEEDED_KINDS`) is the same list: the voice of what happens to her is said, her monologue is not.
+    for (const kind of ['attacked', 'scared', 'surprised', 'got_away', 'killed', 'respawned', 'scenery', 'player_near', 'hungry', 'night_fell', 'morning', 'slept']) {
+      expect(SPEECH_NEEDED_KINDS).toContain(kind);
+    }
+    for (const kind of ['thinking', 'plan_step', 'plan_changed', 'material_needed', 'material_got', 'milestone_passed', 'milestone_late', 'working']) {
+      expect(SPEECH_NEEDED_KINDS).not.toContain(kind);
+    }
   });
 
   it('is saved at each change (version, mode and rate only) and read again after a restart', () => {
     const file = tmp();
     const first = new SpeechStore(file);
     first.set({ mode: 'needed', rate: 'low' }, 'rai');
-    expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual({ version: 1, mode: 'needed', rate: 'low' });
+    expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual({ version: 1, mode: 'needed', rate: 'low', at: expect.any(Number) });
     expect(new SpeechStore(file).get()).toEqual({ mode: 'needed', rate: 'low' });
     expect(fs.readdirSync(path.dirname(file))).toEqual(['speech_mode.json']); // no temporary file is left
+  });
+
+  it('remembers what the owner chose for twelve hours, and then she talks as she does by default (a button tried in passing a day before)', () => {
+    const file = tmp();
+    let clock = Date.parse('2026-01-14T00:40:17.000Z');
+    const first = new SpeechStore(file, undefined, () => clock);
+    first.set({ mode: 'needed' }, 'rai');
+    clock += SPEECH_REMEMBER_MS - 1_000;
+    expect(new SpeechStore(file, undefined, () => clock).get()).toEqual({ mode: 'needed', rate: 'normal' });
+    clock += 2_000;
+    expect(new SpeechStore(file, undefined, () => clock).get()).toEqual({ mode: 'chatty', rate: 'normal' });
+    // The next choice is kept again from its own time.
+    const later = new SpeechStore(file, undefined, () => clock);
+    later.set({ mode: 'silent' }, 'rai');
+    clock += 60_000;
+    expect(new SpeechStore(file, undefined, () => clock).get().mode).toBe('silent');
+    // A file written before the time was kept is judged by the file's own time.
+    fs.writeFileSync(file, JSON.stringify({ version: 1, mode: 'needed', rate: 'normal' }));
+    expect(readSpeechFile(file, Date.now())).toEqual({ mode: 'needed', rate: 'normal' });
+    expect(readSpeechFile(file, Date.now() + SPEECH_REMEMBER_MS + 60_000)).toEqual({ mode: 'chatty', rate: 'normal' });
   });
 
   it('goes back to the default for a missing, broken or unknown file, and keeps working when it cannot write', () => {
@@ -153,9 +180,10 @@ describe('live lines in each way of speaking', () => {
     const t = sinkWith({ mode: 'needed', rate: 'normal' });
     await sleep(5);
     expect(t.sink.room()).toMatchObject({ voice: true, speechMode: 'needed' });
-    expect(await t.sink.speak(item('item_got'))).toEqual({ id: 'item_got', outcome: 'declined', reason: 'muted' });
-    for (const kind of ['task_done', 'stuck', 'near_death', 'died']) expect(await t.sink.speak(item(kind))).toMatchObject({ outcome: 'spoken' });
-    expect(t.said).toEqual(['task_done', 'stuck', 'near_death', 'died'].map(kind => `minecraft:live:${kind}`));
+    for (const kind of ['plan_step', 'thinking', 'working']) expect(await t.sink.speak(item(kind))).toEqual({ id: kind, outcome: 'declined', reason: 'muted' });
+    const said = ['task_done', 'stuck', 'near_death', 'died', 'attacked', 'got_away', 'respawned', 'hungry', 'night_fell', 'item_got'];
+    for (const kind of said) expect(await t.sink.speak(item(kind))).toMatchObject({ outcome: 'spoken' });
+    expect(t.said).toEqual(said.map(kind => `minecraft:live:${kind}`));
     expect(t.lines).toEqual([]);
   });
 
@@ -163,10 +191,11 @@ describe('live lines in each way of speaking', () => {
     const t = sinkWith({ mode: 'silent', rate: 'low' });
     await sleep(5);
     expect(t.sink.room()).toMatchObject({ voice: false, speechMode: 'silent', speechRate: 'low' });
-    expect(await t.sink.speak(item('night_fell'))).toEqual({ id: 'night_fell', outcome: 'declined', reason: 'muted' });
+    expect(await t.sink.speak(item('thinking'))).toEqual({ id: 'thinking', outcome: 'declined', reason: 'muted' });
     expect(await t.sink.speak(item('task_done'))).toMatchObject({ outcome: 'posted' });
+    expect(await t.sink.speak(item('attacked'))).toMatchObject({ outcome: 'posted' });
     expect(t.said).toEqual([]);
-    expect(t.lines).toEqual(['やった']);
+    expect(t.lines).toEqual(['やった', 'やった']);
   });
 });
 
