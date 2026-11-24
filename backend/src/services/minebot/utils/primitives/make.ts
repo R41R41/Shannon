@@ -107,6 +107,9 @@ const stacksOut = (made: Map<string, number>) => [...made.entries()].map(([name,
  * Continue contracts (1): progress in items (`done` what the pack gained of the item, `left` the count not yet made). `count` is how many MORE to make (the target is the
  * number held now plus count): a pack that holds that many already is not "already".
  */
+/** Items that are stations themselves: a make of one that also set a table down must not leave its cell to be read as the station. */
+const STATION_ITEMS = new Set(['furnace', 'blast_furnace', 'smoker']);
+
 export async function make(ctx: StepContext, input: MakeArgs): Promise<StepOutcome> {
   const bot = ctx.bot;
   // A generic wood name (「planks」) is the kind the pack holds (`craftSync.ts`, task 193a86b0).
@@ -259,7 +262,7 @@ async function makeItem(ctx: StepContext, args: MakeArgs): Promise<StepOutcome> 
   const final = made.get(name) ?? 0;
   made.delete(name);
   const parts = stacksOut(made);
-  return { ok: true, text: `make 済 ${name}×${final}${parts.length ? `（${parts.join('・')} も作った）` : ''}${placedAt ? `。作業台を ${cellText(placedAt)} に置いた${tableMade ? '（板から作った）' : ''}` : ''}（今 ${inventoryCount(bot, name)} 個）` };
+  return { ok: true, text: `make 済 ${name}×${final}${parts.length ? `（${parts.join('・')} も作った）` : ''}${placedAt ? `。作業台を ${cellText(placedAt)} に置いた${tableMade ? '（板から作った）' : ''}${STATION_ITEMS.has(name) ? `（その座標は作業台。作った ${name} は持ち物にあり、まだどこにも置かれていない。置くのは smelt）` : ''}` : ''}（今 ${inventoryCount(bot, name)} 個）` };
 }
 
 /** The nearest known table within `limit` metres, walked to (the way only) and returned when it is in reach then; else null. */

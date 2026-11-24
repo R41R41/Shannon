@@ -487,6 +487,17 @@ describe('make on the practice ground', () => {
     expect(g.countOf('wooden_pickaxe')).toBe(1);
   }, 30_000);
 
+  it('2c. a furnace made at a table put down for it says that cell is the table and that the furnace is in the pack', async () => {
+    const g = open();
+    g.give('cobblestone', 8); g.give('crafting_table', 1);
+    const furnace = await make(stepContext(g.bot), { item: 'furnace' });
+    expect(furnace.ok).toBe(true);
+    expect(furnace.text).toContain('作業台を');
+    expect(furnace.text).toContain('その座標は作業台');
+    expect(furnace.text).toContain('まだどこにも置かれていない');
+    expect(g.countOf('furnace')).toBe(1);
+  }, 30_000);
+
   it('3. short of a material: nothing is made and no table is put down; the list is of what the pack cannot make itself', async () => {
     const g = open();
     g.give('oak_log', 1); g.give('crafting_table', 1);
