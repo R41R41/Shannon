@@ -26,13 +26,16 @@ export async function laidSneaking<T>(bot: any, reference: any, send: () => Prom
   finally { if (!was) { try { bot.setControlState('sneak', false); } catch { /* released */ } } }
 }
 
+/** Entities with no box to stand in the way of a block (the server lays a block over them). */
+const NO_BODY = /^(?:item|experience_orb|marker|interaction|area_effect_cloud|lightning_bolt|(?:block|item|text)_display|arrow|spectral_arrow|trident|snowball|egg|ender_pearl|fireball|small_fireball|wind_charge|breeze_wind_charge)$/u;
+
 /**
  * A creature whose box is in `cell` (a zombie leaning into the body's column, a cow beside it): the server lays no block where one stands and sends
  * no answer, so a place sent then waits its whole 1.5 s for nothing (the last stand's pillar, three zombies round it: three places in a row, 1.5 s each).
  */
 export function creatureInCell(bot: any, cell: { x: number; y: number; z: number }): any {
   for (const entity of Object.values(bot?.entities ?? {}) as any[]) {
-    if (!entity?.position || entity === bot.entity || entity.name === 'item' || entity.name === 'experience_orb' || entity.type === 'projectile') continue;
+    if (!entity?.position || entity === bot.entity || NO_BODY.test(String(entity.name ?? '')) || entity.type === 'projectile') continue;
     const half = (entity.width ?? 0.6) / 2, height = entity.height ?? 1.8;
     if (entity.position.x + half > cell.x && entity.position.x - half < cell.x + 1 && entity.position.z + half > cell.z && entity.position.z - half < cell.z + 1
       && entity.position.y + height > cell.y && entity.position.y < cell.y + 1) return entity;

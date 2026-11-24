@@ -6,7 +6,7 @@ import { centreInColumn } from '../tunnelWalk.js';
 import { noteOwned } from '../ownedBlocks.js';
 import { blockAt, cellNow, cellText, DIRECTION_JA, DIRECTIONS, eyeDistance, findItem, guard, inventoryCount, isAirLike, placeText, stopped,
   StepStopped, USE_REACH, wait, waitUntil, type StepContext, type StepOutcome } from './common.js';
-import { laidSneaking, opensOnClick } from './placeFaces.js';
+import { creatureInCell as creatureIn, laidSneaking, opensOnClick } from './placeFaces.js';
 import { withProgress } from './progressUnits.js';
 import { noteStation } from './stationLedger.js';
 import { laidLate, LATE_ANSWER_MS } from './laidLate.js';
@@ -38,16 +38,6 @@ export function bodyCells(position: { x: number; y: number; z: number }): Cell[]
   }
   return cells;
 }
-function creatureIn(bot: any, cell: Cell): any {
-  for (const entity of Object.values(bot.entities ?? {}) as any[]) {
-    if (!entity?.position || entity === bot.entity || entity.name === 'item' || entity.name === 'experience_orb' || entity.type === 'projectile') continue;
-    const half = (entity.width ?? 0.6) / 2, height = entity.height ?? 1.8;
-    if (entity.position.x + half > cell.x && entity.position.x - half < cell.x + 1 && entity.position.z + half > cell.z && entity.position.z - half < cell.z + 1
-      && entity.position.y + height > cell.y && entity.position.y < cell.y + 1) return entity;
-  }
-  return null;
-}
-
 const AIR_NAMES = new Set(['air', 'cave_air', 'void_air']);
 /** The longest a place failure's text is let run (the act's line is 160 characters with the closed word and the cell's contents). */
 const FAIL_TEXT_ROOM = 128;

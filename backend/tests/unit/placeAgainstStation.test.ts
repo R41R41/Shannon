@@ -108,3 +108,17 @@ describe('a creature in the cell of a place', () => {
     expect(creatureInCell(bot, { x: 10, y: 66, z: 5 })).toBeNull();
   });
 });
+
+describe('creatureInCell', () => {
+  const cell = { x: 0, y: 64, z: 0 };
+  const entity = (name: string, extra: Record<string, unknown> = {}) => ({ name, position: { x: 0.5, y: 64, z: 0.5 }, ...extra });
+  it('finds a creature whose box is in the cell, and ignores things with no box', async () => {
+    const { creatureInCell } = await import('../../src/services/minebot/utils/primitives/placeFaces.js');
+    const bot = (e: any) => ({ entity: {}, entities: { 1: e } });
+    expect(creatureInCell(bot(entity('zombie')), cell)?.name).toBe('zombie');
+    expect(creatureInCell(bot(entity('marker')), cell)).toBeNull();
+    expect(creatureInCell(bot(entity('text_display')), cell)).toBeNull();
+    expect(creatureInCell(bot(entity('arrow')), cell)).toBeNull();
+    expect(creatureInCell(bot(entity('zombie', { position: { x: 3.5, y: 64, z: 0.5 } })), cell)).toBeNull();
+  });
+});
