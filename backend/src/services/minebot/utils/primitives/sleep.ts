@@ -85,12 +85,20 @@ const ticksToNight = (timeOfDay: number) => ((NIGHT_FROM - timeOfDay) % 24000 + 
 type SkillResult = { success?: boolean; result?: string; nightPassed?: boolean; bedLeft?: boolean; failureType?: string };
 type SleepSkill = { bot: unknown; rootBot?: unknown; maxDurationMs?: number; runImpl(...args: unknown[]): Promise<SkillResult> };
 
-export interface SleepArgs { item?: string; seconds?: number }
+export interface SleepArgs { item?: string; seconds?: number; on?: boolean }
 
 export async function sleep(ctx: StepContext, args: SleepArgs): Promise<StepOutcome> {
   const bot = ctx.bot;
   // The line is the contract's own, like mine's and make's: `sleep 止まった <code>: ...` (utils/handCodes has the closed words).
   const none = (code: string, text: string, at?: Cell) => stopped(bot, code, `sleep 止まった ${code}: ${text}`, at);
+  // 11/25: "not tonight" is the head's word (`on=false`, with its own memory of how long): the booking the body keeps is the one thing here that the head could not take back (a booking made by day
+  // lay down at dusk in the middle of a night's request). `on=true` ends the skip, which the head holds; the body has nothing to undo.
+  if (args.on === false) {
+    const booked = !!(bot as SleepDueHost).sleepDue;
+    (bot as SleepDueHost).sleepDue = null;
+    return { ok: true, text: booked ? '今夜は寝ない。寝る予約は消した' : '今夜は寝ない（体に寝る予約は無かった）' };
+  }
+  if (args.on === true) return { ok: true, text: '寝ないを解いた（寝る時は sleep を出す）' };
   if (args.item !== undefined && !isBedName(args.item)) return none('invalid_input', `sleep の item はベッド（*_bed）: ${args.item}`);
   if (args.seconds !== undefined && (args.seconds < 10 || args.seconds > SLEEP_SECONDS_MAX)) return none('invalid_input', `sleep の seconds は 10〜${SLEEP_SECONDS_MAX}`);
   if (bedExplodesHere(bot)) return none('bed_explodes', `ここ（${String(bot.game?.dimension ?? '')}）ではベッドが爆発するので寝ない（寝られるのはオーバーワールドだけ）`);

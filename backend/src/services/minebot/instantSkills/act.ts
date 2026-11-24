@@ -202,7 +202,7 @@ const DESCRIPTION = '体に小さな手を最大12個まとめて頼む。体は
   + 'make(item, count) は途中の物（板・棒など）を持ち物から順に作る（足りなければ何も作らず足りない物の一覧を返す。3x3 は近くの作業台、無ければ持っている物を置く）。'
   + 'smelt(items: [{item,count}], fuel, fuelCount, furnaces: 何基に分けるか, at: かまど, seconds) はかまどに分けて入れて燃料を足すまで（焼き上がりは待たず、取り出しは furnace op=take）。'
   + 'tidy(items: 捨てる物, keep: 残す量, room: 空けたい枠数, smelt:false) は持ち物に隙間を作る（要らない物を穴へ捨て・hay_block をパンに・原石を炉で焼く）。物を省くと体が選ぶ。結果に「空き A→B」が出る。'
-  + 'sleep(item: ベッド id, seconds 10〜60) は近くのベッドか持っているベッドを足もとの周りに置いて寝て、朝になれば起きて拾い直す（寝る時と所は頭が決める。寝場所を掘って作らない）。'
+  + 'sleep(item: ベッド id, seconds 10〜60) は近くのベッドか持っているベッドを足もとの周りに置いて寝て、朝になれば起きて拾い直す（寝る時と所は頭が決める。寝場所を掘って作らない）。on=false は今夜は寝ない（体が持っている寝る予約を消すだけ。期限と朝に戻すのは頭。seconds 60〜300 は頭が覚える）、on=true は寝ないを解く（体は何もしない）。'
   + '寝られない時は「sleep 止まった <code>」: enemy_near（8m 内の敵の種類・数・最も近い距離）・not_night（夜まで何秒）・no_bed・no_bed_spot（掘れば作れる時はその手 dig/place を添える）・bed_explodes・night_went_on。'
   + '座標は {x,y,z}（rel:true で足からの差）か {front,right,up}（facing の向き）。stopIf: hostileWithin・hpBelow・hungerBelow・blockChanged。'
   + SHIELD_RUSH_DESCRIPTION
@@ -443,7 +443,7 @@ async function runHand(ctx: StepContext, hand: ActHand, earlier: readonly ActHan
       return blocked ?? make(ctx, { item: hand.item ?? '', count: hand.count });
     }
     case 'smelt': return smelt(ctx, { items: (hand.items ?? []) as Array<{ item: string; count?: number }>, fuel: hand.fuel, fuelCount: hand.fuelCount, furnaces: hand.furnaces, at: hand.at ? cells : undefined, seconds: hand.seconds });
-    case 'sleep': return sleep(ctx, { item: hand.item, seconds: hand.seconds });
+    case 'sleep': return sleep(ctx, { item: hand.item, seconds: hand.seconds, on: hand.on });
     case 'wait': {
       const seconds = Math.max(0, Math.min(30, hand.seconds ?? 1));
       // Run 10: a wait begun hurt or after an eat is a mending wait: it eats when the bar is not full and ends at full health (utils/primitives/mendWait).
