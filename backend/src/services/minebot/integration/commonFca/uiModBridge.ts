@@ -23,6 +23,12 @@ import { stepLabel, type StepLike } from '../../utils/actLabel.js';
  * every 2 seconds (at once after a control of the mod) and adds it to the `/task_list` push as `queue`; the `tasks` of that push keep their old shape, so an
  * older mod draws what it drew before.
  *
+ * What she thinks (the task tab): each act the head sends carries its `why` (in the arguments) and, when the model wrote one, its
+ * `thought` (in the command's context, `taskState.thought`; display only). The bridge keeps the last few thoughts and the aim of each act and posts them
+ * beside the tree: `thought` and `thoughts` (what she thinks, newest first), `aim` (the act that runs), `next` (the acts that wait), `moves` (the last acts with
+ * what came of them) and `waits` (what the body is waiting for). `currentThinking` is the newest thought, else the aim, else the task's progress as before.
+ * Times go as "seconds ago" (the mod adds the time since it received the push). Nothing here goes back into what the body does.
+ *
  * Task queue: a running item shows its hands under the plan node the item is for (`queue.node`), not under whatever the plan's current node
  * is; the items that wait show under their own nodes as pending. The log line of a `/task` push also says how many items run and wait.
  */
@@ -43,10 +49,20 @@ const MAX_RULES = 4;
 /** How often her mind's request queue is read; after this many reads in a row that failed (an older mind has none), only one in ten is tried. */
 const QUEUE_POLL_MS = 2000;
 const QUEUE_FAILS_BEFORE_SLOW = 5;
+/** What the task tab is given of her thinking: how many thoughts and recent acts are kept, and the longest of each text. */
+const MAX_THOUGHTS = 8;
+const MAX_MOVES = 8;
+const MAX_THOUGHT_TEXT = 90;
+const MAX_AIM_TEXT = 120;
+const MAX_RESULT_TEXT = 100;
 
 type StepStatus = 'in_progress' | 'completed' | 'error';
 type TreeStatus = StepStatus | 'pending';
-interface Step { id: string; goal: string; status: StepStatus; result?: string; failureReason?: string }
+/** What an act is for, from its `why`: the text without the plan node's tag, that node's id, and whether it was an urgent decision. */
+export interface Aim { text: string; node: string | null; urgent: boolean }
+interface Step { id: string; goal: string; status: StepStatus; result?: string; failureReason?: string; aim?: Aim; at?: number; endedAt?: number }
+/** The model's thought for an act (its command's id is the key: one act, one thought). */
+interface Thought { key: string; text: string; node: string | null; at: number }
 interface ActStep { label: string; status: TreeStatus; detail: string }
 interface Task {
   id: string; goal: string; condition: string; startedAt: number; touchedAt: number;
@@ -54,9 +70,11 @@ interface Task {
   steps: Step[]; running: Map<string, Step>; counter: number; current: boolean;
   plan?: BodyPlanTree;
   /** The latest act's steps (shown under the plan's current node), and the command it belongs to. */
-  act?: { commandId: string; startedAt: number; steps: ActStep[]; node: string | null };
+  act?: { commandId: string; startedAt: number; steps: ActStep[]; node: string | null; hands?: Array<StepLike & { note?: string }> };
   /** The queue items that wait (command id), with the plan node each is for. */
-  waiting: Map<string, { node: string | null; label: string }>;
+  waiting: Map<string, { node: string | null; label: string; aim?: Aim }>;
+  /** The model's thoughts, oldest first, at most {@link MAX_THOUGHTS}. */
+  thoughts: Thought[];
   /** A queue item has been seen for this task (the items line of the push log is written only then). */
   queued: boolean;
 }
@@ -109,6 +127,38 @@ export function describeCommand(command: Pick<Command, 'kind' | 'skill' | 'argum
   }
   if (command.kind === 'reflex') return `反射: ${clip(command.operation?.candidate.label ?? 'reflex', 60)}`;
   return command.kind;
+}
+
+/**
+ * What an act is for: its `why` as the head wrote it (「[p2.1] 夜の骸骨待ち」, 「[急] ゾンビを倒し食べる」) split into the text, the plan node's tag and the urgent mark.
+ * A reflex is its own aim. Null when the command says none.
+ */
+export function aimOf(command: Pick<Command, 'kind' | 'skill' | 'arguments' | 'operation'>): Aim | null {
+  if (command.kind === 'reflex') return { text: clip(`反射: ${command.operation?.candidate.label ?? 'reflex'}`, MAX_AIM_TEXT), node: null, urgent: true };
+  if (command.kind !== 'skill') return null;
+  const why = (command.arguments as { why?: unknown } | undefined)?.why;
+  if (typeof why !== 'string') return null;
+  const tagged = /^\s*\[([^\]\s]{1,24})\]\s*/u.exec(why);
+  const tag = tagged?.[1] ?? '';
+  const urgent = /急/u.test(tag);
+  const text = clip(tagged ? why.slice(tagged[0].length) : why, MAX_AIM_TEXT);
+  return text ? { text, node: /^p\d/iu.test(tag) ? tag : null, urgent } : null;
+}
+
+/** The thought an act's command carries (display only, `taskState.thought`), one line, or null. */
+export function thoughtOf(command: Pick<Command, 'context'>): string | null {
+  const thought = (command.context?.taskState as { thought?: unknown } | undefined)?.thought;
+  return typeof thought === 'string' ? clip(thought.replace(/\s+/gu, ' '), MAX_THOUGHT_TEXT) || null : null;
+}
+
+/** What the body is waiting for while the running act's hand is a wait, a sleep or a smelt: a few words, or null. */
+export function waitingFor(hand: StepLike | undefined): string | null {
+  switch (hand?.do) {
+    case 'wait': return `待つ ${hand?.seconds ?? 1}秒`;
+    case 'sleep': return '朝まで寝る';
+    case 'smelt': return 'かまどの焼き上がり';
+    default: return null;
+  }
 }
 
 /** The planner's state as the mod shows it: done completed, the current node in progress, continue and wait pending, blocked error. */
@@ -284,7 +334,9 @@ export class CommonFcaUiModBridge implements CommonFcaObserver {
     if (this.closed || command.kind !== 'skill') return;
     const task = this.taskFor(command);
     task.queued = true;
-    task.waiting.set(command.id, { node: command.queue?.node ?? null, label: describeCommand(command) });
+    const aim = aimOf(command);
+    task.waiting.set(command.id, { node: command.queue?.node ?? null, label: describeCommand(command), ...(aim ? { aim } : {}) });
+    this.noteThought(task, command);
     this.addLog('tool_call', 'info', `待ち: ${describeCommand(command)}`);
     this.publish();
   }
@@ -300,13 +352,15 @@ export class CommonFcaUiModBridge implements CommonFcaObserver {
     const task = this.taskFor(command);
     task.waiting.delete(command.id);
     if (command.queue) task.queued = true;
-    const step: Step = { id: `s${++task.counter}`, goal: describeCommand(command), status: 'in_progress' };
+    const aim = aimOf(command);
+    const step: Step = { id: `s${++task.counter}`, goal: describeCommand(command), status: 'in_progress', at: this.now(), ...(aim ? { aim } : {}) };
+    this.noteThought(task, command);
     task.running.set(command.id, step);
     task.steps.push(step);
     this.trim(task);
     if (command.kind === 'skill' && command.skill === 'act') {
       const steps = actHands(command.arguments) ?? [];
-      task.act = { commandId: command.id, startedAt: this.now(), node: command.queue?.node ?? null,
+      task.act = { commandId: command.id, startedAt: this.now(), node: command.queue?.node ?? null, hands: steps.slice(0, 12),
         steps: steps.slice(0, 12).map(item => ({ label: clip(item.note ?? stepLabel(item), 60), status: 'pending' as TreeStatus, detail: '' })) };
     }
     if (command.kind === 'reflex') this.reflex = { id: command.id, label: clip(command.operation?.candidate.label ?? 'reflex', 60) };
@@ -330,7 +384,8 @@ export class CommonFcaUiModBridge implements CommonFcaObserver {
     let step = task?.running.get(command.id);
     // A queue item that never started (dropped, refused, its condition unmet) still leaves its line among the steps.
     if (task && !step && command.queue && command.context.taskId === task.id) {
-      task.steps.push({ id: `s${++task.counter}`, goal: describeCommand(command), status: 'error' });
+      const aim = aimOf(command);
+      task.steps.push({ id: `s${++task.counter}`, goal: describeCommand(command), status: 'error', at: this.now(), endedAt: this.now(), ...(aim ? { aim } : {}) });
       step = task.steps.at(-1);
       task.running.set(command.id, step!);
       this.trim(task);
@@ -338,6 +393,7 @@ export class CommonFcaUiModBridge implements CommonFcaObserver {
     if (task && step) {
       task.running.delete(command.id);
       step.status = ok ? 'completed' : 'error';
+      step.endedAt = this.now();
       step.result = clip(receipt.result);
       if (!ok) step.failureReason = clip(receipt.failureType ?? receipt.outcome);
       task.touchedAt = this.now();
@@ -367,7 +423,7 @@ export class CommonFcaUiModBridge implements CommonFcaObserver {
     if (!task?.current) return null;
     const shown = task.plan ? this.shownNode(task) : null;
     const node = shown ? task.plan?.nodes.find(item => item.id === shown) : undefined;
-    return { thinking: clip(task.progress, 240), node: node ? { title: clip(node.title, 120), ...(node.reason ? { reason: clip(node.reason, 240) } : {}) } : null };
+    return { thinking: clip(this.thinkingText(task), 240), node: node ? { title: clip(node.title, 120), ...(node.reason ? { reason: clip(node.reason, 240) } : {}) } : null };
   }
 
   /** The task shown as current, if any. */
@@ -393,7 +449,7 @@ export class CommonFcaUiModBridge implements CommonFcaObserver {
     let task = this.task;
     if (!task || task.id !== context.taskId) {
       task = { id: context.taskId, goal: clip(context.goal), condition: clip(context.completionCondition), startedAt: this.now(), touchedAt: this.now(),
-        status: 'in_progress', progress: '', steps: [], running: new Map(), counter: 0, current: true, waiting: new Map(), queued: false };
+        status: 'in_progress', progress: '', steps: [], running: new Map(), counter: 0, current: true, waiting: new Map(), queued: false, thoughts: [] };
       // After a reconnect the API tells how far the task is; show it rather than an empty list.
       for (const result of context.taskState?.recentResults ?? []) {
         task.steps.push({ id: `s${++task.counter}`, goal: clip(result.name, 60), status: result.ok ? 'completed' : 'error', result: clip(result.summary) });
@@ -438,7 +494,8 @@ export class CommonFcaUiModBridge implements CommonFcaObserver {
   private tree(task: Task) {
     if (task.plan && task.plan.nodes.length) {
       return {
-        goal: task.goal, strategy: task.condition, status: task.status, currentThinking: task.progress,
+        goal: task.goal, strategy: task.condition, status: task.status, currentThinking: this.thinkingText(task),
+        ...this.thinkingView(task),
         currentSubTaskId: this.shownNode(task),
         ...(typeof task.plan.revision === 'number' ? { planRevision: task.plan.revision } : {}),
         hierarchicalSubTasks: planTree(task.plan, task.act, [...task.waiting.values()]),
@@ -447,12 +504,67 @@ export class CommonFcaUiModBridge implements CommonFcaObserver {
     }
     const running = [...task.running.values()].at(-1);
     return {
-      goal: task.goal, strategy: task.condition, status: task.status, currentThinking: task.progress,
+      goal: task.goal, strategy: task.condition, status: task.status, currentThinking: this.thinkingText(task),
+      ...this.thinkingView(task),
       currentSubTaskId: running?.id ?? null,
       hierarchicalSubTasks: task.steps.map(step => ({ id: step.id, goal: step.goal, status: step.status, result: step.result ?? '',
         failureReason: step.failureReason ?? '', depth: 0, children: [] })),
       activeReflex: this.reflex?.label ?? null,
     };
+  }
+
+  /** Keeps the thought a command carries (one per act; the same words again are not a new thought). */
+  private noteThought(task: Task, command: Command): void {
+    const text = thoughtOf(command);
+    if (!text || task.thoughts.some(item => item.key === command.id) || task.thoughts.at(-1)?.text === text) return;
+    const aim = aimOf(command);
+    task.thoughts.push({ key: command.id, text, node: aim?.node ?? command.queue?.node ?? null, at: this.now() });
+    if (task.thoughts.length > MAX_THOUGHTS) task.thoughts.splice(0, task.thoughts.length - MAX_THOUGHTS);
+  }
+
+  /** What the tab and the mind view show as her thinking: the newest thought, else the aim of the act that runs, else the task's progress. */
+  private thinkingText(task: Task): string {
+    return task.thoughts.at(-1)?.text ?? this.runningAim(task)?.text ?? task.progress;
+  }
+
+  private runningAim(task: Task): Aim | null {
+    let aim: Aim | null = null;
+    for (const step of task.running.values()) aim = step.aim ?? aim;
+    return aim;
+  }
+
+  /** What the mod's task tab shows of her thinking, beside the tree (see the header). Every list is newest first. */
+  private thinkingView(task: Task) {
+    const now = this.now();
+    const ago = (at: number) => Math.max(0, Math.round((now - at) / 1000));
+    const title = (node: string | null) => (node ? task.plan?.nodes.find(item => item.id === node)?.title : undefined);
+    const shown = (aim: Aim) => ({ text: aim.text, node: aim.node, ...(title(aim.node) ? { nodeTitle: clip(title(aim.node), 120) } : {}), urgent: aim.urgent });
+    const thoughts = [...task.thoughts].reverse().map(item => ({ text: item.text, node: item.node, ...(title(item.node) ? { nodeTitle: clip(title(item.node), 120) } : {}),
+      agoSeconds: ago(item.at) }));
+    const aim = this.runningAim(task);
+    const running = [...task.running.values()].at(-1);
+    const moves = task.steps.filter(step => step.aim).slice(-MAX_MOVES).reverse().map(step => ({ ...shown(step.aim!),
+      state: step.status === 'in_progress' ? 'running' : step.status === 'completed' ? 'done' : 'error',
+      result: clip(step.status === 'error' ? step.failureReason || step.result : step.result, MAX_RESULT_TEXT),
+      agoSeconds: ago(step.endedAt ?? step.at ?? now) }));
+    const next = [...task.waiting.values()].filter(item => item.aim).map(item => shown(item.aim!));
+    const hand = running && task.act && task.running.has(task.act.commandId) ? this.handOfRunning(task) : undefined;
+    const waited = waitingFor(hand);
+    const waits = waited ? [clip(aim ? `${aim.text}（${waited}）` : waited, MAX_AIM_TEXT)] : [];
+    return {
+      thought: thoughts[0] ?? null,
+      thoughts,
+      aim: aim ? { ...shown(aim), ...(running?.at ? { agoSeconds: ago(running.at) } : {}) } : null,
+      next, moves, waits,
+    };
+  }
+
+  /** The hand of the running act that is being done now (its first step still running), as the command asked it. */
+  private handOfRunning(task: Task): StepLike | undefined {
+    const act = task.act;
+    if (!act) return undefined;
+    const index = act.steps.findIndex(step => step.status === 'in_progress');
+    return index >= 0 ? act.hands?.[index] : undefined;
   }
 
   /** The plan node the mod shows as current: the running item's own node when the plan has it, else the plan's current. */
