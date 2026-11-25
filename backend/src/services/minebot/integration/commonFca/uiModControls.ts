@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { QueueArgs, QueueEntryView, QueueOp, QueuePlacement, QueueReply, QueueSnapshot } from '../CompanionBodyClient.js';
+import type { PlanOpName, PlanOpReply, QueueArgs, QueueEntryView, QueueOp, QueuePlacement, QueueReply, QueueSnapshot } from '../CompanionBodyClient.js';
 
 /**
  * What ShannonUIMod's buttons mean for the common FCA body.
@@ -44,6 +44,11 @@ export interface FcaUiControls {
   taskList(): unknown;
   /** One operation on the request queue of her mind (the mod's queue tab). */
   queueAction(op: QueueOp, args: QueueArgs, sender?: string): Promise<UiControlResult>;
+  /**
+   * The mod's button on one node of the plan of a request: skip it, hold it, put it back (the request goes on). `node` is the node's id as the mod shows it;
+   * `taskId` the task the mod shows (absent: the request that runs). The head does the work (it holds the plan and the acts); this only carries it.
+   */
+  planAction(op: PlanOpName, node: string, taskId?: string, sender?: string): Promise<UiControlResult>;
 }
 
 export interface FcaUiControlsOptions {
@@ -71,6 +76,8 @@ export interface FcaUiControlsOptions {
   queue?(op: QueueOp, args: QueueArgs): Promise<QueueReply | null>;
   /** The queue as last read (what the mod is shown), to tell the running request and the order. */
   queueView?(): QueueSnapshot | null;
+  /** One operation on a node of a plan; null when her mind could not be reached. Absent: this body cannot (an older mind has no such route). */
+  planOp?(op: PlanOpName, node: string, task?: string): Promise<PlanOpReply | null>;
   /** An operation was answered: the queue it answered with (or none: read it again now), so the mod is shown it at once. */
   queueChanged?(queue?: QueueSnapshot): void;
   /** One content-free line per control received and per result (the task ids cut to 12 characters, no text of hers or his). */
@@ -85,6 +92,18 @@ const QUEUE_REFUSALS: Record<string, { status: number; text: string }> = {
   queue_full: { status: 409, text: '列がいっぱいだよ（待ちは 20 件まで）。' },
   invalid: { status: 400, text: '依頼の指定が正しくないよ。' },
 };
+const PLAN_REFUSALS: Record<string, { status: number; text: string }> = {
+  no_task: { status: 409, text: 'いま動いている依頼がないよ。' },
+  no_plan: { status: 409, text: 'この依頼の計画がまだ見えないよ。少し待ってね。' },
+  no_such_node: { status: 404, text: 'その段が計画に見つからないよ。' },
+  ambiguous: { status: 409, text: 'どの段か決められなかったよ。' },
+  node_done: { status: 409, text: 'その段はもう済んでいるよ。' },
+  not_blocked: { status: 409, text: 'その段は止まっていないよ。' },
+  unchanged: { status: 409, text: 'その段はもうそうなっているよ。' },
+  invalid: { status: 400, text: '段の指定が正しくないよ。' },
+  unsupported: { status: 501, text: 'まだ使えません（心がこの操作を知らない版だよ）。' },
+};
+const PLAN_OPS: readonly string[] = ['skip', 'hold', 'resume'];
 const PLACEMENTS: readonly string[] = ['end', 'next', 'now'];
 const MAX_GOAL = 120;
 const ADD_REPEAT_MS = 15_000;
@@ -260,6 +279,23 @@ export function createFcaUiControls(options: FcaUiControlsOptions): FcaUiControl
         if (started) return ended('queue_resume', 'queue', queueResult(started));
       }
       return ended(`queue_${op}`, 'queue', queueResult(reply));
+    },
+    async planAction(op, node, taskId) {
+      say(`UI_MOD plan_action ${op} received task=${short(taskId)} node=${short(node)}`);
+      const name = typeof node === 'string' ? node.replace(/[ -]/g, ' ').trim().slice(0, 60) : '';
+      if (!PLAN_OPS.includes(op) || !name) return ended(`plan_${op}`, 'none', { success: false, result: PLAN_REFUSALS.invalid.text, status: 400 });
+      if (!options.planOp) return ended(`plan_${op}`, 'none', { success: false, result: PLAN_REFUSALS.unsupported.text, status: 501 });
+      let reply: PlanOpReply | null = null;
+      try { reply = await options.planOp(op, name, taskId ? entryIdOf(taskId) : undefined); } catch { reply = null; }
+      say(`UI_MOD plan op=${op} task=${short(taskId)} reached=${reply ? 1 : 0} code=${reply?.code ?? '-'}`);
+      if (!reply) return ended(`plan_${op}`, 'none', { success: false, result: NO_MIND, status: 503 });
+      // The plan the mod shows is read again at once (the node's new state is drawn without waiting for the next poll).
+      if (reply.ok) { try { options.queueChanged?.(); } catch { /* a view never fails an operation */ } }
+      const refusal = PLAN_REFUSALS[reply.code];
+      const label = reply.node ? `「${reply.node.title}」` : '';
+      const done = op === 'skip' ? `${label}を飛ばしたよ。` : op === 'hold' ? `${label}を止めたよ。` : `${label}を再開するよ。`;
+      return ended(`plan_${op}`, 'plan', reply.ok ? { success: true, result: done }
+        : { success: false, result: `${refusal?.text ?? `できなかったよ（${reply.code}）。`}${reply.detail && reply.code === 'ambiguous' ? ` ${reply.detail}` : ''}`, status: refusal?.status ?? 409 });
     },
     taskList: () => options.taskList(),
   };

@@ -475,6 +475,21 @@ export class MinebotHttpServer {
             }
         });
 
+        // The owner's hand on one node of the plan of a request (the mod's task tab: skip, hold, put back). The head does the work; only the FCA body has this route.
+        this.app.post('/plan_op', async (req: any, res: any) => {
+            if (!this.fca) return res.status(404).json({ success: false, result: 'not supported' });
+            const { op, node, taskId, sender } = (req.body ?? {}) as Record<string, unknown>;
+            if (op !== 'skip' && op !== 'hold' && op !== 'resume') return res.status(400).json({ success: false, result: 'op is skip, hold or resume' });
+            if (typeof node !== 'string' || !node.trim() || node.length > 200) return res.status(400).json({ success: false, result: 'node is required' });
+            try {
+                this.fcaReply(res, await this.fca.planAction(op, node, typeof taskId === 'string' && taskId ? taskId.slice(0, 64) : undefined, isPlayerName(sender) ? sender : undefined));
+            } catch (error) {
+                const httpError = new HttpServerError('/plan_op', 500, error as Error);
+                log.error('/plan_op エラー', httpError);
+                res.status(500).json({ success: false, result: httpError.message });
+            }
+        });
+
         // タスク削除エンドポイント
         this.app.post('/task_delete', async (req: any, res: any) => {
             if (this.fca) return this.fcaTaskAction(req, res, 'delete');

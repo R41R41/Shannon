@@ -410,7 +410,8 @@ export class SkillAgent {
       currentTaskId: () => bridge.currentTaskId(),
       taskList: () => bridge.taskList(),
       stopTask: taskId => body.stopTask(taskId),
-      ...(client ? { queue: (op, args) => client.queue(op, args), queueView: () => bridge.queueView(), queueChanged: queue => bridge.queueChanged(queue) } : {}),
+      ...(client ? { queue: (op, args) => client.queue(op, args), queueView: () => bridge.queueView(), queueChanged: queue => bridge.queueChanged(queue),
+        planOp: (op, node, task) => client.planOp(op, node, task) } : {}),
       log: line => log.info(line),
       tell: message => { speakCompanionReply(this.bot as any, message, { uiModBaseUrl: CONFIG.UI_MOD_BASE_URL, lineLimit: CONFIG.MINECRAFT_CHAT_MAX_CHARS, maxLines: 1 }); },
     }));

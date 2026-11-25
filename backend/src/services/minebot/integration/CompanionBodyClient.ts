@@ -54,6 +54,14 @@ export interface QueueArgs { id?: string; before?: string | null; goal?: string;
 /** The head's answer to an operation: `code` is ok, not_found, bad_state, running, queue_full or invalid; `waiting: 'body'` when the body has no frame yet. */
 export interface QueueReply { ok: boolean; code: string; waiting?: 'body'; queue?: QueueSnapshot }
 
+/** The owner's hand on one node of a request's plan (the head's `POST /v1/body/minecraft/plan`): skip it, hold it, put it back. The request goes on. */
+export type PlanOpName = 'skip' | 'hold' | 'resume';
+/**
+ * The head's answer: `code` is ok, no_task, no_plan, no_such_node, ambiguous, node_done, not_blocked, unchanged or invalid; `unsupported` is ours, for a head
+ * that does not know the route (older: it answers 404), so the mod is told 「まだ使えません」 instead of nothing.
+ */
+export interface PlanOpReply { ok: boolean; code: string; node?: { id: string; title: string }; detail?: string }
+
 const QUEUE_STATES: readonly string[] = ['queued', 'running', 'paused', 'stopped', 'done', 'failed', 'cancelled'];
 const plain = (value: unknown, max: number): string => String(value ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, max);
 function queueEntry(value: unknown): QueueEntryView | null {
@@ -239,6 +247,21 @@ export class CompanionBodyClient {
     if (!data || typeof data.code !== 'string') return null;
     const queue = queueSnapshot(data.queue);
     return { ok: data.ok === true, code: data.code.slice(0, 32), ...(data.waiting === 'body' ? { waiting: 'body' as const } : {}), ...(queue ? { queue } : {}) };
+  }
+
+  /**
+   * The owner's hand on one node of the plan of a request (the mod's button on a node). `task`: the task or the list's entry the mod shows; absent: the
+   * request that runs. A refusal comes with its `code`. Null when the head could not be reached; `unsupported` when it has no such route (an older head).
+   */
+  async planOp(op: PlanOpName, node: string, task?: string): Promise<PlanOpReply | null> {
+    const body = { op, node: node.replace(/[ -]/g, ' ').trim().slice(0, 60), ...(task ? { task: task.slice(0, 80) } : {}) };
+    const response = await this.post('/v1/body/minecraft/plan', body, QUEUE_TIMEOUT_MS).catch(() => null);
+    if (!response) return null;
+    if (response.status === 404 || response.status === 503) return { ok: false, code: 'unsupported' };
+    const data = await response.json().catch(() => null) as { ok?: unknown; code?: unknown; node?: { id?: unknown; title?: unknown }; detail?: unknown } | null;
+    if (!data || typeof data.code !== 'string') return null;
+    const found = data.node && typeof data.node.id === 'string' && typeof data.node.title === 'string' ? { id: plain(data.node.id, 40), title: plain(data.node.title, 80) } : null;
+    return { ok: data.ok === true, code: data.code.slice(0, 32), ...(found ? { node: found } : {}), ...(typeof data.detail === 'string' ? { detail: plain(data.detail, 200) } : {}) };
   }
 
   /**
