@@ -16,6 +16,7 @@
  *   0x08 ACK    uuid, u32 playId, u32 playedMs
  *   0x09 LAT    uuid, u32 seq, u32 ms
  *   0x0A CTRL   uuid, u8 op (1 stop the voice, 3 speech mode, 4 speech rate; 2 is never used), u8 arg
+ *   0x8A ON_AIR (body -> mod server) uuid (one person: the owner who asked), u16 big-endian minutes left (0: not on air)
  *   0x89 SPEECH (body -> mod server) uuid (all zero: everybody), u8 mode (0 chatty, 1 needed, 2 silent), u8 rate (0 low, 1 normal, 2 high)
  *
  * mode: 0 off, 1 push to talk, 2 always listening. state: 0 idle, 1 listening (being transcribed), 2 thinking, 3 speaking.
@@ -29,7 +30,7 @@ export const ToBody = {
 } as const;
 
 export const FromBody = {
-  AUTH_OK: 0x81, STATE: 0x82, PLAY_START: 0x83, PLAY_AUDIO: 0x84, PLAY_END: 0x85, PLAY_FLUSH: 0x86, HEARD: 0x88, SPEECH: 0x89,
+  AUTH_OK: 0x81, STATE: 0x82, PLAY_START: 0x83, PLAY_AUDIO: 0x84, PLAY_END: 0x85, PLAY_FLUSH: 0x86, HEARD: 0x88, SPEECH: 0x89, ON_AIR: 0x8A,
 } as const;
 
 export type ModMode = 0 | 1 | 2;
@@ -102,7 +103,13 @@ export interface CtrlMsg { uuid: string; op: number; arg: number }
  * CTRL `op`: 1 stops what she says now (arg 0); 3 sets how she speaks (arg 0 chatty, 1 needed, 2 silent); 4 sets how often (arg 0 low, 1 normal,
  * 2 high); 0x10 asks her body to join the game server and 0x11 to leave it (arg 0). 2 is retired and never reused; 0x10..0x1F are for join / leave.
  */
-export const CtrlOp = { Stop: 1, SpeechMode: 3, SpeechRate: 4, Login: 0x10, Logout: 0x11 } as const;
+export const CtrlOp = { Stop: 1, SpeechMode: 3, SpeechRate: 4, Login: 0x10, Logout: 0x11, OnAirStart: 0x20, OnAirStop: 0x21, OnAirAsk: 0x22 } as const;
+
+/**
+ * CTRL 0x20 / 0x21 / 0x22 are the owner's 「収録中」 button at the mod: on for `arg` x 10 minutes (1..72), off (arg 0), and "how much is left" (arg 0).
+ * The owner alone is answered, with ON_AIR (minutes left, 0 for off); anybody else is told by a notice.
+ */
+export const ON_AIR_MINUTES_PER_STEP = 10;
 
 const asMode = (value: number): ModMode | null => (value === 0 || value === 1 || value === 2 ? value : null);
 
@@ -193,6 +200,12 @@ export const encodePlayFlush = (playId: number): Buffer => playIdFrame(FromBody.
 
 export function encodeHeard(uuid: string, answered: boolean, reason: number, text: string): Buffer {
   return encodeFrame(FromBody.HEARD, Buffer.concat([uuidToBuffer(uuid), Buffer.from([answered ? 1 : 0, reason & 0xff]), Buffer.from(text.slice(0, 1000), 'utf8')]));
+}
+
+/** 「収録中」 as it is now, for the one owner who asked: whole minutes left (0 when it is not on air), up to 65535. */
+export function encodeOnAir(uuid: string, minutesLeft: number): Buffer {
+  const minutes = Math.max(0, Math.min(0xffff, Math.ceil(minutesLeft)));
+  return encodeFrame(FromBody.ON_AIR, Buffer.concat([uuidToBuffer(uuid), Buffer.from([minutes >> 8, minutes & 0xff])]));
 }
 
 /** How she speaks now, for one person or (ALL_PEOPLE_UUID) for everybody. */

@@ -326,6 +326,22 @@ describe('fillers, mouth and said', () => {
     expect(await down.fillers()).toEqual({ status: 'unavailable', reason: 'http', httpStatus: 503 });
   });
 
+  it('asks the head for the on-air state as the owner: read, minutes or off, and reads the end, never trusting an answer it cannot read', async () => {
+    const until = '2026-10-20T13:00:00.000Z';
+    const fetcher = fetchReturning(() => json({ onAir: { until } }));
+    const client = createShannonCoreVoiceClient(configuration, fetcher as typeof fetch)!;
+    expect(await client.voiceOnAir({ minutes: 180 })).toEqual({ status: 'ok', untilMs: Date.parse(until) });
+    expect(fetcher.mock.calls[0]![0]).toBe('http://127.0.0.1:4319/v1/platform/voice/on-air');
+    expect(JSON.parse(String(fetcher.mock.calls[0]![1]!.body))).toEqual({ minutes: 180 });
+    expect((fetcher.mock.calls[0]![1]!.headers as Record<string, string>).authorization).toBe(`Bearer ${token}`);
+    const off = createShannonCoreVoiceClient(configuration, fetchReturning(() => json({ onAir: null })) as typeof fetch)!;
+    expect(await off.voiceOnAir({ read: true })).toEqual({ status: 'ok', untilMs: null });
+    const odd = createShannonCoreVoiceClient(configuration, fetchReturning(() => json({ onAir: { until: 'soon' } })) as typeof fetch)!;
+    expect(await odd.voiceOnAir({ read: true })).toMatchObject({ status: 'unavailable' });
+    const old = createShannonCoreVoiceClient(configuration, fetchReturning(() => json({ error: 'NOT_FOUND' }, 404)) as typeof fetch)!;
+    expect(await old.voiceOnAir({ off: true })).toEqual({ status: 'unavailable', reason: 'http', httpStatus: 404 });
+  });
+
   it('long-polls the mouth queue and parses its items', async () => {
     const fetcher = fetchReturning(() => json({ items: [
       { id: 'm1', text: 'ダイヤ見つけた！', source: 'minecraft:milestone', priority: 'high', maxWaitMs: 3000, tags: '[excited]', createdAt: '2026-10-20T10:00:00Z' },

@@ -140,6 +140,9 @@ export type VoiceTranscribeResult =
   | { status: 'not_configured' }
   | VoiceUnavailable;
 
+/** `POST /v1/platform/voice/on-air`: the owner's 「収録中」 button. `untilMs` is when it lapses (epoch ms), or null when it is not on air. */
+export type VoiceOnAirResult = { status: 'ok'; untilMs: number | null } | VoiceUnavailable;
+
 export interface VoiceFillerItem { id: string; text: string; style: string }
 
 export type MouthPriority = 'low' | 'normal' | 'high';
@@ -190,6 +193,8 @@ export interface ShannonCoreVoiceClient {
   fillers(options?: { signal?: AbortSignal }): Promise<{ status: 'ok'; items: VoiceFillerItem[] } | VoiceUnavailable>;
   /** The call voice (`voice_cast`): no name reads it, a name changes it. Kept by the head in memory. */
   voiceCast(name?: string, options?: { signal?: AbortSignal }): Promise<VoiceCastResult>;
+  /** 「収録中」 for the owner at the game mod (who the owner is was decided by the caller): read it, turn it on for some minutes, or off. */
+  voiceOnAir(request: { read: true } | { off: true } | { minutes: number }, options?: { signal?: AbortSignal }): Promise<VoiceOnAirResult>;
   say(body: { text?: string; facts?: string[]; source: string; key?: string; priority?: MouthPriority; maxWaitMs?: number; tags?: string }, options?: { signal?: AbortSignal }): Promise<{ status: 'ok'; id: string; accepted: boolean } | VoiceUnavailable>;
   mouthPoll(waitMs: number, options?: { signal?: AbortSignal }): Promise<{ status: 'ok'; items: MouthQueueItem[] } | VoiceUnavailable>;
   mouthResult(result: { id: string; status: MouthResultStatus }, options?: { signal?: AbortSignal }): Promise<{ status: 'ok' } | VoiceUnavailable>;
@@ -561,6 +566,16 @@ export function createShannonCoreVoiceClient(
       } finally {
         link.dispose();
       }
+    },
+
+    async voiceOnAir(request, options = {}) {
+      const result = await postJson('on-air', request, options);
+      if (result.status !== 'ok') return result;
+      const onAir = result.json?.onAir;
+      if (onAir === null) return { status: 'ok' as const, untilMs: null };
+      const until = isRecord(onAir) && typeof onAir.until === 'string' ? Date.parse(onAir.until) : Number.NaN;
+      // An answer that is neither "not on air" nor an end it can read is not taken as on air.
+      return Number.isFinite(until) ? { status: 'ok' as const, untilMs: until } : { status: 'unavailable' as const, reason: 'http' as const };
     },
 
     async say(body, options = {}) {

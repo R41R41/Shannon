@@ -231,6 +231,12 @@ export class ModLinkSim {
       .map(frame => ({ uuid: uuidToString(frame.body), mode: frame.body[16]!, rate: frame.body[17]! }));
   }
 
+  /** The ON_AIR frames (「収録中」 minutes left, 0 for off) the body sent, with the one person each was for. */
+  onAir(): Array<{ uuid: string; minutes: number }> {
+    return this.frames.filter(frame => frame.kind === FromBody.ON_AIR && frame.body.length === 18)
+      .map(frame => ({ uuid: uuidToString(frame.body), minutes: frame.body.readUInt16BE(16) }));
+  }
+
   heard(uuid?: string): HeardMsg[] {
     return this.frames.filter(frame => frame.kind === FromBody.HEARD).map(frame => parseHeard(frame.body)!).filter(h => !uuid || h.uuid === uuid);
   }

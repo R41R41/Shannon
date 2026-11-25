@@ -69,7 +69,7 @@ import { EventLoopDelayLogger } from './dcVoiceMetrics.js';
 import { createDiscordLeg } from './discordSpeechPlayer.js';
 import { ModVoiceHub, type ModPerson, type ModVoiceHubOptions } from './modVoiceHub.js';
 import { DEFAULT_MOD_VOICE_LIMITS, ModVoiceLimits } from './modVoiceLimits.js';
-import { CtrlOp, HeardReason } from './modVoiceProtocol.js';
+import { CtrlOp, HeardReason, ON_AIR_MINUTES_PER_STEP } from './modVoiceProtocol.js';
 import {
   getSpeechState, speechLabel, speechModeFromArg, speechModeFromName, speechModeToArg, speechRateFromArg, speechRateFromName, speechRateToArg,
   SPEECH_OWNER_ONLY_NOTICE, type SpeechState,
@@ -94,6 +94,11 @@ export function minecraftNameOf(displayName: string, table: Record<string, strin
 }
 
 /** Whether a name the mod gave is the owner's Minecraft name (the table's name for the owner's Discord name, compared in lower case). */
+const ON_AIR_TEXT = {
+  ownerOnly: '収録中の入り切りは、持ち主だけができます。',
+  unavailable: '収録中の入り切りが頭に届きませんでした。いまの状態はそのままです。',
+} as const;
+
 export function isOwnerMinecraftName(name: string | undefined, ownerDiscordName = 'ライ', table: Record<string, string> = MINEBOT_CONFIG.DISCORD_TO_MINECRAFT_NAMES): boolean {
   const owner = Object.prototype.hasOwnProperty.call(table, ownerDiscordName) ? table[ownerDiscordName] : undefined;
   return owner !== undefined && name !== undefined && name.trim().toLowerCase() === owner.toLowerCase();
@@ -1311,6 +1316,10 @@ export class VoiceManager implements VoiceGateway {
       this.onModLifecycleCtrl(person, op === CtrlOp.Login ? 'login' : 'logout', arg);
       return;
     }
+    if (op === CtrlOp.OnAirStart || op === CtrlOp.OnAirStop || op === CtrlOp.OnAirAsk) {
+      void this.onModOnAirCtrl(person, op, arg);
+      return;
+    }
     if (op !== CtrlOp.SpeechMode && op !== CtrlOp.SpeechRate) return;
     const mode = op === CtrlOp.SpeechMode ? speechModeFromArg(arg) : null;
     const rate = op === CtrlOp.SpeechRate ? speechRateFromArg(arg) : null;
@@ -1324,6 +1333,38 @@ export class VoiceManager implements VoiceGateway {
     const changed = speech.set({ ...(mode ? { mode } : {}), ...(rate ? { rate } : {}) }, person.id ?? person.uuid);
     if (changed) logger.info(`[ModVoice] speech ${JSON.stringify(speech.get())} set by ${person.name}`, 'cyan');
     else this.sendSpeechTo(person.uuid); // unchanged: no broadcast happened, so the sender still gets the answer
+  }
+
+  /**
+   * CTRL 0x20 / 0x21 / 0x22: the owner's 「収録中」 button at the mod. Who the owner is is decided here by the Minecraft name the mod gave (as for
+   * join / leave); the head keeps the state and its end, and the answer to the owner is how many minutes are left (0: off). Somebody else is
+   * told by a notice and nothing is asked of the head; "ask" from somebody else is not answered, so the mod shows nothing for them. A head that
+   * cannot be reached or does not know the route is told to the owner as a notice, and the button keeps showing what it showed.
+   */
+  private async onModOnAirCtrl(person: ModPerson, op: number, arg: number): Promise<void> {
+    const isStart = op === CtrlOp.OnAirStart;
+    if (isStart ? arg < 1 || arg > 72 : arg !== 0) return;
+    if (!isOwnerMinecraftName(person.name)) {
+      if (op !== CtrlOp.OnAirAsk) this.modHub.sendHeard(person.uuid, false, HeardReason.Notice, ON_AIR_TEXT.ownerOnly);
+      return;
+    }
+    try {
+      const client = await getConfiguredShannonCoreVoiceClient();
+      if (!client) {
+        this.modHub.sendHeard(person.uuid, false, HeardReason.Notice, ON_AIR_TEXT.unavailable);
+        return;
+      }
+      const result = await client.voiceOnAir(isStart ? { minutes: arg * ON_AIR_MINUTES_PER_STEP } : op === CtrlOp.OnAirStop ? { off: true } : { read: true });
+      if (result.status !== 'ok') {
+        this.modHub.sendHeard(person.uuid, false, HeardReason.Notice, ON_AIR_TEXT.unavailable);
+        return;
+      }
+      this.modHub.sendOnAir(person.uuid, result.untilMs === null ? 0 : Math.max(0, (result.untilMs - Date.now()) / 60_000));
+      if (op !== CtrlOp.OnAirAsk) logger.info(`[ModVoice] on air ${result.untilMs === null ? 'off' : 'on'} by ${person.name}`, 'cyan');
+    } catch (error) {
+      logger.warn(`[ModVoice] on air failed: ${error instanceof Error ? error.message : String(error)}`);
+      this.modHub.sendHeard(person.uuid, false, HeardReason.Notice, ON_AIR_TEXT.unavailable);
+    }
   }
 
   /**

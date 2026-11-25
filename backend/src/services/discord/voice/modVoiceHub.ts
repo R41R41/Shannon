@@ -10,7 +10,7 @@ import net from 'node:net';
 import { timingSafeEqual } from 'node:crypto';
 import {
   ALL_PEOPLE_UUID, FrameDecoder, ToBody,
-  encodeAuthOk, encodeHeard, encodePlayAudio, encodePlayEnd, encodePlayFlush, encodePlayStart, encodeSpeech, encodeState,
+  encodeAuthOk, encodeHeard, encodeOnAir, encodePlayAudio, encodePlayEnd, encodePlayFlush, encodePlayStart, encodeSpeech, encodeState,
   parseAck, parseAudio, parseBye, parseCtrl, parseEnd, parseHello, parseLat, parseMode, parseStart,
   type Frame, type ModMode, type ModState,
 } from './modVoiceProtocol.js';
@@ -131,6 +131,7 @@ export class ModVoiceHub {
   sendHeard(uuid: string, answered: boolean, reason: number, text: string): void { this.write(encodeHeard(uuid, answered, reason, text)); }
 
   /** How she speaks now: to one person, or (uuid null) to everybody the mod server has linked. */
+  sendOnAir(uuid: string, minutesLeft: number): void { this.write(encodeOnAir(uuid, minutesLeft)); }
   sendSpeech(uuid: string | null, mode: number, rate: number): void { this.write(encodeSpeech(uuid ?? ALL_PEOPLE_UUID, mode, rate)); }
 
   sendPlayStart(playId: number, gain: number, listeners: string[]): void { this.write(encodePlayStart(playId, gain, listeners)); }
