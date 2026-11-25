@@ -30,7 +30,7 @@ vi.mock('../../src/services/minebot/config/MinebotConfig.js', () => ({
     UI_MOD_BASE_URL: '',
     DISCORD_TO_MINECRAFT_NAMES: { 'ライ': 'Rai1241' },
     resolveDiscordNames: (name: string) => (name === 'Rai1241' ? ['ライ'] : []),
-    resolveDisplayName: (name: string) => (name === 'yummy34' ? 'ヤミー' : name),
+    resolveDisplayName: (name: string) => (name === 'guest77' ? 'ゲスト' : name),
   },
 }));
 vi.mock('@discordjs/voice', async importOriginal => ({
@@ -57,7 +57,7 @@ vi.mock('../../src/services/integration/configuredShannonCoreVoiceClient.js', ()
 
 const fakeSttForManager = fakeStt({ 1: 'こんにちは', 4: 'さっきの話だけど' });
 const RAI = '11111111-1111-4111-8111-111111111111';
-const YUMMY = '22222222-2222-4222-8222-222222222222';
+const GUEST = '22222222-2222-4222-8222-222222222222';
 
 type Manager = import('../../src/services/discord/voice/VoiceManager.js').VoiceManager;
 let VoiceManagerClass: typeof import('../../src/services/discord/voice/VoiceManager.js').VoiceManager;
@@ -151,8 +151,8 @@ describe("VoiceManager: the owner's on-air button at the mod", () => {
     const made = await makeManager(driven.lifecycle);
     const sim = await linkTo(made.port);
     sim.hello(RAI, 'Rai1241', 1, true);
-    sim.hello(YUMMY, 'yummy34', 1, true);
-    await waitFor(() => made.internals.modRooms.get('111')?.owns(YUMMY) === true, 2_000, 'both to be admitted');
+    sim.hello(GUEST, 'guest77', 1, true);
+    await waitFor(() => made.internals.modRooms.get('111')?.owns(GUEST) === true, 2_000, 'both to be admitted');
     return { sim };
   }
 
@@ -191,14 +191,14 @@ describe("VoiceManager: the owner's on-air button at the mod", () => {
     const { head, asked } = onAirHead([]);
     hoisted.configuredClient.value = head;
     const { sim } = await owned();
-    sim.ctrl(YUMMY, CtrlOp.OnAirStart, 18);
-    await waitFor(() => sim.heard(YUMMY).length === 1, 1_000, 'the refusal');
-    expect(sim.heard(YUMMY)[0]).toMatchObject({ answered: false, reason: HeardReason.Notice, text: '収録中の入り切りは、持ち主だけができます。' });
-    sim.ctrl(YUMMY, CtrlOp.OnAirAsk, 0);
-    sim.ctrl(YUMMY, CtrlOp.OnAirStop, 0);
-    await waitFor(() => sim.heard(YUMMY).length === 2, 1_000, 'the second refusal');
+    sim.ctrl(GUEST, CtrlOp.OnAirStart, 18);
+    await waitFor(() => sim.heard(GUEST).length === 1, 1_000, 'the refusal');
+    expect(sim.heard(GUEST)[0]).toMatchObject({ answered: false, reason: HeardReason.Notice, text: '収録中の入り切りは、持ち主だけができます。' });
+    sim.ctrl(GUEST, CtrlOp.OnAirAsk, 0);
+    sim.ctrl(GUEST, CtrlOp.OnAirStop, 0);
+    await waitFor(() => sim.heard(GUEST).length === 2, 1_000, 'the second refusal');
     await sleep(60);
-    expect(sim.heard(YUMMY)).toHaveLength(2);
+    expect(sim.heard(GUEST)).toHaveLength(2);
     expect(asked).toEqual([]);
     expect(sim.onAir()).toEqual([]);
   });

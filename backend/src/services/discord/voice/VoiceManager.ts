@@ -93,12 +93,12 @@ export function minecraftNameOf(displayName: string, table: Record<string, strin
   return own(name) ?? own(name.toLowerCase());
 }
 
-/** Whether a name the mod gave is the owner's Minecraft name (the table's name for the owner's Discord name, compared in lower case). */
 const ON_AIR_TEXT = {
   ownerOnly: '収録中の入り切りは、持ち主だけができます。',
   unavailable: '収録中の入り切りが頭に届きませんでした。いまの状態はそのままです。',
 } as const;
 
+/** Whether a name the mod gave is the owner's Minecraft name (the table's name for the owner's Discord name, compared in lower case). */
 export function isOwnerMinecraftName(name: string | undefined, ownerDiscordName = 'ライ', table: Record<string, string> = MINEBOT_CONFIG.DISCORD_TO_MINECRAFT_NAMES): boolean {
   const owner = Object.prototype.hasOwnProperty.call(table, ownerDiscordName) ? table[ownerDiscordName] : undefined;
   return owner !== undefined && name !== undefined && name.trim().toLowerCase() === owner.toLowerCase();

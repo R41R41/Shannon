@@ -130,8 +130,10 @@ export class ModVoiceHub {
 
   sendHeard(uuid: string, answered: boolean, reason: number, text: string): void { this.write(encodeHeard(uuid, answered, reason, text)); }
 
-  /** How she speaks now: to one person, or (uuid null) to everybody the mod server has linked. */
+  /** 「収録中」 for the one owner who asked: whole minutes left (0 when it is not on air). */
   sendOnAir(uuid: string, minutesLeft: number): void { this.write(encodeOnAir(uuid, minutesLeft)); }
+
+  /** How she speaks now: to one person, or (uuid null) to everybody the mod server has linked. */
   sendSpeech(uuid: string | null, mode: number, rate: number): void { this.write(encodeSpeech(uuid ?? ALL_PEOPLE_UUID, mode, rate)); }
 
   sendPlayStart(playId: number, gain: number, listeners: string[]): void { this.write(encodePlayStart(playId, gain, listeners)); }
