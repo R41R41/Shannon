@@ -243,7 +243,7 @@ export class VoiceProcessor {
 
     // 3b. Pre-tool filler: enqueue a "please wait" clip when tools are expected
     let preToolText = '';
-    if (fillerResult.needsTools) {
+    if (appConfig.dcVoice?.filler && fillerResult.needsTools) {
       const preToolFiller = getPreToolFillerAudio();
       if (preToolFiller) {
         voiceGateway.enqueueAudio({
@@ -295,7 +295,7 @@ export class VoiceProcessor {
 
     const voiceOnToolStarting = (toolName: string) => {
       this.publishVoiceStatus(memoryZone, message.guildId, 'llm', `🔧 ツール使用中: ${toolName}`);
-      const toolAudio = getToolFillerAudio(toolName);
+      const toolAudio = appConfig.dcVoice?.filler ? getToolFillerAudio(toolName) : undefined;
       if (toolAudio) {
         voiceGateway.enqueueAudio({
           guildId: message.guildId,

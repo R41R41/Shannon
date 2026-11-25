@@ -49,7 +49,7 @@ export interface DcVoiceGuildDeps {
   player: SpeechPlayer;
   client: ShannonCoreVoiceClient;
   fillers: FillerSource;
-  /** Whether a recorded sound may play before the decision to a person alone in the call (see `DcVoiceTurnEnv.soloFillers`). Absent: yes. */
+  /** Whether any recorded sound may play in a turn (see `DcVoiceTurnEnv.soloFillers`). Absent: yes. */
   soloFillers?: boolean;
   stt: DcVoiceStt;
   voicepeakWav: (text: string) => Promise<Buffer>;

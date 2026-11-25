@@ -41,9 +41,9 @@ export interface DcVoiceTurnEnv {
   voiceStats?: Pick<VoiceTimingStats, 'recordReply' | 'recordSynthesis'>;
   fillers: FillerSource;
   /**
-   * Whether the recorded sounds may be played to a person who is alone in the call before the head has decided (owner 2026-10-21: off unless
-   * SHANNON_DC_VOICE_FILLER; a sound would play before a decision not to answer). Absent: yes. Words said with the talk key held are always answered,
-   * so a sound before the decision is allowed for them whatever this says.
+   * Whether any recorded sound ("うん。" and the like) may be played in a turn: before the decision (to a person alone in the call, or to words
+   * said with the talk key held) or the one the head names. False when SHANNON_DC_VOICE_FILLER is off (owner 2026-10-21: the old voice; owner
+   * 2026-11-25: none at all, the talk key included). Absent: yes.
    */
   soloFillers?: boolean;
   player: Pick<SpeechPlayer, 'open'>;
@@ -393,7 +393,7 @@ export async function runDcVoiceTurn(env: DcVoiceTurnEnv, item: TurnItem): Promi
   postHeard(); // she answers: show what she heard, ahead of the reply's own post
   if (silent) return await runSilentReply();
   const { session: playback, stoppedPromise } = ensurePlayback();
-  if (open.decision.filler && !fillerQueued && (env.soloFillers !== false || item.directed === true)) {
+  if (open.decision.filler && !fillerQueued && env.soloFillers !== false) {
     const stored = env.fillers.get(open.decision.filler.id);
     if (stored) {
       const writer = playback.addSegment(stored.text || open.decision.filler.text, 'filler');
@@ -512,8 +512,10 @@ export function pickEarlyFiller(
   item: Pick<TurnItem, 'userId' | 'text'> & { directed?: boolean },
   participants: string[],
 ): { id: string; text: string; pcm: Buffer } | null {
-  // Alone in the call (when the recorded sounds are on for that), or words said with the talk key held (the head always answers those).
-  const alone = participants.length === 1 && participants[0] === item.userId && env.soloFillers !== false;
+  // With the recorded sounds off (SHANNON_DC_VOICE_FILLER) nothing is played, the talk key included.
+  if (env.soloFillers === false) return null;
+  // Alone in the call, or words said with the talk key held (the head always answers those).
+  const alone = participants.length === 1 && participants[0] === item.userId;
   if (!alone && item.directed !== true) return null;
   const text = item.text.trim();
   if (text.length < 8 || URGENT_WORDS.test(text) || APOLOGY_OR_THANKS.test(text)) return null;

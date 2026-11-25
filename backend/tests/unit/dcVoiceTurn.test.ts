@@ -578,15 +578,40 @@ describe('runDcVoiceTurn: where the speaker stands, whether she is in the call, 
   });
 });
 
-describe('runDcVoiceTurn: a short sound before the decision for words said with the talk key held', () => {
+describe('runDcVoiceTurn: a short sound before the decision (only with the recorded sounds on)', () => {
   const longText = 'ちょっと相談したいことがあるんだけど';
 
-  it('is played for words meant for her even with others in the call and the recorded sounds off for people alone', async () => {
-    const t = setup({ turn: scriptedTurn({ respond: true, filler: null }, [sentence(0, 'いいよ。'), done('いいよ。')]), env: { participants: () => ['8'], soloFillers: false } });
+  it('is played for words meant for her even with others in the call when the recorded sounds are on', async () => {
+    const t = setup({ turn: scriptedTurn({ respond: true, filler: null }, [sentence(0, 'いいよ。'), done('いいよ。')]), env: { participants: () => ['8'], soloFillers: true } });
     t.item.text = longText;
     t.item.directed = true;
     await runDcVoiceTurn(t.env, t.item);
     expect((t.client.turn.mock.calls[0]![0] as { fillerId?: string }).fillerId).toBe('un');
+    expect((await t.sessions[0]!.whenDone()).spokenText).toBe('うん。いいよ。');
+  });
+
+  it('is not played, even with the talk key held, when the recorded sounds are off', async () => {
+    const t = setup({ turn: scriptedTurn({ respond: true, filler: null }, [sentence(0, 'いいよ。'), done('いいよ。')]), env: { participants: () => ['8'], soloFillers: false } });
+    t.item.text = longText;
+    t.item.directed = true;
+    await runDcVoiceTurn(t.env, t.item);
+    expect((t.client.turn.mock.calls[0]![0] as { fillerId?: string }).fillerId).toBeUndefined();
+    expect((await t.sessions[0]!.whenDone()).spokenText).toBe('いいよ。');
+  });
+
+  it('is not played, even with the talk key held, when the head names one and the recorded sounds are off', async () => {
+    const t = setup({ turn: scriptedTurn({ respond: true, filler: { id: 'un', text: 'うん。' } }, [sentence(0, 'いいよ。'), done('いいよ。')]), env: { participants: () => ['8'], soloFillers: false } });
+    t.item.text = 'うん';
+    t.item.directed = true;
+    await runDcVoiceTurn(t.env, t.item);
+    expect((await t.sessions[0]!.whenDone()).spokenText).toBe('いいよ。');
+  });
+
+  it('is played when the head names one, with the talk key held and the recorded sounds on', async () => {
+    const t = setup({ turn: scriptedTurn({ respond: true, filler: { id: 'un', text: 'うん。' } }, [sentence(0, 'いいよ。'), done('いいよ。')]), env: { participants: () => ['8'], soloFillers: true } });
+    t.item.text = 'うん';
+    t.item.directed = true;
+    await runDcVoiceTurn(t.env, t.item);
     expect((await t.sessions[0]!.whenDone()).spokenText).toBe('うん。いいよ。');
   });
 

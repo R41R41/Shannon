@@ -80,7 +80,7 @@ import { getShannonLifecycle, LIFECYCLE_TEXT, type LifecycleAction, type Lifecyc
 import { createGameSubtitle, postGameChatLine } from './gameSubtitle.js';
 import { createSpeechRecorder } from './speechRecorder.js';
 import { superviseDisconnectOnce } from './voiceReconnect.js';
-import { getSpeechFillerStore } from './speechFillerStore.js';
+import { getSpeechFillerStore, NO_FILLERS } from './speechFillerStore.js';
 import { playerPlacementOf } from '../../minebot/integration/playerPlacement.js';
 import { formatVoiceCastReply, getVoiceTimingStats, isVoiceCastOwner, warmCallVoice } from './voiceCast.js';
 import type { TurnItem } from './turnQueue.js';
@@ -1179,7 +1179,9 @@ export class VoiceManager implements VoiceGateway {
       minecraftName: (displayName, userId) => (userId ? room.minecraftNameOf(userId) : undefined) ?? minecraftNameOf(displayName),
       isOwner: (userId) => isOwnerMinecraftName(room.minecraftNameOf(userId)),
       client,
-      fillers: getSpeechFillerStore(),
+      // The recorded sounds, and so the early one, the head's one and the backchannel, exist only with SHANNON_DC_VOICE_FILLER on (owner 2026-11-25).
+      // The store is still warmed (it warms the voice up) but is not handed to the turn.
+      fillers: config.dcVoice.filler ? getSpeechFillerStore() : NO_FILLERS,
       soloFillers: config.dcVoice.filler,
       speakerPosition: (minecraftName) => playerPlacementOf(minecraftName),
       inCall: () => room.hasDiscord(),
