@@ -1122,7 +1122,8 @@ async function fightOnce(ctx: StepContext, args: FightArgs): Promise<StepOutcome
         if (risk) { unfollow(); releaseKeys(); return fail('danger', footingWords(risk)); }
       // An angry enderman that does not come to the roof (no way for it from where it stands: S6, 11/5, c1 lab: two 45 s fights, the target held at 10.7 m):
       // said after ANGRY_STUCK_MS without a metre gained, with where it stands, so the planner moves the roof or calls another.
-      const belowNow = Math.floor(bot.entity.position.y) - lastAt.y;
+      // A blow already landed means it is within reach from here (an enderman 3 below has its head near the feet): only the old far test applies then.
+      const belowNow = landed === 0 ? Math.floor(bot.entity.position.y) - lastAt.y : 0;
       if (ender && endermanCamp && angryStandsOff(box, belowNow) && endermanAngry(bot.registry, live)) {
         // "A metre gained" is measured in what keeps it away: the step down to it when it is STUCK_BELOW or more below (its box distance swings 3.7-9.4 m
         // as it shifts about the pit and would reset the clock each time), the box distance otherwise. A change of which one is measured starts the clock again.
