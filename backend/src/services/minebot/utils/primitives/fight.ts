@@ -666,7 +666,7 @@ async function fightOnce(ctx: StepContext, args: FightArgs): Promise<StepOutcome
   let hiddenEyes: string | null = null;
   const target = pickTarget();
   // Endermen about, none with its eyes in sight (S6, 11/5, c1 lab: four fights in a row stared 8 s each at one behind the nylium): said at once, before any roof is laid.
-  if (!target && hiddenEyes) // The deciding words (which endermen, how far, what hides the eyes) go in the stop's root (`元:`), which the line puts first and keeps whole: the
+  // The deciding words (which endermen, how far, what hides the eyes) go in the stop's root (`元:`), which the line puts first and keeps whole: the
   // line is cut at 160 and the way-on hint, long and first, used to push them out (end1126b: 「道が無い」と区別がつかなかった).
   if (!target && hiddenEyes) return { ...none('enderman_not_visible', `${sightSiteHint(bot)}。${hiddenEyes}`, hiddenEyes), code: 'enderman_not_visible' };
   // Continue contracts (1, decision 4): a creature named by its id that the body saw die a moment ago is already dead; one that is not there and was not seen to die is not found.
