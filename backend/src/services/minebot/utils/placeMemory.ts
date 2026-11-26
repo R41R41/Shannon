@@ -739,7 +739,8 @@ export function installPlaceMemory(bot: MemoryBot, options: { file?: string } = 
       const now = Date.now();
       for (const place of before.places) rememberPlace(memory.state, place, now);
       for (const death of before.deaths ?? []) recordDeath(memory.state, death);
-      for (const one of before.eyeThrows ?? []) recordEyeThrow(memory.state, one);
+      // A world whose stronghold is already found (a frame is known) takes no old lines.
+      if (!memory.state.places.some(place => place.kind === 'end_portal_frame')) for (const one of before.eyeThrows ?? []) recordEyeThrow(memory.state, one);
       for (const [where, columns] of Object.entries(before.seen ?? {})) {
         for (const column of columns) { const [chunkX, chunkZ] = column.split(',').map(Number); markSeen(memory.state, where, chunkX, chunkZ); }
       }
