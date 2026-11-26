@@ -192,6 +192,8 @@ export interface WorldObservation {
   isInWater: boolean;
   /** Present (true) only while the body stands closed in: solid floor, roof and walls round its two cells. Mobs cannot reach it; opening a wall or the roof ends that. */
   sealedInShelter?: true;
+  /** Said only when true: the body is on fire (bit 0 of its shared flags); the head reads it as 燃えている. */
+  onFire?: true;
   weather: string | null;
   time: string | null;
   /** The tick of the day, 0-23999 (the number `time` is the decimal string of); absent when the clock is not known. */
