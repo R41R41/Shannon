@@ -117,3 +117,33 @@ describe('the hands on real client physics beside magma', () => {
     expect(touched).toBe(false);
   });
 });
+
+describe('a walk that circles in one spot is stuck (1126 run 7: a furnace take in deep water, 107 s)', () => {
+  const circling = async (seconds: number, radius: number) => {
+    const sim = makeHandsSim(flat, { start: [0.5, FLOOR, 0.5] });
+    let end: ((error?: Error) => void) | undefined;
+    vi.spyOn(sim.bot.pathfinder, 'goto').mockImplementation(() => new Promise<void>((_, reject) => { end = reject; }));
+    vi.spyOn(sim.bot.pathfinder, 'stop').mockImplementation(() => { end?.(new Error('Path was stopped before it could be completed!')); });
+    const started = Date.now();
+    const running = goWith(ctxOf(sim), goal(15), seconds * 1000, { opened: [], leaves: 0 });
+    let settled = false;
+    running.then(() => { settled = true; }, () => { settled = true; });
+    for (let t = 0; t < seconds * 1000 + 1000 && !settled; t += 50) {
+      const angle = t / 1000 * 2;
+      sim.bot.entity.position = new Vec3(0.5 + radius * Math.cos(angle), FLOOR, 0.5 + radius * Math.sin(angle));
+      await vi.advanceTimersByTimeAsync(50);
+    }
+    return { outcome: await running, seconds: (Date.now() - started) / 1000 };
+  };
+  it('a body that keeps moving within 1.5 m of one spot is stuck after 10 s, not at the end of its time', async () => {
+    const { outcome, seconds } = await circling(60, 1.5);
+    expect(outcome.stuck).toBe(true);
+    expect(outcome.timedOut).toBe(false);
+    expect(seconds).toBeLessThan(13);
+  });
+  it('a body that really moves on (a 5 m circle) is not called stuck', async () => {
+    const { outcome } = await circling(15, 5);
+    expect(outcome.stuck).toBe(false);
+    expect(outcome.timedOut).toBe(true);
+  });
+});
