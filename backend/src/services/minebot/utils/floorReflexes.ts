@@ -248,7 +248,8 @@ export interface FloorState {
   /** r8, the melee hand: the episode (hands made, when the last ended), the next look, the last "no hand" note. */
   melee?: { since: number; hands: number; lastEnd: number; /** r9: the hands that were blows (their own allowance). */ hits?: number;
     /** Continue contracts (4): the enemy of the episode's latest hand, the kind of that hand, and when the cap was told (once per episode). */
-    target?: number; lastKind?: string; cappedAt?: number };
+    target?: number; lastKind?: string; cappedAt?: number;
+    /** When the episode's latest hand started (a blow that went on without the body being hurt is read against it). */ lastStart?: number };
   /** Continue contracts (4): the enemy the running hit hand (the melee's, the last stand's) is after: what an act for the same enemy takes the body over from. */
   handTarget?: { capability: string; target: number; at: number };
   /** Continue contracts (4): after a cap, the move the reflex had already chosen goes on for a short while, and nothing new is chosen. */
@@ -2380,9 +2381,11 @@ function wayWordsOf(from: { x: number; z: number }, to: { x: number; z: number }
 
 /**
  * The melee hand now, or null with the facts of why none: `quiet` is true when no rim, recent hit, chase or heavy/group threat needs a hand.
- * `hands` is how many the episode has made (the second block goes over the first); `beingHit` is a body on a floor that was hurt just now.
+ * `hands` is how many the episode has made (the second block goes over the first); `beingHit` is a body on a floor that was hurt just now;
+ * `holdingBack` is a group still on the body whose last hand was a blow back during which the body took no damage (the blows are what is working:
+ * the 2 s window of `beingHit` running out is no sign that the enemies are gone).
  */
-export function meleeChoice(bot: FloorBody, threats: MeleeThreat[], options: { hands?: number; beingHit?: boolean; chased?: boolean } = {}): { hand: MeleeHand | null; why: string; footing: Footing; quiet: boolean } {
+export function meleeChoice(bot: FloorBody, threats: MeleeThreat[], options: { hands?: number; beingHit?: boolean; holdingBack?: boolean; chased?: boolean } = {}): { hand: MeleeHand | null; why: string; footing: Footing; quiet: boolean } {
   const feet = feetCell(bot as never), body = bot.entity?.position;
   const nothing: Footing = { sides: [], count: 0, deepest: 0, lava: false, bridge: false, pillar: false };
   if (!feet || !body || !threats.length) return { hand: null, why: '', footing: nothing, quiet: true };
@@ -2483,7 +2486,7 @@ export function meleeChoice(bot: FloorBody, threats: MeleeThreat[], options: { h
     // かった", "creature_in_cell") while she was struck 18 → 0, the iron sword in the bag. Once a safety hand of the episode has been spent and
     // she is still being hit, an ordinary group gets the blade like one enemy (a heavy one still does not): standing behind a wall that did
     // not go up is struck all the same.
-    if (refusal && !heavyRefused(threats) && blade && options.beingHit && (options.hands ?? 0) >= 1) {
+    if (refusal && !heavyRefused(threats) && blade && (options.beingHit || options.holdingBack) && (options.hands ?? 0) >= 1) {
       const reached = threats.find(({ entity }) => { try { return inReachOfBlow(bot, entity); } catch { return false; } });
       if (reached) return { hand: { kind: 'hit', target: reached.entity, weapon: blade, detail: `守りの手が効かず ${blade.name} で打ち返す（${threats.length}体）`, crowd: true, ...(shield ? {} : { bare: true }) }, why: '', footing: here, quiet: false };
     }
@@ -2550,7 +2553,33 @@ function pillarOver(read: ReturnType<typeof bodyReader>, feet: { x: number; y: n
       if (!cell || !enterable(cell) || isFluid(cell.name)) { why.push(`頭の上 ${cellWords(over)} が${cell ? cell.name : '未ロード'}で積めない`); return null; }
     }
   }
+  // A pillar is no height when the ground beside it is as high: on a slope or a rise the top (feet + N) ends level with what the enemies
+  // stand on within two metres, and they reach it all the same (nether run, hoglins on a rise). Ground that is far over the top is no
+  // walk-up for them and is left out (the roof case above).
+  const topFeet = feet.y + MELEE_PILLAR_N;
+  let rise: { x: number; y: number; z: number } | null = null;
+  for (let dx = -2; dx <= 2; dx++) for (let dz = -2; dz <= 2; dz++) {
+    if (Math.hypot(dx, dz) > 2) continue;
+    const x = Math.floor(position.x) + dx, z = Math.floor(position.z) + dz;
+    for (let y = feet.y + 2; y <= feet.y + MELEE_PILLAR_N; y++) {
+      if (!standable(read, x, y, z)) continue;
+      if (topFeet - y < 2 && (!rise || y > rise.y)) rise = { x, y, z };
+    }
+  }
+  if (rise) { why.push(`隣の地面 ${cellWords(rise)} が高く、${MELEE_PILLAR_N}段積んでも敵が立つ高さと差が2未満で届かれる`); return null; }
   return { kind: 'pillar', block: best[0], n: MELEE_PILLAR_N, detail: `${MELEE_PILLAR_N}段積んで上がった` };
+}
+
+/**
+ * A stop for a pillar or a barrier that is under way: it falls when health goes down to FLEE_HEALTH from above it, so that the flee (or the last
+ * blow) has the body instead of a hand that holds the lease (the same priority) up to its timeout. Started at or under that health, the hand was
+ * chosen for it and goes on.
+ */
+function lowHealthStop(bot: FloorBody): { signal: AbortSignal; end: () => void } {
+  const control = new AbortController();
+  const started = bot.health ?? 20;
+  const timer = started > FLEE_HEALTH ? setInterval(() => { if ((bot.health ?? 20) <= FLEE_HEALTH) control.abort(); }, 100) : null;
+  return { signal: control.signal, end: () => { if (timer) clearInterval(timer); } };
 }
 
 /** The cells the body's box fills at `position` (0.6 wide, 1.8 tall; as the `place` hand counts them). */
@@ -2602,9 +2631,10 @@ async function runMeleeBarrier(bot: FloorBody, port: FloorBody, hand: Extract<Me
   if (inheritedIdleShield(port as object) === 'lost') return { success: false, result: 'shield_inheritance_lost' };
   const base = feetCell(bot as never);
   if (!base) return { success: false, result: '体が無い' };
-  const ctx = { bot: port, stop: new AbortController().signal, deadline: Date.now() + MELEE_TIMEOUT_MS.block, facing: 'north' as const, base };
   const endGuard = hand.target ? beginEngagement(bot, [String(hand.target.name ?? '')]) : () => {};
   if (hand.target) delegateShield(bot, true);
+  const lowStop = lowHealthStop(bot);
+  const ctx = { bot: port, stop: lowStop.signal, deadline: Date.now() + MELEE_TIMEOUT_MS.block, facing: 'north' as const, base };
   try {
     const { place } = await import('./primitives/place.js');
     const cells = [hand.cell, ...(hand.upper ? [hand.upper] : []), ...(hand.cells ?? [])];
@@ -2612,6 +2642,7 @@ async function runMeleeBarrier(bot: FloorBody, port: FloorBody, hand: Extract<Me
     for (const cell of cells) {
       const at = `(${cell.x},${cell.y},${cell.z})`;
       if (inheritedIdleShield(port as object) === 'lost') return { success: false, result: `shield_inheritance_lost ${at} 設置ACK ${acked}/${cells.length}` };
+      if (ctx.stop.aborted) return { success: false, result: `low_health ${at} 設置ACK ${acked}/${cells.length}。体力が ${FLEE_HEALTH} 以下になったので壁を止めて逃げ・最後の一撃に譲った` };
       if (Date.now() >= ctx.deadline) return { success: false, result: `limit_time ${at} 設置ACK ${acked}/${cells.length}。1手の設置期限に達した` };
       let outcome: Awaited<ReturnType<typeof place>>;
       try { outcome = await place(ctx as never, { block: hand.block, at: [cell] }); }
@@ -2631,6 +2662,7 @@ async function runMeleeBarrier(bot: FloorBody, port: FloorBody, hand: Extract<Me
       return { success: false, result: `still_exposed 設置ACK ${acked}/${cells.length}。敵がまだ同じ側から届くため遮断は未成立` };
     return { success: true, result: `設置ACK ${acked}/${cells.length}。${hand.detail}` };
   } finally {
+    lowStop.end();
     if (hand.target) delegateShield(bot, false);
     endGuard();
   }
@@ -2752,10 +2784,14 @@ async function runHit(bot: FloorBody, port: FloorBody, hand: Extract<MeleeHand, 
 async function runPillarHand(bot: FloorBody, port: FloorBody, hand: Extract<MeleeHand, { kind: 'pillar' }>): Promise<{ success: boolean; result: string }> {
   const position = bot.entity!.position;
   const base = { x: Math.floor(position.x), y: Math.floor(position.y + 1e-3), z: Math.floor(position.z) };
-  const ctx = { bot: port, stop: new AbortController().signal, deadline: Date.now() + MELEE_TIMEOUT_MS.pillar, facing: 'north' as const, base };
-  const { pillarUp } = await import('./primitives/pillarUp.js');
-  const outcome = await pillarUp(ctx as never, { n: hand.n, block: hand.block });
-  return { success: outcome.ok, result: outcome.text };
+  const lowStop = lowHealthStop(bot);
+  const ctx = { bot: port, stop: lowStop.signal, deadline: Date.now() + MELEE_TIMEOUT_MS.pillar, facing: 'north' as const, base };
+  try {
+    const { pillarUp } = await import('./primitives/pillarUp.js');
+    const outcome = await pillarUp(ctx as never, { n: hand.n, block: hand.block });
+    if (!outcome.ok && lowStop.signal.aborted) return { success: false, result: `low_health 体力が ${FLEE_HEALTH} 以下になったので積むのを止めて逃げ・最後の一撃に譲った。${outcome.text}` };
+    return { success: outcome.ok, result: outcome.text };
+  } finally { lowStop.end(); }
 }
 
 // ===== Owner decision 11/10: the engagement rule =====
@@ -3249,7 +3285,10 @@ export function installFloorReflexes(bot: FloorBody, config: FloorConfig = floor
     if (!episode) state.melee = undefined;
     const hands = episode?.hands ?? 0, hits = episode?.hits ?? 0;
     let choice: ReturnType<typeof meleeChoice>;
-    try { choice = meleeChoice(bot, threats, { hands, beingHit: beingHurt, chased }); } catch { return false; }
+    // A blow back that went on without the body losing health since it started is still working (a raised shield gives no hurt for seconds).
+    const holdingBack = !beingHurt && !!episode && episode.lastKind === 'hit' && episode.lastStart !== undefined
+      && (state.healthSeen?.fellAt ?? -Infinity) < episode.lastStart;
+    try { choice = meleeChoice(bot, threats, { hands, beingHit: beingHurt, holdingBack, chased }); } catch { return false; }
     if (choice.quiet) return false;
     // Outside 4 m, no fallback steps/pillar/hits and no hand-cap consumption if a two-high barrier cannot be built now.
     if (threats[0].distance > MELEE_RANGE && !(choice.hand?.kind === 'block' && choice.hand.target && (choice.hand.upper || choice.hand.cells?.length))) return false;
@@ -3287,6 +3326,7 @@ export function installFloorReflexes(bot: FloorBody, config: FloorConfig = floor
     const handEnemy = hand.kind === 'hit' ? hand.target.id : threats[0]?.entity?.id;
     if (typeof handEnemy === 'number') { run.target = handEnemy; state.handTarget = { capability: 'floor-melee', target: handEnemy, at: t }; }
     run.lastKind = hand.kind;
+    run.lastStart = t;
     state.busy = 'flee';
     log.warn(`🗡️ ${who}、${choice.footing.count ? '空所の縁' : beingHurt ? '打たれている' : imminent ? '危険な近接が届く前' : 'まだ追われている'}: ${hand.kind}`);
     const handle = ledger.begin('melee', `${who}: ${hand.detail}`, MELEE_DETAIL_MAX);
