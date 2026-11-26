@@ -5,7 +5,7 @@ import { PROTECTED_UTILITY_BLOCKS } from '../../constants.js';
 import { nativeActionHost } from '../../execution/ActionExecution.js';
 import { buildMovements } from '../setMovements.js';
 import { installGroundSprint } from '../groundSprint.js';
-import { airborneGround, buriedSurface, BURIED_FAR_M, FAR_LEG_M, nextLeg } from '../farLegs.js';
+import { airborneGround, buriedSurface, BURIED_FAR_M, dipsBelowLine, FAR_LEG_M, LINE_DROP_MAX_M, netherOf, nextLeg } from '../farLegs.js';
 import { bodyReader, feetCell, type BlockReader, type Cell } from '../localMap.js';
 import { chooseTool, canHarvest, nearlyBroken, handDigForWay } from '../toolChoice.js';
 import { installDoorRules, isDoorlike, isPortal, mapBlockOf, nodeCell, NO_ENTER, standable, standableBeside } from '../walkRules.js';
@@ -2434,7 +2434,9 @@ export async function goWalk(ctx: StepContext, args: GoArgs): Promise<StepOutcom
       const isUnloaded = () => { try { return !bot.blockAt(new Vec3(aim.x, aim.y, aim.z), false); } catch { return true; } };
       const unloaded = isUnloaded();
       const leg = nextLeg(bot, goalOf(aim, limits.range) as never, attempt, FAR_LEG_M);
-      const legGoal = unloaded ? new goals.GoalNearXZ(aim.x, aim.z, 3) : leg.final ? finalGoal : leg.goal;
+      // In the Nether a far place that is not loaded is still walked a leg at a time, each leg at the line's height (11/26 run 6: one goal about
+      // x and z only, whose best point on a timeout was 38 down); a near one, or any other dimension, is the ground that is loaded toward it.
+      const legGoal = unloaded && (leg.final || !netherOf(bot)) ? new goals.GoalNearXZ(aim.x, aim.z, 3) : leg.final ? finalGoal : leg.goal;
       const movements = movementsFor();
       useMovements(movements);
       state.veto = null;
@@ -2506,8 +2508,12 @@ export async function goWalk(ctx: StepContext, args: GoArgs): Promise<StepOutcom
         // As far as the ground that is loaded goes: to the end of the way the search found toward it; there is no more, it is not loaded.
         const end = drawn.path.length ? drawn.path[drawn.path.length - 1] : null;
         if (end && Math.hypot(end.x - bot.entity.position.x, end.z - bot.entity.position.z) > 1.5) {
-          state.redraws++;
           const cell = nodeCell(end);
+          // The search ranked its ways by x and z only: an end far below the line to the place (the Nether's lava and low ground) is not walked to.
+          if (netherOf(bot) && dipsBelowLine(from, aim, cell)) {
+            return fail('not_loaded', `行き先 ${cellText(aim)} は読み込まれていない地図の外で、道の先 ${cellText(cell)} は行き先への線より ${LINE_DROP_MAX_M}m 以上低いので降りなかった（あと ${distanceTo(bot, aim).toFixed(0)}m）`, '高い所を通る中継点（今の高さに近い y）へ go を出し直すか、近くの読み込まれた所まで行ってから');
+          }
+          state.redraws++;
           await timed('walkMs', () => goWith(ctx, new goals.GoalBlock(cell.x, cell.y, cell.z), timeLeft(), notes, { stuckMs: GO_STUCK_MS, busy, onRoute: watchRoute, onGround: true }));
           letGo(bot);
           continue;
