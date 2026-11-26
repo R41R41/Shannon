@@ -2631,10 +2631,10 @@ async function runMeleeBarrier(bot: FloorBody, port: FloorBody, hand: Extract<Me
   if (inheritedIdleShield(port as object) === 'lost') return { success: false, result: 'shield_inheritance_lost' };
   const base = feetCell(bot as never);
   if (!base) return { success: false, result: '体が無い' };
-  const lowStop = lowHealthStop(bot);
-  const ctx = { bot: port, stop: lowStop.signal, deadline: Date.now() + MELEE_TIMEOUT_MS.block, facing: 'north' as const, base };
   const endGuard = hand.target ? beginEngagement(bot, [String(hand.target.name ?? '')]) : () => {};
   if (hand.target) delegateShield(bot, true);
+  const lowStop = lowHealthStop(bot);
+  const ctx = { bot: port, stop: lowStop.signal, deadline: Date.now() + MELEE_TIMEOUT_MS.block, facing: 'north' as const, base };
   try {
     const { place } = await import('./primitives/place.js');
     const cells = [hand.cell, ...(hand.upper ? [hand.upper] : []), ...(hand.cells ?? [])];
