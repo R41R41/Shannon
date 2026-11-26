@@ -217,6 +217,9 @@ const STUCK_BELOW = 3;
  * distance of 3.7-4.5 m, inside STUCK_FAR_M, and still cannot come up (11/26, 5th run: two fights, 181 s, 0 blows, nothing marked and nothing returned early).
  */
 function angryStandsOff(gap: number, below: number): boolean { return gap > STUCK_FAR_M || below >= STUCK_BELOW; }
+/** The step down to the creature that counts for the stand-off test: a blow landed within the last ANGRY_STUCK_MS means it is within reach from here (an enderman 3 below
+ *  has its head near the feet), so only the far test applies; a blow long past (one early hit, then 100 s of waiting at a pit) no longer excuses the step. */
+export function standoffBelow(lastLandedAt: number, now: number, below: number): number { return lastLandedAt > 0 && now - lastLandedAt < ANGRY_STUCK_MS ? 0 : below; }
 // end1109p10: after such a stop (#2077 angry 5 below) the head dug netherrack and walked down to the drops; it struck and she died in 3 s.
 // The line said it was below and angry, never that it stays so and strikes whoever comes down. In the cause, which is never cut.
 // run 10 (11/14): the head took 「降りて」 as a way down to it and went to its cell; where she must not come down is said.
@@ -749,13 +752,14 @@ async function fightOnce(ctx: StepContext, args: FightArgs): Promise<StepOutcome
   }
 
   // ---- the count of the fight ----
+  let lastLandedAt = 0;
   let blows = 0, landed = 0, lost = 0, meals = 0, dead = false, lastHealth = Number(bot.health ?? 20);
   let lastAt = cellOfEntity(target);
   const swings: number[] = [];
   const onHurt = (entity: any) => {
     if (entity?.id !== target.id) return;
     const index = swings.findIndex(at => Date.now() - at <= LANDED_WITHIN_MS);
-    if (index >= 0) { swings.splice(index, 1); landed++; }
+    if (index >= 0) { swings.splice(index, 1); landed++; lastLandedAt = Date.now(); }
   };
   const onDead = (entity: any) => { if (entity?.id === target.id) { dead = true; endermanDen?.markKilled(); } };
   const sample = () => { const now = Number(bot.health ?? lastHealth); if (now < lastHealth) lost += lastHealth - now; lastHealth = now; };
@@ -1099,12 +1103,12 @@ async function fightOnce(ctx: StepContext, args: FightArgs): Promise<StepOutcome
           const gap = r1(boxDistance({ x: last[0], y: last[1], z: last[2] }, live));
           ending = `・最後は ${gap}m${ender ? (endermanAngry(bot.registry, live) ? '・怒っている' : '・怒っていない') : ''}`;
           // An angry one that never came within a blow all the fight long is one stuck where it stands: not picked again for a while (end1108h30, #637 at 6 m).
-          if (ender && endermanCamp && landed === 0 && angryStandsOff(gap, Math.floor(bot.entity.position.y) - lastAt.y) && endermanAngry(bot.registry, live)) noteStuckAngry(bot, target.id, lastAt, now);
+          if (ender && endermanCamp && angryStandsOff(gap, standoffBelow(lastLandedAt, now, Math.floor(bot.entity.position.y) - lastAt.y)) && endermanAngry(bot.registry, live)) noteStuckAngry(bot, target.id, lastAt, now);
           // end1109p06: 11 such stops, all 0 blows, the body on a one-wide bridge (落差 9〜11) and the angry one 4〜5 below; its teleports kept the
           // did-not-arrive check above from firing, and this line said only the time, so the head rebuilt the roof on the high ground 11 times and spent
           // the 128 cobblestone. Why it did not come, and the way on, lead (the same words as enderman_did_not_arrive).
-          const below = Math.floor(bot.entity.position.y) - lastAt.y;
-          if (ender && endermanCamp && landed === 0 && below >= STUCK_BELOW && endermanAngry(bot.registry, live)) {
+          const below = standoffBelow(lastLandedAt, now, Math.floor(bot.entity.position.y) - lastAt.y);
+          if (ender && endermanCamp && below >= STUCK_BELOW && endermanAngry(bot.registry, live)) {
             return fail('limit_time', `は ${seconds} 秒来なかった（相手は足元より ${below} 下）: 高い所の屋根へは歩いて登れない。${lowSiteWords(bot, lastAt.y, lastAt)}別の個体を fight target=enderman で呼ぶ。この高さで屋根を作り直さない`, lastAt,
               `怒っているが ${seconds} 秒近づかない: 屋根まで歩ける道が無い（相手は足元より ${below} 下）${ANGRY_STAYS}`);
           }
@@ -1122,8 +1126,8 @@ async function fightOnce(ctx: StepContext, args: FightArgs): Promise<StepOutcome
         if (risk) { unfollow(); releaseKeys(); return fail('danger', footingWords(risk)); }
       // An angry enderman that does not come to the roof (no way for it from where it stands: S6, 11/5, c1 lab: two 45 s fights, the target held at 10.7 m):
       // said after ANGRY_STUCK_MS without a metre gained, with where it stands, so the planner moves the roof or calls another.
-      // A blow already landed means it is within reach from here (an enderman 3 below has its head near the feet): only the old far test applies then.
-      const belowNow = landed === 0 ? Math.floor(bot.entity.position.y) - lastAt.y : 0;
+      // A blow landed in the last ANGRY_STUCK_MS means it is within reach from here (an enderman 3 below has its head near the feet): only the old far test applies then.
+      const belowNow = standoffBelow(lastLandedAt, now, Math.floor(bot.entity.position.y) - lastAt.y);
       if (ender && endermanCamp && angryStandsOff(box, belowNow) && endermanAngry(bot.registry, live)) {
         // "A metre gained" is measured in what keeps it away: the step down to it when it is STUCK_BELOW or more below (its box distance swings 3.7-9.4 m
         // as it shifts about the pit and would reset the clock each time), the box distance otherwise. A change of which one is measured starts the clock again.

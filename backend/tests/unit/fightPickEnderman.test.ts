@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { Vec3 } from 'vec3';
-import { endermanMissCount, endermanTallyWords, endermenFarther, endermenWithoutSight, endermanStuckAway, forgetEndermanTally, noteStuckAngry, pickEnderman, tallyEndermanFight, withMissStreak } from '../../src/services/minebot/utils/primitives/fight.js';
+import { endermanMissCount, endermanTallyWords, endermenFarther, endermenWithoutSight, endermanStuckAway, forgetEndermanTally, noteStuckAngry, pickEnderman, standoffBelow, tallyEndermanFight, withMissStreak } from '../../src/services/minebot/utils/primitives/fight.js';
 import { noteHiddenFromRoof } from '../../src/services/minebot/utils/huntEndermanCamp.js';
 import { closedWord, stoppedLine } from '../../src/services/minebot/utils/actReport.js';
 
@@ -267,5 +267,15 @@ describe('the hands at one enderman so far (1115b c1: #6796 waited for from the 
     const line = stoppedLine('limit_time', text, undefined, words, '（同じ所・同じ理由で4回目）');
     expect(line.startsWith(`${closedWord('limit_time')}（元: #6796 へは 4 回目の fight・計 390 秒・打撃 計 0。同じ個体を待ち続けても当たっていない`)).toBe(true);
     expect(line).toContain('最後は 3.8m・怒っている・体: fight（反射なし）（同じ所・同じ理由で4回目）');
+  });
+});
+
+describe('the step-down stand-off after a blow', () => {
+  it('counts the step again when no blow landed in the last 15 s (one early hit, then a long wait at a pit)', () => {
+    expect(standoffBelow(0, 100_000, 5)).toBe(5);
+    expect(standoffBelow(10_000, 100_000, 5)).toBe(5);
+  });
+  it('excuses the step while a blow landed within the last 15 s (it is within reach)', () => {
+    expect(standoffBelow(90_000, 100_000, 5)).toBe(0);
   });
 });
