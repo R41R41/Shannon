@@ -5,8 +5,8 @@ import { createLogger } from '../../../utils/logger.js';
 import {
   biomesAround, describeBiomes, noteBiome,
   describeLastDeath, describeSeenReach, DRAGON_PLACES, DROP_LIFETIME_MS, emptyPlaceMemory, forgetPlaces, indexPlaces, makeRoom, mapSummary, markSeen, mergeRadius, observedDeaths, parsePlaceMemory,
-  type ObservedDeath,
-  placesDigest, rankLost, recallPlaces, recordDeath, rememberPlace, seenReach, type PlaceKeep, type PlaceMemoryState, type RecalledPlace, type Sighting,
+  type ObservedDeath, type EyeThrowRecord,
+  placesDigest, rankLost, recallPlaces, recordDeath, recordEyeThrow, rememberPlace, seenReach, type PlaceKeep, type PlaceMemoryState, type RecalledPlace, type Sighting,
 } from '../../../modules/minecraftLearning/places.js';
 import { biomeFitsDimension } from './biomeNames.js';
 
@@ -135,6 +135,10 @@ export interface PlaceMemory {
   focus: 'dragon' | null;
   /** The last death as one line, while it matters (see describeLastDeath). */
   lastDeath(): string | undefined;
+  /** A thrown eye (where the body stood, the bearing of the flight, how far it flew, whether it broke), kept with the world's places; the dimension and the time are added here. */
+  eyeThrow(throwing: Omit<EyeThrowRecord, 'atMs' | 'dim'>): void;
+  /** The eyes thrown in this world from this dimension, oldest first (at most MAX_EYE_THROWS). */
+  eyeThrows(): EyeThrowRecord[];
   /** The deaths of the last day as records, newest last, within what a decision's summary keeps (see observedDeaths). */
   deaths(): ObservedDeath[];
   /** How far the ground already seen reaches in each direction from the body, as one line (nearest new ground first). */
@@ -701,6 +705,14 @@ export function installPlaceMemory(bot: MemoryBot, options: { file?: string } = 
     digest(limit = 10) { return placesDigest(withoutRoute(), here(), dimension(), limit, memory.focus === 'dragon' ? { ensure: DRAGON_PLACES } : {}); },
     focus: null,
     lastDeath() { return describeLastDeath(memory.state, Date.now(), from()); },
+    eyeThrow(throwing) {
+      recordEyeThrow(memory.state, { ...throwing, atMs: Date.now(), dim: dimension().includes('nether') ? 'nether' : 'overworld' });
+      dirty = true;
+    },
+    eyeThrows() {
+      const where = dimension().includes('nether') ? 'nether' : 'overworld';
+      return (memory.state.eyeThrows ?? []).filter(one => one.dim === where);
+    },
     deaths() { return observedDeaths(memory.state, Date.now()); },
     unseen() { return describeSeenReach(seenReach(memory.state, here(), dimension())); },
     biomes() {
@@ -727,6 +739,7 @@ export function installPlaceMemory(bot: MemoryBot, options: { file?: string } = 
       const now = Date.now();
       for (const place of before.places) rememberPlace(memory.state, place, now);
       for (const death of before.deaths ?? []) recordDeath(memory.state, death);
+      for (const one of before.eyeThrows ?? []) recordEyeThrow(memory.state, one);
       for (const [where, columns] of Object.entries(before.seen ?? {})) {
         for (const column of columns) { const [chunkX, chunkZ] = column.split(',').map(Number); markSeen(memory.state, where, chunkX, chunkZ); }
       }
@@ -999,6 +1012,8 @@ export function installPlaceMemory(bot: MemoryBot, options: { file?: string } = 
     // 1113 N1: a new dimension begins a new way back (its origin is where the body stands a few ticks on: the gate it came by, or the respawn after a death there).
     if (routeDimension !== null && routeDimension !== dimension()) { routeOriginInTicks = 11; routeOriginNote = deathAwaitingRespawn ? ROUTE_RESPAWN : ROUTE_GATE; }
     routeDimension = dimension();
+    // In the End the stronghold has been found and used: the lines that led to it are done.
+    if (dimension().includes('the_end')) { delete memory.state.eyeThrows; dirty = true; }
     if (deathAwaitingRespawn) {
       deathAwaitingRespawn = false;
       // keepInventory: the pack comes back with the body, so nothing lies at the place of death.

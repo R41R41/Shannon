@@ -109,6 +109,8 @@ async function throwEye(ctx: StepContext): Promise<StepOutcome> {
     const how = flight.fate === 'dropped' ? `落ちて残る${flight.drop ? `#${flight.drop.id}${cellOf(flight.drop.at)}` : ''}`
       : flight.fate === 'shattered' ? '割れた' : flight.gone ? '落ちたか割れたか不明' : `${Math.round(EYE_WATCH_MS / 1000)}秒見ても消えず`;
     const report = eyeReportOf(flight, from);
+    // The line is kept with the world's places (not only in this act's result): the next task on the same world reads it again. A flight with no bearing (down) is no line.
+    if (report && !report.down) { try { (bot as any).placeMemory?.eyeThrow?.({ x: Math.round(origin.x * 10) / 10, z: Math.round(origin.z * 10) / 10, yawDeg: report.bearingDeg, flewM: report.flew, broke: report.broke }); } catch { /* the memory is not the act */ } }
     if (!report) return { ok: true, at: from, text: `目玉を${cellText(from)}で投げた: 横に${flight.flat.toFixed(1)}しか動かず、要塞は真下かすぐ近く。${how}。残り${kept}` };
     if (report.down) {
       return { ok: true, at: from, data: { eye: report }, text: `目玉を${cellText(from)}で投げた: 横に${flight.flat.toFixed(1)}しか動かず${(-flight.rise).toFixed(1)}落ちた=要塞はほぼ真下（終点${cellOf(flight.end)}）。${how}。残り${kept}` };

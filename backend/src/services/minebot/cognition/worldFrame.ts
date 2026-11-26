@@ -67,6 +67,14 @@ export function routeBackLine(bot: unknown): string | undefined {
   for (const i of dropOrder) { if (render(dropped).length <= ROUTE_BACK_MAX) break; dropped.add(i); }
   return render(dropped);
 }
+/** The eyes thrown in this world (from this dimension), oldest first, and the newest four as one line; empty when none were thrown. */
+export function eyeThrowsFacts(bot: unknown, now = Date.now()): { eyeThrows?: NonNullable<WorldObservation['eyeThrows']>; eyeThrowsLine?: string } {
+  const memory = (bot as { placeMemory?: { eyeThrows?(): NonNullable<WorldObservation['eyeThrows']> } } | undefined)?.placeMemory;
+  const throws = memory?.eyeThrows?.() ?? [];
+  if (!throws.length) return {};
+  const cells = throws.slice(-4).map(one => `(${Math.round(one.x)},${Math.round(one.z)}) 方位 ${Math.round(one.yawDeg)}° 飛 ${Math.round(one.flewM)}m ${one.broke ? '割れ' : '割れず'} ${Math.max(0, Math.round((now - one.atMs) / 60_000))}分前`);
+  return { eyeThrows: throws, eyeThrowsLine: `目の投げの記録: ${cells.join(' / ')}` };
+}
 /** The characters of world.routeBack the head reads (services/api minecraftLlmcLive routeField). */
 const ROUTE_BACK_MAX = 200;
 
@@ -571,6 +579,7 @@ export function captureWorldObservation(bot?: unknown, options: { threatReach?: 
       try { const camp = campSitesLines(observedBot); if (camp.length) out.campSites = camp; } catch { /* none */ }
       return out;
     })() : {}),
+    ...(() => { try { return eyeThrowsFacts(observedBot); } catch { return {}; } })(),
     ...(() => {
       try {
         const built = builtAroundStatus(observedBot);

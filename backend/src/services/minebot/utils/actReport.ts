@@ -112,6 +112,8 @@ const CLOSED: Record<string, string> = {
   roof_incomplete: '置けない', roof_failed: '置けない', no_site: '置けない', moved: '一歩ではない',
   occupied: '置けない', body_in_cell: '置けない', creature_in_cell: '置けない', nothing_to_set_against: '置けない', not_placed: '置けない',
   not_set: '置けない', already_filled: '置けない', not_poured: '置けない', not_lit: '置けない', not_filled: '置けない', no_floor: '足場が無い',
+  // 1127b: a heap thrown that the body could not walk away from (it takes it back): the walk away did not happen.
+  pickup_again: '一歩ではない',
   inventory_full: '満杯', threat_exposed: '見られる', protected: '守られた物', last_pickaxe_kept: '守られた物', lava_behind: '溶岩が流れ込む', footing: '足場が無い',
   timeout: '時間切れ', time_up: '時間切れ', reflex: '反射', interrupted_by_reflex: '反射', stop_if: 'stopIf',
   // eat (S1 lab 11/8): food still in the pack that did not go down in the wait is not '無い'.

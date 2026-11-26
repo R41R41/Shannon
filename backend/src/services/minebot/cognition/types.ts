@@ -208,6 +208,10 @@ export interface WorldObservation {
   lastDeath?: string;
   /** 1113 N1 (live body): the way back from the gate, from the stops of the gos that were done (placeMemory route_stop); the Nether, or three stops and more elsewhere. */
   routeBack?: string;
+  /** The eyes of ender thrown in this world, oldest first, at most 20 (placeMemory eyeThrows; they outlive a task, like routeBack). Absent when none; dropped once a portal frame is found or the End is entered. */
+  eyeThrows?: Array<{ x: number; z: number; yawDeg: number; flewM: number; broke: boolean; atMs: number; dim: 'overworld' | 'nether' }>;
+  /** The newest four of eyeThrows as one line: 目の投げの記録: (x,z) 方位 N° 飛 Mm 割れ|割れず K分前 … */
+  eyeThrowsLine?: string;
   /** 1113 N2 (live body, the Nether): the camp cells (at most 2) while a blaze spawner is within 24 m in sight, one line each, a roof first. */
   campSites?: string[];
   /** The deaths of the last day, newest last, as many as fit in 580 characters of JSON. */

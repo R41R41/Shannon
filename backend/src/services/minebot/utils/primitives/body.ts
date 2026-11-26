@@ -376,6 +376,9 @@ export async function drop(ctx: StepContext, args: DropArgs): Promise<StepOutcom
   }
   // The hole: the stacks are let fall, the cover goes on, and what lies where is read (the items are the body's own from then on: no pick-up of its own looks at them).
   let where = '';
+  // The body could not walk CLEAR_M off what it threw (water, a narrow shaft): the heap lies within its pickup reach and is taken back (1126 run 8: dirt 0 to 22). That is not a drop done.
+  let stayedNear = false;
+  const notClear = (text: string): StepOutcome => ({ ok: false, reason: 'pickup_again', text: `拾い直される（離れられなかった）: ${text}。投げた物は足元に残り、そこに居ると拾い直す。捨てるなら別の場所で（tidy・別の広い所）`, progress: progress() });
   if (opened) {
     const closed = await closeDropPit(ctx, opened, cap);
     stats.inside += closed.inside; stats.outside += closed.outside; stats.unverified += closed.unverified;
@@ -383,10 +386,12 @@ export async function drop(ctx: StepContext, args: DropArgs): Promise<StepOutcom
     if (closed.outside > 0) {
       const lying = closed.entities.filter((entity: any) => entity?.position).map((entity: any) => ({ x: Math.floor(entity.position.x), y: Math.floor(entity.position.y), z: Math.floor(entity.position.z) }));
       const away = await walkClear(ctx, lying);
+      if (!away.clear) stayedNear = true;
       if (away.words) where += `。穴から跳ねた分は ${away.words}`;
     } else if (closed.unverified === 0) where += '。拾い直さない';
     const back = returned();
     if (back.length) { takeBack(back); where += `。${backWords(back)}`; }
+    if (stayedNear) return notClear(`${done.join('、')}${where}${keptWords()}`);
     return { ok: true, text: `${done.join('、')}${where}${keptWords()}`, progress: progress() };
   }
   // Where the items lay: the item entities that were not there before. mineflayer keeps a thrown item where it was spawned (at the hand) until
@@ -411,6 +416,7 @@ export async function drop(ctx: StepContext, args: DropArgs): Promise<StepOutcom
         else if (args.toward === undefined) {
           // Near: the body walks off itself (a short go, nothing dug or laid) instead of telling the planner to.
           const away = await walkClear(ctx, landed.map(item => item.at));
+          stayedNear = !away.clear;
           where += `。近い（${TOSS_AWAY}m 未満）ので${away.words || '離れた'}`;
         } else where += `。近い（${TOSS_AWAY}m 未満）: 拾い直すなら歩いて拾う`;
       } else if (aim) where = `。${aim.replace(/。$/u, '')}（落ちた先は読めなかった）`;
@@ -434,6 +440,7 @@ export async function drop(ctx: StepContext, args: DropArgs): Promise<StepOutcom
         const lyingNow = Object.values(bot.entities ?? {}).filter((e: any) => e?.name === 'item' && e.position && bot.entity.position.distanceTo(e.position) <= 16)
           .map((e: any) => ({ x: Math.floor(e.position.x), y: Math.floor(e.position.y), z: Math.floor(e.position.z) }));
         const away = await walkClear(ctx, lyingNow);
+        stayedNear = !away.clear;
         if (away.words) where += `。再び投げて${away.words}`;
         for (const entry of plan) {
           const now = Math.max(0, entry.have - inventoryCount(bot, entry.item));
@@ -444,6 +451,7 @@ export async function drop(ctx: StepContext, args: DropArgs): Promise<StepOutcom
     } catch (error) { if (error instanceof StepStopped) throw error; }
   }
   // Continue contracts (1): the items thrown (counted from the pack), of the items asked (a kept last pickaxe is not asked).
+  if (stayedNear && args.toward === undefined) return notClear(`${done.join('、')}${where}${keptWords()}`);
   return { ok: true, text: `${done.join('、')}${where}${keptWords()}`, progress: progress() };
 }
 

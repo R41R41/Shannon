@@ -47,9 +47,20 @@ export interface DeathRecord {
   cleared?: boolean;
 }
 
+/**
+ * One thrown eye of ender, kept so that the lines of a triangulation outlive the task that threw them: a new task on the same world (the way back's
+ * route_stop is kept per world file the same way) reads them again and need not throw twice more (1126 run 8 began without the two lines run 7 had drawn).
+ * `x`, `z` are where the body stood, `yawDeg` the bearing of the flight (north 0, east 90: ActResult.eye.bearingDeg), `flewM` the horizontal flight.
+ */
+export interface EyeThrowRecord { x: number; z: number; yawDeg: number; flewM: number; broke: boolean; atMs: number; dim: 'overworld' | 'nether' }
+/** Throws kept as records; the oldest go first. */
+export const MAX_EYE_THROWS = 20;
+
 export interface PlaceMemoryState {
   version: 1;
   places: Place[];
+  /** The eyes thrown in this world, oldest first; dropped when a frame of the end portal is found or the End is entered (the stronghold is then known). */
+  eyeThrows?: EyeThrowRecord[];
   /** The last few deaths, newest last. */
   deaths?: DeathRecord[];
   /**
@@ -139,6 +150,8 @@ function nearestOfKind(state: PlaceMemoryState, sighting: Sighting, radius: numb
 export function rememberPlace(state: PlaceMemoryState, sighting: Sighting, now: number, from?: { dimension: string; position: PlacePosition },
   options: { later?: boolean; index?: PlaceIndex } = {}): Place {
   const position = { x: Math.floor(sighting.position.x), y: Math.floor(sighting.position.y), z: Math.floor(sighting.position.z) };
+  // A frame of the end portal is the stronghold found: the lines that led to it are no use any more.
+  if (sighting.kind === 'end_portal_frame') delete state.eyeThrows;
   // With an index, a column's dozens of sightings are each matched against their own kind, not against all 1,500 places.
   const known = nearestOfKind(state, { ...sighting, position }, mergeRadius(sighting.kind), options.index);
   if (known) {
@@ -198,6 +211,14 @@ export function makeRoom(state: PlaceMemoryState, now: number, from?: { dimensio
     gone.add(crowded.pop()!);
   }
   state.places = state.places.filter(place => !gone.has(place));
+}
+
+/** Notes a thrown eye; the newest MAX_EYE_THROWS are kept. */
+export function recordEyeThrow(state: PlaceMemoryState, throwing: EyeThrowRecord): EyeThrowRecord {
+  const throws = state.eyeThrows ??= [];
+  throws.push(throwing);
+  if (throws.length > MAX_EYE_THROWS) throws.splice(0, throws.length - MAX_EYE_THROWS);
+  return throwing;
 }
 
 /** Notes a death; the newest few are kept. */
@@ -619,6 +640,8 @@ export function parsePlaceMemory(value: unknown): PlaceMemoryState {
   const deaths = (Array.isArray(input.deaths) ? input.deaths : []).filter((death): death is DeathRecord => !!death && finite(death.at)
     && typeof death.dimension === 'string' && point(death.position) && finite(death.nearMs) && Array.isArray(death.lost)
     && death.lost.every(item => !!item && typeof item.name === 'string' && finite(item.count))).slice(-MAX_DEATHS);
+  const eyeThrows = (Array.isArray(input.eyeThrows) ? input.eyeThrows : []).filter((one): one is EyeThrowRecord => !!one && finite(one.x) && finite(one.z)
+    && finite(one.yawDeg) && finite(one.flewM) && typeof one.broke === 'boolean' && finite(one.atMs) && (one.dim === 'overworld' || one.dim === 'nether')).slice(-MAX_EYE_THROWS);
   const biomes: Record<string, Record<string, string>> = {};
   if (input.biomes && typeof input.biomes === 'object') {
     for (const [dimension, columns] of Object.entries(input.biomes)) {
@@ -627,7 +650,7 @@ export function parsePlaceMemory(value: unknown): PlaceMemoryState {
       if (kept.length) biomes[dimension] = Object.fromEntries(kept.slice(-MAX_BIOME_COLUMNS));
     }
   }
-  return { version: 1, places: places.slice(-MAX_PLACES), ...(deaths.length ? { deaths } : {}), ...(Object.keys(seen).length ? { seen } : {}),
+  return { version: 1, places: places.slice(-MAX_PLACES), ...(deaths.length ? { deaths } : {}), ...(eyeThrows.length ? { eyeThrows } : {}), ...(Object.keys(seen).length ? { seen } : {}),
     ...(Object.keys(biomes).length ? { biomes } : {}) };
 }
 
