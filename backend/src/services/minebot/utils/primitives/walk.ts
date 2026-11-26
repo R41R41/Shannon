@@ -29,6 +29,8 @@ const STUCK_MS = 4000;
 const NO_PROGRESS_M = 0.5;
 /** Run 5 (2026-11-11): feet in flowing water and no headway for this long is stuck, whatever the walk's own limit (a current does not let go in 4 s, and a short `seconds` ended the act before the stuck branch). */
 const WET_STUCK_MS = 1500;
+/** A walk (not a go's legs, which mend their own) whose body stays within LOITER_M of one spot this long is stuck, however much it moves about in it. */
+const LOITER_M = 4, LOITER_MS = 10_000;
 const MAX_DROP = MAX_FALL;
 /** How far along the straight line a stopped walk is read for what stopped it. */
 const SCAN_CELLS = 24;
@@ -287,6 +289,7 @@ export async function goWith(ctx: StepContext, goal: any, timeoutMs: number, not
   bot.on?.('diggingCompleted', onDug);
   bot.on?.('physicsTick', checkMagma);
   let last = bot.entity.position.clone(), lastMoveAt = Date.now(), stuck = false, crossed = false;
+  let anchor = bot.entity.position.clone(), anchorAt = Date.now();
   const dimension0 = dimensionOf(bot);
   const watch = setInterval(() => {
     // A portal entered on the way carries the body off: the walk is over there (mb-llmc-cand 4), not stuck nor failed.
@@ -299,6 +302,10 @@ export async function goWith(ctx: StepContext, goal: any, timeoutMs: number, not
     const headway = options.onGround
       ? Math.hypot(now.x - last.x, now.z - last.z) >= NO_PROGRESS_M || (bot.entity?.onGround !== false && Math.abs(now.y - last.y) >= NO_PROGRESS_M)
       : now.distanceTo(last) >= NO_PROGRESS_M;
+    // The 0.5 m test above is against the last point that counted, so a body swimming back and forth in a current (1126 run 7: a furnace take over 70 m of deep
+    // water, resets every 3.5 s, 107 s inside a 3 m box) always moves enough and is never stuck. Not leaving a 4 m circle for 10 s is (LOITER_M, LOITER_MS).
+    if (options.busy?.() || now.distanceTo(anchor) >= LOITER_M) { anchor = now.clone(); anchorAt = Date.now(); }
+    else if (!options.onGround && Date.now() - anchorAt >= LOITER_MS) { stuck = true; try { bot.pathfinder.stop(); bot.pathfinder.setGoal(null); } catch { /* stopped below */ } return; }
     if (headway || options.busy?.()) { last = now.clone(); lastMoveAt = Date.now(); return; }
     const stuckAfter = options.stuckMs ?? STUCK_MS;
     if (Date.now() - lastMoveAt >= (flowingAt(bot, feetCell(bot)) ? Math.min(stuckAfter, WET_STUCK_MS) : stuckAfter)) { stuck = true; try { bot.pathfinder.stop(); bot.pathfinder.setGoal(null); } catch { /* stopped below */ } }

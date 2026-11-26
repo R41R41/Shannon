@@ -16,6 +16,8 @@ const log = createLogger('Minebot:PlaceMemory');
 export const ROUTE_STOP = 'route_stop';
 /** The most stops kept per dimension. */
 export const ROUTE_STOPS_KEPT = 12;
+/** Stops of the way closer than this (metres, in 3D) are folded into one (see PlaceMemory.routeStop). */
+export const ROUTE_MERGE_M = 8;
 /** The note of the first stop when the body came into the dimension by a gate (a respawn after a death is noted as such: no gate stands there). */
 export const ROUTE_GATE = 'ゲート', ROUTE_RESPAWN = 'リスポーン';
 
@@ -673,8 +675,18 @@ export function installPlaceMemory(bot: MemoryBot, options: { file?: string } = 
     },
     routeStop(position, dug = 0, note) {
       const where = dimension(), now = Date.now();
-      rememberPlace(memory.state, { kind: ROUTE_STOP, dimension: where, position, count: Math.max(0, Math.round(dug)), ...(note ? { note } : {}) }, now, from());
-      const mine = memory.state.places.filter(place => place.kind === ROUTE_STOP && place.dimension === where).sort((a, b) => a.firstSeenAt - b.firstSeenAt);
+      const placed = rememberPlace(memory.state, { kind: ROUTE_STOP, dimension: where, position, count: Math.max(0, Math.round(dug)), ...(note ? { note } : {}) }, now, from());
+      let mine = memory.state.places.filter(place => place.kind === ROUTE_STOP && place.dimension === where).sort((a, b) => a.firstSeenAt - b.firstSeenAt);
+      // Stops that pile up within ROUTE_MERGE_M of each other (a go's landings around one spot: ore gathered at the camp, a fight, a pickup) are one stop: the older
+      // ones are folded into the newest (their dug cells added), so a spot's dozen landings do not push the real way (1126 run 7: the way back's far points were gone
+      // by the time it was needed). The first stop (the gate) is never folded away.
+      const near = mine.filter((place, i) => i > 0 && place !== placed && Math.hypot(place.position.x - placed.position.x, place.position.y - placed.position.y, place.position.z - placed.position.z) < ROUTE_MERGE_M);
+      if (near.length && mine[0] !== placed) {
+        placed.count = (placed.count ?? 0) + near.reduce((sum, place) => sum + (place.count ?? 0), 0);
+        const folded = new Set(near);
+        forgetPlaces(memory.state, place => folded.has(place));
+        mine = mine.filter(place => !folded.has(place));
+      }
       // The gate (the first stop, from the arrival) is the end of the way back and is never the one given up: the oldest after it go (the blaze fights' and pickups' gos
       // at a spawner filled the twelve and pushed the gate and the way out from it away).
       const gateKept = mine[0]?.note === ROUTE_GATE ? 1 : 0;

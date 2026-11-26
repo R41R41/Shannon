@@ -44,11 +44,11 @@ describe('N1: placeMemory keeps the stops per dimension, the latest 12, and begi
   }
   it('orders them from the gate on, drops the oldest beyond 12, and leaves them out of the digest, the map and an unspecific recall', () => {
     const bot = body();
-    for (let n = 0; n < 15; n++) { vi.setSystemTime(1_000_000 + n * 1000); bot.placeMemory.routeStop({ x: n * 5, y: 64, z: 0 }, n); }
+    for (let n = 0; n < 15; n++) { vi.setSystemTime(1_000_000 + n * 1000); bot.placeMemory.routeStop({ x: n * 10, y: 64, z: 0 }, n); }
     const stops = bot.placeMemory.routeStops();
     expect(stops).toHaveLength(12);
-    expect(stops[0]).toMatchObject({ x: 15, dug: 3 });
-    expect(stops[11]).toMatchObject({ x: 70, dug: 14 });
+    expect(stops[0]).toMatchObject({ x: 30, dug: 3 });
+    expect(stops[11]).toMatchObject({ x: 140, dug: 14 });
     expect(Object.keys(bot.placeMemory.digest(10))).not.toContain('route_stop');
     expect(bot.placeMemory.map()).not.toContain('route_stop');
     expect(bot.placeMemory.recall().some((place: any) => place.kind === 'route_stop')).toBe(false);
@@ -61,12 +61,12 @@ describe('N1: placeMemory keeps the stops per dimension, the latest 12, and begi
     bot.game.dimension = 'minecraft:the_nether'; bot.entity.position = new Vec3(100.5, 70, 100.5);
     bot.emit('spawn');
     for (let i = 0; i < 12; i++) bot.emit('physicsTick');
-    for (let n = 1; n <= 15; n++) { vi.setSystemTime(2_000_000 + n * 1000); bot.placeMemory.routeStop({ x: 100 + n * 5, y: 70, z: 100 }, 0); }
+    for (let n = 1; n <= 15; n++) { vi.setSystemTime(2_000_000 + n * 1000); bot.placeMemory.routeStop({ x: 100 + n * 10, y: 70, z: 100 }, 0); }
     const stops = bot.placeMemory.routeStops();
     expect(stops).toHaveLength(12);
     expect(stops[0]).toMatchObject({ x: 100, note: 'ゲート' });
-    expect(stops[1]).toMatchObject({ x: 125 });
-    expect(stops[11]).toMatchObject({ x: 175 });
+    expect(stops[1]).toMatchObject({ x: 150 });
+    expect(stops[11]).toMatchObject({ x: 250 });
     bot.emit('death');
     bot.game.dimension = 'minecraft:overworld'; bot.entity.position = new Vec3(12.5, 64, 12.5);
     bot.emit('spawn');
@@ -92,6 +92,39 @@ describe('N1: placeMemory keeps the stops per dimension, the latest 12, and begi
     // The Nether's are still there until it is entered again.
     bot.game.dimension = 'minecraft:the_nether';
     expect(bot.placeMemory.routeStops()).toHaveLength(2);
+  });
+});
+
+describe('stops that pile up within 8 m are one stop (1126 run 7)', () => {
+  const body = () => {
+    const bot: any = Object.assign(new EventEmitter(), { username: 'Shannon', health: 20, game: { dimension: 'minecraft:overworld' }, entity: { position: new Vec3(0.5, 64, 0.5) },
+      registry: { blocksByName: {} }, inventory: { slots: [] }, entities: {}, blockAt: (p: Vec3) => ({ name: 'air', position: p }) });
+    installPlaceMemory(bot);
+    bot.emit('spawn');
+    bot.game.dimension = 'minecraft:the_nether';
+    bot.emit('spawn');
+    return bot;
+  };
+  it('folds the landings around one spot into the newest, adds their dug cells, and keeps the far points of the way and the first stop', () => {
+    vi.setSystemTime(3_000_000);
+    const bot = body();
+    for (let i = 0; i < 12; i++) bot.emit('physicsTick');
+    const at = (n: number, x: number, z: number, dug = 0) => { vi.setSystemTime(3_000_000 + n * 1000); bot.placeMemory.routeStop({ x, y: 64, z }, dug); };
+    at(1, 30, 0, 1); at(2, 60, 0, 2);
+    // ten landings around the camp, 90 m out, none farther than 8 m from the one before
+    for (let k = 0; k < 10; k++) at(3 + k, 90 + (k % 3) * 3, 2 * (k % 4), 1);
+    const stops = bot.placeMemory.routeStops();
+    expect(stops.map((s: any) => s.x)).toEqual([0, 30, 60, 90]);
+    expect(stops[3]).toMatchObject({ dug: 10 });
+  });
+  it('keeps points 8 m or more apart, and 3D distance counts (a shaft is not folded)', () => {
+    vi.setSystemTime(4_000_000);
+    const bot = body();
+    for (let i = 0; i < 12; i++) bot.emit('physicsTick');
+    bot.placeMemory.routeStop({ x: 20, y: 64, z: 0 }, 0);
+    bot.placeMemory.routeStop({ x: 20, y: 50, z: 0 }, 0);
+    bot.placeMemory.routeStop({ x: 28, y: 50, z: 0 }, 0);
+    expect(bot.placeMemory.routeStops().map((s: any) => [s.x, s.y])).toEqual([[0, 64], [20, 64], [20, 50], [28, 50]]);
   });
 });
 
