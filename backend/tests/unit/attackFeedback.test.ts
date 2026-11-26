@@ -92,6 +92,11 @@ it('names the wall between when a chase cannot close in (S1 lab 11/8: a reflex-b
 it("words an eat whose food did not go down as 時間切れ, not 無い (S1 lab 11/8: 7 cooked_beef left, told 無い)", () => {
   expect(closedWord('not_eaten')).toBe('時間切れ');
   expect(closedWord('missing_item')).toBe('無い');
+  // end1126b: the roof camp's stops were read as 無い, like "no way".
+  expect(closedWord('enderman_not_visible')).toBe('届かない');
+  expect(closedWord('support_not_removed')).toBe('掘れない');
+  expect(closedWord('roof_incomplete')).toBe('置けない');
+  expect(closedWord('moved')).toBe('一歩ではない');
 });
 
 it('stops chasing a blaze 10 m from where the chase began, and keeps after a wither skeleton (end1108h16: a chase and shots took her 15 to 36 m off the spawner)', async () => {

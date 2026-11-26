@@ -549,7 +549,12 @@ async function fightWatched(ctx: StepContext, args: FightArgs): Promise<StepOutc
     return { ...last, text: `${chainedKills(kills)}${tail}${watch}` };
   }
   if (!notes.length) return out;
-  return { ...out, text: `${out.text}（${notes.join('→')}。最初の止まり: ${first.text.slice(0, 80)}）` };
+  // The watch's words come right after the stop's own start, ahead of the long way-on hint a line cut would take first; the first stop is not told
+  // again when it is this one.
+  const prefix = /^fight 止まった [a-z_]+: /u.exec(out.text)?.[0];
+  if (out === first && prefix) return { ...out, text: `${prefix}${notes.join('→')}。${out.text.slice(prefix.length)}` };
+  if (out === first) return { ...out, text: `${out.text}（${notes.join('→')}）` };
+  return { ...out, text: `${out.text}（${notes.join('→')}。最初の止まり: ${(first.cause ?? first.text).slice(0, 80)}）` };
 }
 /**
  * A hostile kind named (not an enderman, not an id): a kill with seconds left fights the next one of that kind within the range, as the head asked
@@ -661,7 +666,9 @@ async function fightOnce(ctx: StepContext, args: FightArgs): Promise<StepOutcome
   let hiddenEyes: string | null = null;
   const target = pickTarget();
   // Endermen about, none with its eyes in sight (S6, 11/5, c1 lab: four fights in a row stared 8 s each at one behind the nylium): said at once, before any roof is laid.
-  if (!target && hiddenEyes) return { ...none('enderman_not_visible', `${sightSiteHint(bot)}。${hiddenEyes}`), code: 'enderman_not_visible' };
+  if (!target && hiddenEyes) // The deciding words (which endermen, how far, what hides the eyes) go in the stop's root (`元:`), which the line puts first and keeps whole: the
+  // line is cut at 160 and the way-on hint, long and first, used to push them out (end1126b: 「道が無い」と区別がつかなかった).
+  if (!target && hiddenEyes) return { ...none('enderman_not_visible', `${sightSiteHint(bot)}。${hiddenEyes}`, hiddenEyes), code: 'enderman_not_visible' };
   // Continue contracts (1, decision 4): a creature named by its id that the body saw die a moment ago is already dead; one that is not there and was not seen to die is not found.
   const askedId = creatureIdOf(wanted);
   if (askedId !== null) { const dead = alreadyDead(bot, askedId, target); if (dead) return dead; }

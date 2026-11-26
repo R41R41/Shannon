@@ -106,6 +106,10 @@ const CLOSED: Record<string, string> = {
   eyes_not_visible: '届かない',
   // end1109p05: an angry enderman that does not come up to the roof (15 stops) and a roof not done in time (3) both read 無い, which says nothing.
   enderman_did_not_arrive: '届かない', build_stalled: '時間切れ',
+  // end1126b (11/26): the roof camp's and fight's other stops read 無い too ("(x,y,z) 無い ×2"), which the head could not tell from "no way". Existing words only.
+  enderman_not_visible: '届かない', not_provoked: '届かない',
+  support_not_removed: '掘れない', support_changed: '掘れない', support_unsafe: '掘れない',
+  roof_incomplete: '置けない', roof_failed: '置けない', no_site: '置けない', moved: '一歩ではない',
   occupied: '置けない', body_in_cell: '置けない', creature_in_cell: '置けない', nothing_to_set_against: '置けない', not_placed: '置けない',
   not_set: '置けない', already_filled: '置けない', not_poured: '置けない', not_lit: '置けない', not_filled: '置けない', no_floor: '足場が無い',
   inventory_full: '満杯', threat_exposed: '見られる', protected: '守られた物', last_pickaxe_kept: '守られた物', lava_behind: '溶岩が流れ込む', footing: '足場が無い',

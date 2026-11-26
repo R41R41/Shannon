@@ -1,6 +1,7 @@
 import { EventEmitter } from 'node:events';
 import { Vec3 } from 'vec3';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { stoppedLine } from '../../src/services/minebot/utils/actReport.js';
 import { fight, noteStuckAngry, watchesOnAfter } from '../../src/services/minebot/utils/primitives/fight.js';
 
 // end1108h29 (11/8): 39 of 73 fights came back to the head at once (enderman_not_visible / not_visible) while the body stood under a finished
@@ -38,6 +39,21 @@ describe('fight target=enderman under a roof waits for eyes to come into sight',
     expect(out.ok).toBe(false);
     expect((out as any).reason).toBe('enderman_not_visible');
     expect(out.text).toMatch(/屋根の下で [56]\.\d 秒見張ったが、目の見える個体は来なかった/u);
+  });
+
+  // end1126b (11/26): the line the head reads is cut at 160 and the deciding words (which one, how far, what hides it) and the watch's note were at its end.
+  it('the stop line the head reads keeps what hides the eyes and the watch note, with the closed word 届かない', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const bot = body(false);
+    const running = fight(ctx(bot) as any, { target: 'enderman', seconds: 12 } as any);
+    await vi.advanceTimersByTimeAsync(10_000);
+    const out = await running;
+    const line = stoppedLine(out.reason, out.text, undefined, out.cause);
+    expect(line.startsWith('届かない')).toBe(true);
+    expect(line.length).toBeLessThanOrEqual(260);
+    expect(line).toMatch(/最寄りの #7 も [\d.]+m 先で目が隠れている、間に \(6,\d+,0\) warped_stem/u);
+    expect(line).toMatch(/その場で [56]\.\d 秒見張ったが/u);
+    expect(out.text.match(/最初の止まり/gu)).toBeNull();
   });
 
   // end1108h31: 32 of 43 such stops came right after go to a roof site where no roof stood yet; the watch now runs there too.

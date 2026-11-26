@@ -694,7 +694,7 @@ export class EndermanCamp {
           if (!block || (block.boundingBox === 'block' && block.name !== support.name)) return this.failure('roof_failed', 'support_changed', '仮の柱が変化したため撤去を止めた', support.cell);
           if (block.boundingBox === 'block') {
             if (angry) return this.failure('roof_failed', 'support_unsafe', '敵対中は仮の柱を掘らない', support.cell);
-            const removed = await removeRoofSupport(this.ctx, this.cell, support.cell, live, this.began + BUILD_MS);
+            const removed = await removeRoofSupport(this.ctx, this.cell, support.cell, live, this.began + BUILD_MS, support.name);
             if (!removed.ok) return this.failure('roof_failed', 'support_not_removed', `仮の柱を外せない: ${removed.text}`, support.cell);
             this.observation.supportsRemoved++;
           }

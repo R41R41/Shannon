@@ -6,8 +6,8 @@ import { reflexHeld } from './floorReflexes.js';
 import { dig } from './primitives/dig.js';
 import { cellText, guard, stopped, wait, type StepContext, type StepOutcome } from './primitives/common.js';
 
-/** Only the body's own temporary block. Never bypass dig's visibility check or leave the protected centre cell. */
-export async function removeRoofSupport(ctx: StepContext, anchor: Cell3, support: Cell3, live: any, buildDeadline: number): Promise<StepOutcome> {
+/** Only the body's own temporary block (supportName: what the camp laid there; netherrack in the Nether). Never bypass dig's visibility check or leave the protected centre cell. */
+export async function removeRoofSupport(ctx: StepContext, anchor: Cell3, support: Cell3, live: any, buildDeadline: number, supportName = 'cobblestone'): Promise<StepOutcome> {
   const bot = ctx.bot, until = Math.min(ctx.deadline, buildDeadline, Date.now() + 1_800);
   const sight = (p: Cell3) => blockInSight(bodyReader(bot), eyeOf(p), support);
   const failure = (why: string) => {
@@ -41,7 +41,7 @@ export async function removeRoofSupport(ctx: StepContext, anchor: Cell3, support
         return failure('撤去の微動に必要な中央の床・立ち位置・非敵対を確認できない');
       }
       if (Date.now() >= until) return failure('既存の建築期限内に仮柱の見える位置へ寄れなかった');
-      if (read(support.x, support.y, support.z)?.name !== 'cobblestone') return failure('撤去する仮柱が変化した');
+      if (read(support.x, support.y, support.z)?.name !== supportName) return failure('撤去する仮柱が変化した');
       if (sight(at).visible) return await dig(ctx, { at: [support], collect: false });
       if (!to) return failure('中央の各軸±0.16mにも見える位置が無い。柱を残したまま戦闘へ進まない');
       const turned = await guard(ctx, Promise.resolve(bot.lookAt(new Vec3(to.x, at.y + 1.62, to.z), true)), 300);

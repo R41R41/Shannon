@@ -143,6 +143,16 @@ describe('temporary roof support visibility', () => {
     expect(f.controls).toMatchObject({ forward: false, sneak: false, jump: false, sprint: false });
   });
 
+  it('removes a support of the material the camp laid (netherrack in the Nether), and still refuses one that changed', async () => {
+    const f = fixture({ '-1,1,0': 'netherrack' });
+    expect((await removeRoofSupport(f.ctx, { x: 0, y: 0, z: 0 }, { x: -1, y: 1, z: 0 }, f.live, f.ctx.deadline, 'netherrack')).ok).toBe(true);
+    expect(dig).toHaveBeenCalledOnce();
+    const g = fixture({ '-1,1,0': 'netherrack' });
+    const refused = await removeRoofSupport(g.ctx, { x: 0, y: 0, z: 0 }, { x: -1, y: 1, z: 0 }, g.live, g.ctx.deadline);
+    expect(refused.ok).toBe(false);
+    expect(refused.text).toContain('撤去する仮柱が変化した');
+  });
+
   it('does not move when the same support is already visible', async () => {
     const f = fixture({ '-1,1,0': 'cobblestone' });
     expect((await removeRoofSupport(f.ctx, { x: 0, y: 0, z: 0 }, { x: -1, y: 1, z: 0 }, f.live, f.ctx.deadline)).ok).toBe(true);
