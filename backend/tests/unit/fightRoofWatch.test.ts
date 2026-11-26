@@ -148,3 +148,76 @@ describe("the kind's fight watches on after an angry one that did not come", () 
     expect(out.text).not.toContain('秒見張');
   });
 });
+
+// 11/26 (5th run): fight target=enderman stood 181 s over an angry #41 five below in a pit (box 3.7-4.5 m, inside STUCK_FAR_M): 0 blows, no mark, no early stop.
+describe('an angry enderman STUCK_BELOW or more below the feet, inside the box distance of a far one', () => {
+  afterEach(() => { vi.useRealTimers(); });
+  // The body on a floor at y=68 (feet 69); the enderman at its pit's bottom 5 below, 2 m off the floor's edge (a clear line down the side).
+  function pit(feetY = 69) {
+    const bot = body(false);
+    const base = bot.blockAt;
+    bot.blockAt = (p: Vec3) => {
+      const at = p.floored();
+      if ((at.y === feetY - 1 || at.y === feetY + 2) && Math.abs(at.x) <= 1 && Math.abs(at.z) <= 1) return { name: at.y === feetY + 2 ? 'cobblestone' : 'netherrack', boundingBox: 'block', position: at };
+      if (at.x === 6) return { name: 'air', boundingBox: 'empty', position: at };
+      return base(p);
+    };
+    const sword = { name: 'iron_sword', type: 1, count: 1, slot: 36 };
+    bot.heldItem = sword;
+    Object.assign(bot, { lookAt: async () => {}, look: async () => {}, setControlState: () => {}, clearControlStates: () => {}, swingArm: () => {}, attack: () => {}, setQuickBarSlot: () => {}, equip: async () => {}, getControlState: () => false, pathfinder: { stop: () => {}, setGoal: () => {}, isMoving: () => false } });
+    bot.inventory = { items: () => [sword, { name: 'netherrack', type: 2, count: 64, slot: 37 }], slots: new Array(46).fill(null) };
+    bot.entity.position = new Vec3(0.5, feetY, 0.5);
+    bot.entities[7].position = new Vec3(0.5, feetY - 5, 2.5);
+    bot.entities[7].metadata = [0, null, true, false];
+    return bot;
+  }
+  const run = async (bot: any, args: any, ms: number) => {
+    const t0 = Date.now();
+    const running = fight(ctx(bot) as any, args).then(out => Object.assign(out, { tookMs: Date.now() - t0 }));
+    await vi.advanceTimersByTimeAsync(ms);
+    await vi.advanceTimersByTimeAsync(130_000);
+    return running;
+  };
+
+  it('(a) 0 blows, angry, 15 s without the step shrinking: enderman_did_not_arrive, and it is marked', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const bot = pit();
+    const out: any = await run(bot, { target: 'enderman', seconds: 120 }, 24_000);
+    expect(out.reason).toBe('enderman_did_not_arrive');
+    expect(out.tookMs).toBeGreaterThanOrEqual(15_000);
+    expect(out.tookMs).toBeLessThan(18_000);
+    expect(out.text).toContain('足元より 5 下');
+  });
+
+  it('(b) after the mark, target=enderman does not pick the same one (nothing else in sight: not visible at once)', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const bot = pit();
+    const first: any = await run(bot, { target: 'enderman', seconds: 120 }, 24_000);
+    expect(first.reason).toBe('enderman_did_not_arrive');
+    const second: any = await run(bot, { target: 'enderman', seconds: 60 }, 3_000);
+    expect(second.tookMs).toBeLessThan(3_000);
+    expect(second.reason).not.toBe('limit_time');
+    expect(second.text).not.toContain('は選ばない（そこに居る間');
+  });
+
+  it('(c) at the same height and inside 4.5 m, an angry one is not cut short', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const bot = pit(64);
+    bot.entities[7].position = new Vec3(0.5, 64, 3.9);
+    const out: any = await run(bot, { target: 'enderman', seconds: 30 }, 40_000);
+    expect(out.reason).toBe('limit_time');
+  });
+
+  it('(d) its box distance swinging 3.7-9.4 m does not reset the clock', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const bot = pit();
+    const t0 = Date.now();
+    const running = fight(ctx(bot) as any, { target: 'enderman', seconds: 120 } as any).then(out => Object.assign(out, { tookMs: Date.now() - t0 }));
+    const zs = [2.5, 9.5, 5.5, 8.5, 2.5, 7.5];
+    for (let i = 0; i < 30; i++) { bot.entities[7].position = new Vec3(0.5, 64, zs[i % zs.length]); await vi.advanceTimersByTimeAsync(1_000); }
+    await vi.advanceTimersByTimeAsync(130_000);
+    const out: any = await running;
+    expect(out.tookMs).toBeLessThan(18_000);
+    expect(out.reason).toBe('enderman_did_not_arrive');
+  });
+});
