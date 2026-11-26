@@ -87,7 +87,7 @@ describe('melee pillar clearance uses the physical body footprint', () => {
     }
   });
 
-  it('keeps the clearance work bounded to the overlapped columns and original height range', () => {
+  it('keeps the clearance work bounded to the columns within two metres and the original height range', () => {
     const f = fixture(41.1);
     f.position.x = 111.1;
     const read = f.bot.blockAt;
@@ -101,8 +101,9 @@ describe('melee pillar clearance uses the physical body footprint', () => {
       return read(p);
     };
     expect(f.choose()).toMatchObject({ kind: 'pillar', n: 3 });
-    expect(above.length).toBeLessThanOrEqual(12); // Four columns, last three of the original four height layers.
-    expect(new Set(above.map(p => `${p.x},${p.z}`)).size).toBe(4);
-    expect(above.every(p => p.x >= 110 && p.x <= 111 && p.z >= 40 && p.z <= 41 && p.y <= 72)).toBe(true);
+    // The footprint's four columns (last three of the original four height layers) and the standing-height read of the columns within two
+    // metres (the neighbouring ground a pillar must out-top); nothing further out, nothing higher than the original range.
+    expect(above.length).toBeLessThanOrEqual(130);
+    expect(above.every(p => p.x >= 108 && p.x <= 113 && p.z >= 38 && p.z <= 43 && p.y <= 72)).toBe(true);
   });
 });
