@@ -36,7 +36,12 @@ export function routeBackLine(bot: unknown): string | undefined {
   const dimension = String((bot as { game?: { dimension?: unknown } } | undefined)?.game?.dimension ?? 'overworld');
   if (!dimension.includes('the_nether') && stops.length < 3) return undefined;
   const dug = stops.reduce((sum, stop) => sum + stop.dug, 0);
-  const cells = stops.map(stop => `(${stop.x},${stop.y},${stop.z})`);
+  // Each stop after the first says how far it is from the first (the gate), flat: the stops are the landings of every go in time order, so the ones of a
+  // walk back toward the gate are in it too, and the head read them as the way out and walked them backwards (1126 run 4: 186 m the wrong way, then back).
+  // Only the distance is said; the order and the list are not touched (the reading is the head's).
+  const anchor = stops[0]!;
+  const distanceTo = anchor.note === ROUTE_RESPAWN ? 'リスポーンまで' : anchor.note === ROUTE_GATE ? 'ゲートまで' : '最初の点まで';
+  const cells = stops.map((stop, i) => `(${stop.x},${stop.y},${stop.z})${i ? `[${distanceTo}${Math.round(Math.hypot(stop.x - anchor.x, stop.z - anchor.z))}m]` : ''}`);
   // The first stop is a gate only when the body came in by one (placeMemory notes it on the dimension change), in either dimension: a body that began in the Nether
   // (a trial's start) has an unnoted first stop, and saying it as a gate sent the head back to a portal that was never there (1115b c1, d0375・d0472・d0498).
   const first = stops[0]!.note;
@@ -373,8 +378,12 @@ export function captureWorldObservation(bot?: unknown, options: { threatReach?: 
         // they leave her alone until struck (a piglin: while she wears gold). Rig end1109f01: an unprovoked zombified piglin
         // came 5 m near, cut the act as an urgent hostile and stood in the threats, so the decision struck it, its whole
         // group answered and she died. Such a one is 'neutral' here: among the creatures, not the threats.
-        const kind = registryKind === 'hostile' && NEUTRAL_UNTIL_STRUCK.includes(String(entity.name ?? '').toLowerCase())
-          && !isThreatEntity(entity as never, registryKind, Date.now(), observedBot as never) ? 'neutral' : registryKind;
+        // The game files a hoglin as an "animal" and a ghast, magma cube, slime and phantom as a "mob": none was a threat to the head (1126 run 4: four hoglins at
+        // 8-12 m, the threats held only piglins, the head stepped toward them and died). The same rule says it, by the name table: such a one is 'hostile' here.
+        const neutralUntilStruck = NEUTRAL_UNTIL_STRUCK.includes(String(entity.name ?? '').toLowerCase());
+        const threat = isThreatEntity(entity as never, registryKind, Date.now(), observedBot as never);
+        const kind = registryKind === 'hostile' && neutralUntilStruck && !threat ? 'neutral'
+          : registryKind !== 'hostile' && !neutralUntilStruck && threat && entity.type !== 'player' ? 'hostile' : registryKind;
         // A hostile with rock all round between it and the body: near, but it can neither see nor get here. Within SIGHT_RANGE every
         // hostile is said both ways: run 18's fast decisions twice set out to fight zombies behind a wall, with nothing in the
         // observation to tell them from the ones in the open (only the sealed ones were marked).
