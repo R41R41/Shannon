@@ -168,12 +168,39 @@ export function magmaUnderFeet(body: LavaBody): Vec3 | null {
 }
 
 /**
+ * Whether any part of the body's box touches lava, though the client's own swim test (entity.isInLava) says no. prismarine-physics
+ * tests a box shrunk by 0.1 on each side and by 0.4 top and bottom, while the server hurts and sets alight a body for any overlap
+ * over about a thousandth: a body stood 0.06 into a lake's edge was burnt to death with isInLava false throughout (paid run, the
+ * Nether). The four corners of the footprint (just inside its 0.3 half-width) are read at the cell of the feet and the one above;
+ * at the cell of the feet a flowing level is only as high as its surface (a level 7 is a ninth of a cell), so a body standing on
+ * a slab over thin lava does not count.
+ */
+export function touchesLava(body: LavaBody): boolean {
+  const position = body.entity?.position;
+  if (!position) return false;
+  const feetY = Math.floor(position.y + 0.01);
+  for (const dy of [0, 1]) {
+    for (const [dx, dz] of [[-0.299, -0.299], [0.299, -0.299], [-0.299, 0.299], [0.299, 0.299]]) {
+      let block: any = null;
+      try { block = body.blockAt(new Vec3(Math.floor(position.x + dx), feetY + dy, Math.floor(position.z + dz))); } catch { continue; }
+      if (!isLava(block)) continue;
+      if (dy === 1) return true;
+      const level = Number(block.metadata ?? block.level);
+      // Level 0 is a source (just under a cell), 1-7 flowing, 8 and up falling (a full cell).
+      const height = !Number.isFinite(level) || level >= 8 ? 1 : level === 0 ? 8 / 9 : (8 - level) / 9;
+      if (position.y < feetY + height - 0.001) return true;
+    }
+  }
+  return false;
+}
+
+/**
  * The way out of lava: the cells the body's feet pass through to the nearest
  * place it can stand clear of it (both its cells free of lava, something
  * solid or water under them that is not lava). Null when the body is not in
  * lava's reach of such a place.
  */
-export function routeOutOfLava(world: LavaWorld, position: Vec3, options: { offMagma?: boolean } = {}): Vec3[] | null {
+export function routeOutOfLava(world: LavaWorld, position: Vec3, options: { offMagma?: boolean; avoidLava?: boolean } = {}): Vec3[] | null {
   const start = new Vec3(Math.floor(position.x), Math.floor(position.y + 0.2), Math.floor(position.z));
   const at = (cell: Vec3) => world.blockAt(cell);
   const fits = (feet: Vec3) => passable(at(feet)) && passable(at(feet.offset(0, 1, 0)));
@@ -199,7 +226,8 @@ export function routeOutOfLava(world: LavaWorld, position: Vec3, options: { offM
       if (Math.abs(next.x - start.x) > REACH || Math.abs(next.y - start.y) > REACH || Math.abs(next.z - start.z) > REACH) continue;
       if (cameFrom.has(key(next))) continue;
       let free = false;
-      try { free = fits(next); } catch { free = false; }
+      // A body at a lake's edge is walked away from it, never through it.
+      try { free = fits(next) && !(options.avoidLava && (isLava(at(next)) || isLava(at(next.offset(0, 1, 0))))); } catch { free = false; }
       if (!free) continue;
       cameFrom.set(key(next), cell);
       queue.push(next);
@@ -221,7 +249,7 @@ interface ReflexBody extends LavaBody {
 }
 export interface LavaReflexState {
   /** Lava or fire only: the body is taken (a lease, the keys each tick). Magma never sets it (MagmaState). */
-  engaged: boolean; engagements: number; clearTicks: number; in?: 'lava' | 'fire';
+  engaged: boolean; engagements: number; clearTicks: number; in?: 'lava' | 'edge' | 'fire';
   /** The putting out of fire: one at a time, and given up on after PUNCH_FAILURES_MAX failures or PUNCH_EPISODE_MS of the same fire. */
   punch?: { running: boolean; startedAt: number; failures: number; episodeStart: number; lastFireAt: number };
   magma?: MagmaState;
@@ -319,13 +347,16 @@ export function lavaReflexTick(bot: ReflexBody, state: LavaReflexState): 'engage
   }
   const inLava = entity.isInLava === true;
   // A block of fire is left the same way, on foot: there is nothing to swim up through.
+  // The edge of lava: the server counts the body in it, the client's box test does not (touchesLava).
+  const atEdge = !inLava && touchesLava(bot);
   const inFire = !inLava && standsInFire(bot);
+  const hazard = inLava || atEdge || inFire;
   // Magma is its own reflex: it holds no lease and stops no act (MagmaState).
   if (!state.engaged) {
-    const magma = magmaTick(bot, state, !inLava && !inFire && standsOnMagma(bot));
-    if (!inLava && !inFire) return magma;
+    const magma = magmaTick(bot, state, !hazard && standsOnMagma(bot));
+    if (!hazard) return magma;
   } else if (state.magma) state.magma.on = false;
-  if (!inLava && !inFire) {
+  if (!hazard) {
     if (!state.engaged) return null;
     if (++state.clearTicks < RELEASE_TICKS) return null;
     state.engaged = false;
@@ -333,8 +364,8 @@ export function lavaReflexTick(bot: ReflexBody, state: LavaReflexState): 'engage
     return 'released';
   }
   state.clearTicks = 0;
-  state.in = inLava ? 'lava' : 'fire';
-  if (inFire && !state.engaged && bot.punchOutFire) {
+  state.in = inLava ? 'lava' : atEdge ? 'edge' : 'fire';
+  if (inFire && !atEdge && !state.engaged && bot.punchOutFire) {
     const now = Date.now();
     const punch = state.punch ??= { running: false, startedAt: 0, failures: 0, episodeStart: now, lastFireAt: now };
     if (now - punch.lastFireAt > 1500) { punch.episodeStart = now; punch.failures = 0; }
@@ -349,9 +380,9 @@ export function lavaReflexTick(bot: ReflexBody, state: LavaReflexState): 'engage
     }
   }
   let route: Vec3[] | null = null;
-  try { route = routeOutOfLava(bot, entity.position); } catch { route = null; }
-  // In fire with nowhere clear in reach, the keys are left to whoever holds them.
-  if (inFire && !route?.length) return null;
+  try { route = routeOutOfLava(bot, entity.position, { avoidLava: atEdge }); } catch { route = null; }
+  // In fire or at lava's edge with nowhere clear in reach, the keys are left to whoever holds them.
+  if ((inFire || atEdge) && !route?.length) return null;
   bot.setControlState('jump', inLava || (!!route?.[0] && route[0].y > entity.position.y + 0.5));
   bot.setControlState('sneak', false);
   const next = route?.[0];
@@ -424,6 +455,7 @@ export function installLavaReflex(bot: ReflexBody): void {
   if (bot.lavaReflex) return;
   const state: LavaReflexState = bot.lavaReflex = { engaged: false, engagements: 0, clearTicks: 0 };
   let release: (() => void) | null = null;
+  let burningLogged = false;
   // The fire the body stands in, put out by a dig at it (looked at, instant: a fire has no hardness). The body's own dig is the guarded one.
   const digger = bot as unknown as { dig?: (block: unknown, forceLook?: boolean) => Promise<unknown> };
   if (!bot.punchOutFire && typeof digger.dig === 'function') {
@@ -453,13 +485,21 @@ export function installLavaReflex(bot: ReflexBody): void {
   bot.on('physicsTick', () => {
     let outcome: ReturnType<typeof lavaReflexTick> = null;
     try { outcome = lavaReflexTick(bot, state); } catch { return; }
+    // A body alight is told in the journal at once, with whether the reflex took it for lava (the burn of a lake's edge went unnamed).
+    try {
+      const burning = isBurning(bot as unknown as DouseBody);
+      if (burning && !burningLogged) {
+        burningLogged = true;
+        log.warn(`🔥 体が燃えている（溶岩に触れている=${touchesLava(bot)}、isInLava=${bot.entity?.isInLava === true}、反射=${state.engaged ? state.in : '動いていない'}）`);
+      } else if (!burning) burningLogged = false;
+    } catch { /* the journal line only */ }
     if (outcome === 'magma') {
       // No lease and no held reflex: the act's hand goes on while the body crouches and, standing still, steps off.
       log.warn('🟧 マグマの上: しゃがんで、止まっていれば一番近いマグマの無い足場へ降りる（無ければ丸石・土で覆う）');
     } else if (outcome === 'magma-off') {
       log.info(`🟧 マグマから離れた${state.magma?.covers ? `（覆った ${state.magma.covers} 回）` : ''}`);
     } else if (outcome === 'engaged') {
-      log.warn(state.in === 'fire' ? '🔥 火の中に立っている: 火の無い足場へ出る' : '🌋 溶岩の中: 泳ぎ上がって、溶岩の無い足場へ出る');
+      log.warn(state.in === 'fire' ? '🔥 火の中に立っている: 火の無い足場へ出る' : state.in === 'edge' ? '🌋 溶岩の縁（箱が溶岩に触れている）: 溶岩を通らず離れる' : '🌋 溶岩の中: 泳ぎ上がって、溶岩の無い足場へ出る');
       // The keys are set every tick here; the body is also taken, so that whatever else was moving it, or
       // an emergency starting up over the damage, does not clear them between two ticks.
       try {

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { Vec3 } from 'vec3';
-import { assertNoLavaRelease, installLavaDigGuard, SupportDigError, supportDropIfDug, isBurning, LavaReleaseError, lavaReflexTick, lavaReleasedBy, routeOutOfLava, shouldDouse, standsOnMagma, coverMagmaUnder } from '../../src/services/minebot/utils/lavaSafety.js';
+import { assertNoLavaRelease, installLavaDigGuard, SupportDigError, supportDropIfDug, isBurning, LavaReleaseError, lavaReflexTick, lavaReleasedBy, routeOutOfLava, shouldDouse, standsOnMagma, coverMagmaUnder, touchesLava } from '../../src/services/minebot/utils/lavaSafety.js';
 
 const stone = { name: 'stone', boundingBox: 'block' }, air = { name: 'air', boundingBox: 'empty' }, lava = { name: 'lava', boundingBox: 'empty' };
 /** Stone everywhere except the listed cells. */
@@ -103,7 +103,9 @@ describe('a body in lava swims for the nearest place clear of it', () => {
     const bot = body(corridor, new Vec3(1.5, 71, 0.5), { health: 16, setControlState: (c: string, v: boolean) => { controls[c] = v; },
       look: (yaw: number) => { looks.push(yaw); } });
     const state = { engaged: false, engagements: 0, clearTicks: 0 };
+    bot.entity.position = new Vec3(3.5, 71, 0.5);
     expect(lavaReflexTick(bot, state)).toBeNull();                 // not in lava: nothing
+    bot.entity.position = new Vec3(1.5, 71, 0.5);
     bot.entity.isInLava = true;
     expect(lavaReflexTick(bot, state)).toBe('engaged');
     expect(controls).toMatchObject({ jump: true, forward: true, sprint: true, sneak: false });
@@ -203,6 +205,65 @@ describe('a body standing in a block of fire walks out of it (paid run L77c stoo
     const trapped = body(everywhere, new Vec3(0.5, 71, 0.5), { health: 9, setControlState: (c: string, v: boolean) => { controls[c] = v; } });
     expect(lavaReflexTick(trapped, { engaged: false, engagements: 0, clearTicks: 0 })).toBeNull();
     expect(controls).toEqual({});
+  });
+});
+
+describe('a body whose box only grazes the edge of a lake is taken off it (the swim test of the client shrinks the box by 0.1, the server burns on any overlap)', () => {
+  // Stone floor at y=70; a lake of flowing lava (level 7) at x=1, the body in the cell x=0; the cells x=-1.. are clear over stone.
+  const thin = { name: 'lava', boundingBox: 'empty', metadata: 7 };
+  const shore: Record<string, any> = {};
+  for (let x = -3; x <= 0; x++) for (const y of [71, 72]) shore[`${x},${y},0`] = air;
+  for (const y of [71, 72]) shore[`1,${y},0`] = y === 71 ? thin : air;
+  for (let y = 71; y <= 72; y++) for (const x of [2, 3]) shore[`${x},${y},0`] = air;
+  const make = (x: number, extra: Record<string, unknown> = {}) => {
+    const controls: Record<string, boolean> = {}, looks: number[] = [];
+    const bot = body(shore, new Vec3(x, 71, 0.5), { health: 20, setControlState: (c: string, v: boolean) => { controls[c] = v; }, look: (yaw: number) => { looks.push(yaw); }, ...extra });
+    return { bot, controls, looks };
+  };
+
+  it('engages lava-escape when the box overlaps a level 7 cell by 0.05, though isInLava is false', () => {
+    const { bot, controls, looks } = make(0.75);
+    expect(bot.entity.isInLava).toBe(false);
+    expect(touchesLava(bot)).toBe(true);
+    const state = { engaged: false, engagements: 0, clearTicks: 0 } as any;
+    expect(lavaReflexTick(bot, state)).toBe('engaged');
+    expect(state.in).toBe('edge');
+    expect(controls).toMatchObject({ forward: true, sprint: true, sneak: false, jump: false });
+    expect(looks.at(-1)).toBeCloseTo(Math.PI / 2);        // west, away from the lake
+  });
+
+  it('does nothing when the box is wholly clear of the lava (0.69 + 0.3 stops short of x=1)', () => {
+    const { bot, controls } = make(0.69);
+    expect(touchesLava(bot)).toBe(false);
+    expect(lavaReflexTick(bot, { engaged: false, engagements: 0, clearTicks: 0 })).toBeNull();
+    expect(controls).toEqual({});
+  });
+
+  it('does not count a thin flow the feet stand above (a body on a slab over a level 7 cell)', () => {
+    const above = { ...body(shore, new Vec3(0.75, 71.5, 0.5)) };
+    expect(touchesLava(above)).toBe(false);
+    expect(touchesLava(body({ ...shore, '1,71,0': lava }, new Vec3(0.75, 71.5, 0.5)))).toBe(true);   // a full cell is touched at that height
+  });
+
+  it('walks away from the lake, never across it, though the far shore is nearer', () => {
+    // x=-1 and x=-2 have lava under them (no footing): the clear cells are x=2 (through the lake) and x=-3.
+    const cells = { ...shore, '-1,70,0': lava, '-2,70,0': lava };
+    expect(routeOutOfLava(world(cells), new Vec3(0.5, 71, 0.5))!.map(cell => cell.x)).toEqual([1.5, 2.5]);
+    expect(routeOutOfLava(world(cells), new Vec3(0.5, 71, 0.5), { avoidLava: true })!.map(cell => cell.x)).toEqual([-0.5, -1.5, -2.5]);
+    const controls: Record<string, boolean> = {}, looks: number[] = [];
+    const bot = body(cells, new Vec3(0.75, 71, 0.5), { health: 20, setControlState: (c: string, v: boolean) => { controls[c] = v; }, look: (yaw: number) => { looks.push(yaw); } });
+    expect(lavaReflexTick(bot, { engaged: false, engagements: 0, clearTicks: 0 })).toBe('engaged');
+    expect(looks.at(-1)).toBeCloseTo(Math.PI / 2);
+  });
+
+  it('lets go once the body is off the edge', () => {
+    const { bot, controls } = make(0.75);
+    const state = { engaged: false, engagements: 0, clearTicks: 0 } as any;
+    lavaReflexTick(bot, state);
+    bot.entity.position = new Vec3(-0.5, 71, 0.5);
+    for (let tick = 0; tick < 5; tick++) expect(lavaReflexTick(bot, state)).toBeNull();
+    expect(lavaReflexTick(bot, state)).toBe('released');
+    expect(controls).toMatchObject({ forward: false, jump: false });
   });
 });
 
