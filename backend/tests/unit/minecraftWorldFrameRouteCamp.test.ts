@@ -34,13 +34,31 @@ describe('world.routeBack (N1)', () => {
     expect(routeBackLine(stopsBody('minecraft:overworld', [{ ...stops[0]!, note: 'ゲート' } as any, ...stops.slice(1)]))).toMatch(/^来た道（ゲートから）: /u);
     expect(routeBackLine(stopsBody('minecraft:overworld', [{ ...stops[0]!, note: 'リスポーン' } as any, ...stops.slice(1)]))).toMatch(/^来た道（リスポーンから）: /u);
   });
-  it('twelve far stops fit the 200 characters the head keeps: the gate, …, and the newest stops with the counts', () => {
+  it('twelve far stops fit the 200 characters the head keeps: the gate, the stops nearest it, …, the newest stop and the counts', () => {
     const far = Array.from({ length: 12 }, (_, i) => ({ x: -1000 - i * 37, y: 64 + i, z: -2000 - i * 41, dug: 1, ...(i ? {} : { note: 'ゲート' }) }));
     const line = routeBackLine(stopsBody('minecraft:the_nether', far))!;
     expect(line.length).toBeLessThanOrEqual(200);
-    expect(line.startsWith('来た道（ゲートから）: (-1000,64,-2000)→…→')).toBe(true);
+    expect(line.startsWith('来た道（ゲートから）: (-1000,64,-2000)→(-1037,65,-2041)[ゲートまで')).toBe(true);
+    expect(line).toContain('→…→');
     expect(line).toContain('(-1407,75,-2451)[ゲートまで');
     expect(line).toContain('（12 点・往きは掘 12）');
+  });
+  it('keeps the gate and the stops nearer the gate than the body is now when twelve stops run past 200 characters (the far loop goes first)', () => {
+    // A loop out to ~390 m and back: the body stands 370 m out, so the stops nearer the gate than that are the way back.
+    const pts: Array<[number, number]> = [[0, 0], [60, 20], [120, 40], [180, 60], [240, 80], [300, 100], [360, 120], [420, 140], [380, 100], [340, 80], [300, 60], [350, 120]];
+    const route = pts.map(([x, z], i) => ({ x, y: 60 + i, z, dug: 1, ...(i ? {} : { note: 'ゲート' }) }));
+    const body = stopsBody('minecraft:the_nether', route, { entity: { position: new Vec3(350.5, 70, 120.5) } });
+    const line = routeBackLine(body)!;
+    expect(line.length).toBeLessThanOrEqual(200);
+    expect(line.startsWith('来た道（ゲートから）: (0,60,0)→')).toBe(true);
+    expect(line).toContain('（12 点・往きは掘 12）');
+    // the newest stop stays; the farthest loop point (420,140) is gone; the stops near the gate are kept
+    expect(line).toContain('(350,71,120)');
+    expect(line).not.toContain('(420,67,140)');
+    expect(line).toContain('(60,61,20)');
+    expect(line).toContain('(120,62,40)');
+    // without a position the newest stop stands for the body
+    expect(routeBackLine({ ...body, entity: undefined })!.length).toBeLessThanOrEqual(200);
   });
   it('says each stop after the first as its flat distance from the gate, in the order the stops were landed (a walk back toward the gate shows as a shrinking number)', () => {
     const out = [{ x: 0, y: 64, z: 0, dug: 0, note: 'ゲート' }, { x: 0, y: 64, z: 100, dug: 0 }, { x: 0, y: 70, z: 180, dug: 0 }, { x: 0, y: 64, z: 60, dug: 0 }];
@@ -123,5 +141,17 @@ describe('world.campSites (N2)', () => {
     expect(reads - first).toBeLessThan(first / 4);
     campSitesLines(bot, 3500);
     expect(reads - first).toBeGreaterThan(first / 2);
+  });
+});
+
+describe('world.onFire', () => {
+  const burningBody = (flags: unknown[]): any => ({ entity: { position: new Vec3(0.5, 64, 0.5), metadata: flags }, health: 20, food: 20, game: { dimension: 'minecraft:the_nether' }, registry: { biomes: {} },
+    blockAt: () => ({ name: 'air', boundingBox: 'empty' }), placeMemory: { routeStops: () => [] } });
+  it('is true while the burning flag is set, and absent otherwise', () => {
+    expect(captureWorldObservation(burningBody([0x01])).onFire).toBe(true);
+    expect(captureWorldObservation(burningBody([0x01 | 0x02])).onFire).toBe(true);
+    expect(captureWorldObservation(burningBody([0x02]))).not.toHaveProperty('onFire');
+    expect(captureWorldObservation(burningBody([]))).not.toHaveProperty('onFire');
+    expect(captureWorldObservation({ health: 20, game: { dimension: 'minecraft:overworld' } } as any)).not.toHaveProperty('onFire');
   });
 });

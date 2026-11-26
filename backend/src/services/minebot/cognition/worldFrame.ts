@@ -27,6 +27,7 @@ import { feetWaterWords } from '../utils/primitives/footing.js';
 import { foodPointsOf } from '../utils/foodPoints.js';
 import { scanAtNow, worldScanView } from '../utils/worldScanState.js';
 import { biomeFitsDimension } from '../utils/biomeNames.js';
+import { isBurning } from '../utils/lavaSafety.js';
 
 /** 1113 N1: the stops of the way back as one line (the Nether always; elsewhere from three stops), from the first stop on (said as the gate only when noted one); undefined with none. */
 export function routeBackLine(bot: unknown): string | undefined {
@@ -47,11 +48,24 @@ export function routeBackLine(bot: unknown): string | undefined {
   const first = stops[0]!.note;
   const origin = first === ROUTE_RESPAWN ? '（リスポーンから）' : first === ROUTE_GATE ? '（ゲートから）' : '';
   const line = (shown: string[]) => `来た道${origin}: ${shown.join('→')}（${stops.length} 点・往きは掘 ${dug}）`;
-  // The head keeps the first ROUTE_BACK_MAX characters (routeField): twelve stops run past it and the cut took the newest stops (the ones by the body) and the counts.
-  // The gate and the newest stops are kept; the oldest after the gate give way, said as …
-  let skip = 0;
-  while (cells.length - skip > 2 && line([cells[0]!, ...(skip ? ['…'] : []), ...cells.slice(1 + skip)]).length > ROUTE_BACK_MAX) skip++;
-  return line([cells[0]!, ...(skip ? ['…'] : []), ...cells.slice(1 + skip)]);
+  // The head keeps the first ROUTE_BACK_MAX characters (routeField), so a long route has to give stops up. What the way back needs is the gate and the stops nearer
+  // the gate than the body is now (1126 run 6: the old rule dropped the oldest after the gate, which were exactly those, and the head saw only the far loop).
+  // The newest stop (by the body) is always kept. Dropped first: the stops at or beyond the body's own distance (oldest first); then, if it still does not fit,
+  // the nearer ones that are farthest from the gate (the ones closest to the gate stay). A run of dropped stops is said as one …
+  const here = (bot as { entity?: { position?: { x?: number; z?: number } } } | undefined)?.entity?.position;
+  const last = stops[stops.length - 1]!;
+  const now = typeof here?.x === 'number' && typeof here?.z === 'number' ? Math.hypot(here.x - anchor.x, here.z - anchor.z) : Math.hypot(last.x - anchor.x, last.z - anchor.z);
+  const away = (i: number) => Math.hypot(stops[i]!.x - anchor.x, stops[i]!.z - anchor.z);
+  const middle = Array.from({ length: Math.max(0, stops.length - 2) }, (_, k) => k + 1);
+  const dropOrder = [...middle.filter(i => away(i) >= now), ...middle.filter(i => away(i) < now).sort((a, b) => away(b) - away(a) || a - b)];
+  const render = (dropped: Set<number>) => {
+    const shown: string[] = [];
+    cells.forEach((cell, i) => { if (!dropped.has(i)) shown.push(cell); else if (shown[shown.length - 1] !== '…') shown.push('…'); });
+    return line(shown);
+  };
+  const dropped = new Set<number>();
+  for (const i of dropOrder) { if (render(dropped).length <= ROUTE_BACK_MAX) break; dropped.add(i); }
+  return render(dropped);
 }
 /** The characters of world.routeBack the head reads (services/api minecraftLlmcLive routeField). */
 const ROUTE_BACK_MAX = 200;
@@ -79,6 +93,11 @@ export function campSitesLines(bot: unknown, now = Date.now()): string[] {
   const lines = campFrameLines(campSite(read, spawner, 2), 2);
   campKept.set(live as object, { at: now, key, lines });
   return lines;
+}
+
+/** The server's burning flag, for whatever stands in for a body here (a cached self-state has no metadata). */
+function burning(bot: unknown): boolean {
+  try { return isBurning(bot as never); } catch { return false; }
 }
 
 /** The shelter check, for whatever stands in for a body here (a cached self-state has no world to read). */
@@ -457,6 +476,8 @@ export function captureWorldObservation(bot?: unknown, options: { threatReach?: 
       // Dark and light are the overworld's (see describeSituation): elsewhere the clock says nothing of safety.
       String(observedBot?.game?.dimension ?? 'overworld').includes('overworld') ? timeOfDay : null, inventory, nearbyThreats); return margin ? { margin } : {}; })() : {}),
     isInWater: isInWater ?? false,
+    // Said only when true (the head reads world.onFire as 燃えている): the server's own flag for a body on fire.
+    ...(burning(observedBot) ? { onFire: true as const } : {}),
     // Said only when true: a planner that went back to its task from a summary did not know it stood in the
     // shelter it had just closed, asked for a shelter again, and was walked out of it (paid run L70).
     ...(sealedIn(observedBot) ? { sealedInShelter: true as const } : {}),
