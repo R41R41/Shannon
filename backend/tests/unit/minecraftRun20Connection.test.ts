@@ -6,7 +6,7 @@ import { Vec3 } from 'vec3';
 vi.mock('../../src/config/env.js', () => ({ config: {} }));
 
 import { ReconnectBudget, reconnectKindOfEnd, reconnectKindOfKick } from '../../src/services/minebot/utils/reconnectPolicy.js';
-import { FAR_LEG_M, goalTarget, nextLeg, rockShare } from '../../src/services/minebot/utils/farLegs.js';
+import { dipsBelowLine, FAR_LEG_M, goalTarget, lineHeight, nextLeg, rockShare } from '../../src/services/minebot/utils/farLegs.js';
 import { STALL_WORKER_SOURCE, botLoopWatch, installBotLoopWatch, loopWatchOptions } from '../../src/services/minebot/utils/eventLoopWatch.js';
 import { installRespawnTracker, settleAfterRespawn, sinceRespawnMs } from '../../src/services/minebot/utils/respawnSettle.js';
 import { gotoSafe } from '../../src/services/minebot/utils/gotoSafe.js';
@@ -154,7 +154,37 @@ describe('run 20: a far walk is planned a leg at a time', () => {
     expect(nextLeg(deep, new goals.GoalNear(600, -60, 0, 2) as any).via!.y).toBeLessThan(-25);
     const nether: any = { ...deep, game: { dimension: 'the_nether' } };
     expect(nextLeg(nether, far).via!.y).toBeLessThan(-21);
-    expect((nextLeg({ ...surface, game: { dimension: 'the_nether' } }, far).goal as any).constructor.name).toBe('GoalNearXZ');
+    // The Nether keeps the height of the line to a place named with a height (the leg is a goal with a y), and the body's own height for one that names none.
+    expect((nextLeg({ ...surface, game: { dimension: 'the_nether' } }, far).goal as any).constructor.name).toBe('GoalNear');
+  });
+
+  it('11/26 run 6: in the Nether a far leg keeps the line height, and a way that dips far below the line is not walked to', () => {
+    const open: any = { entity: { position: { x: 170.5, y: 71, z: -351.5 } }, game: { dimension: 'the_nether' },
+      blockAt: (p: { x: number; z: number }) => Math.hypot(p.x - 170, p.z + 351) <= 90 ? { name: 'air', boundingBox: 'empty' } : null };
+    // A place 358 m off and 25 below (the way back to the gate): the first leg is 64 m on and about 4.5 down, with the height in the goal.
+    const gate = () => new goals.GoalNear(24.5, 46, -23.5, 3) as any;
+    const leg = nextLeg(open, gate());
+    expect(leg).toMatchObject({ final: false, rock: false });
+    expect((leg.goal as any).constructor.name).toBe('GoalNear');
+    expect(leg.via!.y).toBeGreaterThanOrEqual(65); expect(leg.via!.y).toBeLessThanOrEqual(67);
+    expect((leg.goal as any).y).toBe(leg.via!.y);
+    // A goal about x and z only keeps the body's own height; a place higher than the body raises the leg.
+    expect(nextLeg(open, new goals.GoalNearXZ(24, -24, 3) as any).via!.y).toBe(71);
+    expect(nextLeg(open, new goals.GoalNear(24.5, 100, -23.5, 3) as any).via!.y).toBeGreaterThan(71);
+    // Another try turns the line but keeps the height; the overworld is as it was.
+    expect(nextLeg(open, gate(), 1).via!.y).toBe(leg.via!.y);
+    expect((nextLeg({ ...open, game: { dimension: 'overworld' } }, gate()).goal as any).constructor.name).toBe('GoalNearXZ');
+    // The measure: the line from (170,71,-351) to (24,46,-24).
+    const here = { x: 170.5, y: 71, z: -351.5 }, aim = { x: 24.5, y: 46, z: -23.5 };
+    expect(dipsBelowLine(here, aim, { x: 96, y: 33, z: -240 })).toBe(true);
+    expect(dipsBelowLine(here, aim, { x: 119, y: 62, z: -297 })).toBe(false);
+    expect(dipsBelowLine(here, aim, { x: 96, y: 60, z: -240 })).toBe(false);
+    // A place that is itself low lowers the line: the same descent is the way there, not a dip.
+    expect(dipsBelowLine(here, { ...aim, y: 20 }, { x: 96, y: 45, z: -240 })).toBe(false);
+    expect(dipsBelowLine(here, { ...aim, y: 20 }, { x: 40, y: 25, z: -60 })).toBe(false);
+    expect(lineHeight(71, 46, 358, 0)).toBe(71);
+    expect(lineHeight(71, 46, 358, 400)).toBe(46);
+    expect(lineHeight(71, null, 358, 100)).toBe(71);
   });
 
   function walker(position: Vec3) {

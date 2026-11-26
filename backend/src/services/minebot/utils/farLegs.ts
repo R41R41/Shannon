@@ -75,6 +75,30 @@ export interface LegBot {
   game?: { dimension?: string };
 }
 
+/** Whether the body is in the Nether. */
+export function netherOf(bot: LegBot): boolean {
+  return /nether/.test(String(bot.game?.dimension ?? ''));
+}
+
+/**
+ * The height of the straight line from the body (at `fromY`) to a place `totalFlat` m off across (at `toY`; the body's own height when the
+ * goal names none) at `along` m across: the line's height, clamped to its two ends.
+ */
+export function lineHeight(fromY: number, toY: number | null, totalFlat: number, along: number): number {
+  if (toY === null || !(totalFlat > 0)) return fromY;
+  return fromY + (toY - fromY) * Math.max(0, Math.min(1, along / totalFlat));
+}
+
+/** A point of the way found this far (m) or more below the line to the place is a descent the head did not ask for. */
+export const LINE_DROP_MAX_M = 10;
+
+/** Whether `tip` lies LINE_DROP_MAX_M or more below the line from `here` to `aim`; a place that is itself low lowers the line with it. */
+export function dipsBelowLine(here: { x: number; y: number; z: number }, aim: { x: number; y: number; z: number }, tip: { x: number; y: number; z: number }): boolean {
+  const total = Math.hypot(aim.x - here.x, aim.z - here.z);
+  const along = Math.hypot(tip.x - here.x, tip.z - here.z);
+  return tip.y < lineHeight(here.y, aim.y, total, along) - LINE_DROP_MAX_M;
+}
+
 /** Whether the body is in the overworld (the surface and the climbing legs are only about it; the Nether has a roof). */
 function inOverworld(bot: LegBot): boolean {
   return !/nether|the_end/.test(String(bot.game?.dimension ?? ''));
@@ -198,6 +222,12 @@ export function nextLeg(bot: LegBot, goal: Goal, attempt = 0, legM = FAR_LEG_M):
     if (loaded(bot, point.x, point.z)) { via = point; break; }
   }
   const vx = Math.round(via.x), vz = Math.round(via.z);
+  // In the Nether (a roof, lava lakes, ground at several heights) a leg keeps the height of the line to the place: the search's best point
+  // is chosen by the goal's distance, and a goal about x and z only lets a point 38 down count as near as one on the way (11/26 run 6).
+  if (netherOf(bot)) {
+    const y = Math.round(lineHeight(here.y, target.y, flat, Math.hypot(via.x - here.x, via.z - here.z)));
+    return { goal: new goals.GoalNear(vx, y, vz, LEG_REACH_M) as unknown as Goal, final: false, via: { x: vx, y, z: vz }, rock: false };
+  }
   // In the overworld the leg is the ground at its point, not anywhere under it (a ravine's bottom is not on the way: end1108f S9).
   const ground = overworld ? surfaceY(bot, vx, vz) : null;
   if (ground !== null) {
