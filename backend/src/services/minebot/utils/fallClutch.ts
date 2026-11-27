@@ -4,6 +4,7 @@ import { dropUnder } from './voidFooting.js';
 import { isEnd } from './dragonState.js';
 import { actionSignal, assertActionActive, bindActionCallback, nativeActionHost } from '../execution/ActionExecution.js';
 import { lifeOf } from './life.js';
+import { waitForObservation } from '../execution/observedWait.js';
 
 /**
  * A fall that would cripple or kill, stopped with a bucket of water (the clutch every player knows). In the End a body that climbed a pillar for a caged crystal is up to 40 blocks over the ground, and
@@ -65,6 +66,9 @@ export interface FallBody {
   lookAt?(target: Vec3, force?: boolean): unknown;
   setQuickBarSlot?(slot: number): void;
   equip?(item: Item, destination: 'hand'): Promise<void>;
+  clickWindow?(slot: number, mouseButton: number, mode: number): Promise<unknown>;
+  currentWindow?: unknown;
+  food?: number;
   activateItem?(offHand?: boolean): void;
   deactivateItem?(): void;
   blockAt?(position: Vec3): { name?: string; metadata?: number; shapes?: unknown } | null;
@@ -82,6 +86,8 @@ export interface PourObservation { x: number; y: number; z: number; at: number; 
 /** The floor's fall history, recovery note, and bounded evidence of the last pour. */
 export interface FallMemory {
   from?: number; clutchAt?: number; scoop?: PendingScoop;
+  /** The bucket carried from the pack to the hotbar in a quiet time (`carryWanted`, `carryBucket`): how often it was tried, when last, and and what the last swap was. */
+  carry?: CarryNote;
   /** Last use and its actual target-cell update, retained even when scoop-back deletes its own note. At most one observation per pour. */
   pour?: PourObservation;
   waterObserved?: PourObservation[];
@@ -140,7 +146,7 @@ function memoryInLife(bot: FallBody, memory: FallMemory): FallStamp {
   if (old && sameLife(bot, old)) return old;
   if (old) {
     closeNoteLife(memory);
-    delete memory.from; delete memory.clutchAt; delete memory.scoop; delete memory.pour; delete memory.waterObserved;
+    delete memory.from; delete memory.clutchAt; delete memory.scoop; delete memory.pour; delete memory.waterObserved; delete memory.carry;
   }
   const stamp = lifeStamp(bot);
   memoryLives.set(memory, stamp);
@@ -616,4 +622,93 @@ async function clutchInLife(bot: FallBody, port: FallBody, memory: FallMemory, c
   if (!pour || pour === priorPour) return result;
   const observation = pour.status === 'water_observed' ? `waterObserved=あり（${pour.ticks}tick後）` : `waterObserved=なし（${pour.ticks}tick監視、設置未確認）`;
   return { ...result, result: `${result.result}：${observation}` };
+}
+
+/**
+ * The bucket of water carried to the hotbar, in a quiet time. The clutch uses a bucket in the hand or the hotbar only (a pack equip in a fall is a window click that a stronger reflex cannot stop), so a bucket that
+ * sits in the pack when the fall comes does nothing: a body on a one-block pillar 42 blocks over the ground was pushed off by the dragon with the bucket in the pack and the hotbar full, and was killed by the fall.
+ * This is the housekeeping that lets the clutch work, not a new hand in a fall: one swap click (mode 2, the number key: no free slot, no cursor, nothing is thrown away) between the bucket's pack slot and a
+ * hotbar slot that is empty or holds what the body can do without there (junk rock, sticks, a second stack of a scaffold block already in the hotbar). Never a tool, a weapon, armour, food, a bed, obsidian, a bow
+ * or the slot the hand is on: with no such slot nothing is moved. At most CARRY_TRIES_PER_LIFE swaps are made in a life, CARRY_GAP_MS apart (a bucket that is back in the pack later, after a use or a pack shuffle, is carried again within that count; a swap and its swap back cannot go on).
+ */
+export const CARRY_TRIES_PER_LIFE = 3;
+export const CARRY_GAP_MS = 4000;
+const CARRY_SETTLE_MS = 1500;
+/** Quiet: the body has not been hurt for this long (a hit that is to be followed by another, a dragon's pass). */
+export const CARRY_QUIET_AFTER_HURT_MS = 3000;
+export interface CarryNote { tries: number; lastAt?: number; detail?: string }
+export interface CarryPlan { from: number; to: number; gives: string | null; giveCount: number }
+
+/** What a hotbar slot may be asked to give up: 0 empty, 1 junk rock / sticks / saplings, 2 a second stack of a scaffold block that is also in the hotbar; null: never. */
+function carryGiveRank(name: string, slotIndex: number, hotbar: Array<{ name: string } | undefined>): number | null {
+  if (name === 'stick' || /_sapling$|_propagule$/u.test(name)) return 1;
+  if (['andesite', 'diorite', 'granite', 'tuff', 'deepslate', 'dirt', 'coarse_dirt', 'rooted_dirt', 'mud', 'gravel', 'sand', 'basalt', 'smooth_basalt', 'calcite'].includes(name)) return 1;
+  if (['cobblestone', 'cobbled_deepslate', 'netherrack'].includes(name) && hotbar.some((other, index) => index !== slotIndex && other?.name === name)) return 2;
+  return null;
+}
+
+/** The swap that would put a water bucket from the pack into the hotbar, or null: no bucket in the pack, one in the hand or the hotbar already, or no slot that may be given up. A pure reading. */
+export function carryPlan(bot: FallBody): CarryPlan | null {
+  const items = bot.inventory?.items() ?? [];
+  if (inHand(bot, 'water_bucket')) return null;
+  const bucket = items.find(item => item.name === 'water_bucket' && typeof item.slot === 'number' && item.slot >= 9 && item.slot < HOTBAR_FIRST);
+  if (!bucket) return null;
+  const hand = typeof bot.quickBarSlot === 'number' ? bot.quickBarSlot : -1;
+  const hotbar: Array<(Item & { count?: number }) | undefined> = [];
+  for (let i = 0; i <= HOTBAR_LAST - HOTBAR_FIRST; i++) hotbar.push(items.find(item => item.slot === HOTBAR_FIRST + i) as (Item & { count?: number }) | undefined);
+  let best: { index: number; rank: number } | null = null;
+  for (let i = 0; i < hotbar.length; i++) {
+    if (i === hand) continue;
+    const stack = hotbar[i];
+    const rank = stack ? carryGiveRank(stack.name, i, hotbar as Array<{ name: string } | undefined>) : 0;
+    if (rank === null) continue;
+    if (!best || rank < best.rank) best = { index: i, rank };
+  }
+  if (!best) return null;
+  const given = hotbar[best.index];
+  return { from: bucket.slot as number, to: HOTBAR_FIRST + best.index, gives: given?.name ?? null, giveCount: given?.count ?? 0 };
+}
+
+/**
+ * Whether the carry is to be made now, and which swap. Only the reading of the body and the pack: that nothing else needs the body is the caller's (the floor's quiet-time gate, like `scoopTick`). The body stands
+ * (not in the air, not in a fall, not in water), has not been hurt for CARRY_QUIET_AFTER_HURT_MS, has no window open and nothing on the cursor, and the swap is not tried more than CARRY_TRIES_PER_LIFE times,
+ * nor within CARRY_GAP_MS of the last (a swap counts as one try whether or not it left the bucket in the hotbar).
+ */
+export function carryWanted(bot: FallBody, memory: FallMemory, now: number, hurtAt = -Infinity): CarryPlan | null {
+  memoryInLife(bot, memory);
+  const body = bot.entity;
+  if (!body || (bot.health ?? 20) <= 0 || !body.onGround || body.isInWater || (body.velocity?.y ?? 0) < -0.1) return null;
+  if (now - hurtAt < CARRY_QUIET_AFTER_HURT_MS) return null;
+  if (bot.currentWindow || typeof bot.clickWindow !== 'function') return null;
+  const cursor = (bot.inventory as { cursor?: unknown } | undefined)?.cursor;
+  if (cursor) return null;
+  const note = memory.carry;
+  if (note && (note.tries >= CARRY_TRIES_PER_LIFE || (note.lastAt !== undefined && now - note.lastAt < CARRY_GAP_MS))) return null;
+  return carryPlan(bot);
+}
+
+/** One try is counted, synchronously, when the swap is decided (before its action is even started): the next physics tick must not decide the same swap again while the first is under way. */
+export function noteCarryTry(memory: FallMemory, now: number): CarryNote {
+  const note = memory.carry ??= { tries: 0 };
+  note.tries++; note.lastAt = now;
+  return note;
+}
+
+/** The swap, made through the motor `port` as one window click, and read back: the bucket is in the hotbar when it ends well. The try is counted by the caller (`noteCarryTry`). */
+export async function carryBucket(bot: FallBody, port: FallBody, memory: FallMemory, plan: CarryPlan): Promise<Outcome> {
+  const note = memory.carry ??= { tries: 0 };
+  const slotName = `${plan.gives ?? '空き'}${plan.gives ? `×${plan.giveCount}` : ''}`;
+  if (interrupted(port) || !port.clickWindow) return { success: false, result: '持ち替えの操作を取られて中断した' };
+  try {
+    await port.clickWindow(plan.from, plan.to - HOTBAR_FIRST, 2);
+    const sources = typeof bot.on === 'function' ? [{ source: bot as { on: FallBody['on']; removeListener: FallBody['removeListener'] } as never, event: 'heldItemChanged' }] : [];
+    await waitForObservation(port, () => !!inHand(bot, 'water_bucket'), CARRY_SETTLE_MS, sources as never);
+  } catch (error) {
+    note.detail = `swap failed: ${String((error as Error)?.message ?? error).slice(0, 120)}`;
+    return { success: false, result: `水バケツを hotbar へ移せなかった（${note.detail}）` };
+  }
+  const moved = inHand(bot, 'water_bucket');
+  if (!moved) { note.detail = 'the bucket was not seen in the hotbar after the swap'; return { success: false, result: '水バケツを hotbar へ移したが、hotbar に見えない（次の静かな時に確かめる）' }; }
+  note.detail = `pack ${plan.from} <-> hotbar ${plan.to - HOTBAR_FIRST}（${slotName}と入れ替え）`;
+  return { success: true, result: `水バケツを荷から hotbar ${plan.to - HOTBAR_FIRST} へ移した（${slotName} は荷の ${plan.from} へ。落下の水止めに使える）` };
 }

@@ -100,6 +100,18 @@ export function itemFacts(bot: any, position: { x: number; y: number; z: number 
   return facts.join('、');
 }
 
+/** How far under the feet a drop lies for the miss to be said as a fall off the footing: five cells and more (a drop that lands in the next room is not). */
+export const FALLEN_DROP_CELLS = 5;
+/**
+ * A drop that lies five cells or more under the body fell off what the body stands on (a stone dug out of a bridge it laid, a pillar it climbed): it is not under the feet to be walked to, and digging the footing again cuts the way back. Said once with the miss,
+ * so the planner reads the cause (a run's dig from a self-made bridge in the void lost its stones and was dug again twice); empty for a drop nearer than that.
+ */
+export function fallenDropWords(bot: any, position: { y: number }): string {
+  const body = bot.entity?.position;
+  if (!body || !(body.y - position.y >= FALLEN_DROP_CELLS)) return '';
+  return 'その石は足場の外へ落ちて拾えない。自作の橋なら掘ると来た道が切れる';
+}
+
 /** Whether the pack takes a drop of this name: a free slot, or a stack of it that is not full (as mine's roomForDrops). */
 function roomFor(bot: any, name: string): boolean {
   if (freeSlots(bot) > 0) return true;
@@ -295,7 +307,7 @@ export async function pickup(ctx: StepContext, args: PickupArgs): Promise<StepOu
               // The dig brought it into the box: it falls through to the wait below (as a drop the walk reached does), not to a miss.
               if (!withinTake(bot.entity.position, now)) {
                 const digWords = dig.why ? (dig.refused ? `。${dig.why}` : `。掘って近づこうとして止まった ${dig.why}`) : '';
-                missed.push(`${name}（${why}。${itemFacts(bot, now)}${blocked ? `。${blocked.text}` : ''}${digWords}）`); unreachable = true; break;
+                { const fallen = fallenDropWords(bot, now); missed.push(`${name}（${why}。${itemFacts(bot, now)}${blocked ? `。${blocked.text}` : ''}${digWords}${fallen ? `。${fallen}` : ''}）`); } unreachable = true; break;
               }
             }
           }

@@ -27,7 +27,7 @@ import { boundedMeleeBarrier } from './meleeBarrier.js';
 import { bodyOverlap } from './placeFacts.js';
 import { cloudReaches, cloudZoneAtCell, dragonHazards, exitsFireballLine, hazardCentres, lyingCloudZones, type Hazard } from './dragonDanger.js';
 import { isEnd } from './dragonState.js';
-import { clutchWanted, runFallClutch, scoopBack, scoopWanted, type FallMemory } from './fallClutch.js';
+import { carryBucket, carryWanted, clutchWanted, noteCarryTry, runFallClutch, scoopBack, scoopWanted, type FallMemory } from './fallClutch.js';
 
 const log = createLogger('Minebot:FloorReflexes');
 
@@ -51,7 +51,9 @@ const FALL_TIMEOUT_MS = 8000;
 const FALL_DETAIL_MAX = 160;
 /** The taking-up of water a clutch left behind: under every reflex (each may cut it), over the planner's own acts. */
 export const FLOOR_SCOOP_PRIORITY = 100;
+export const FLOOR_CARRY_PRIORITY = 100;
 const SCOOP_TIMEOUT_MS = 3000;
+const CARRY_TIMEOUT_MS = 3000;
 export const FLOOR_EAT_PRIORITY = 200;
 /** Between the retreat (350) and the meal (200): the low-health flee (default mode, P8). */
 export const FLOOR_FLEE_PRIORITY = 250;
@@ -3586,6 +3588,28 @@ export function installFloorReflexes(bot: FloorBody, config: FloorConfig = floor
       .catch(() => undefined);
     return true;
   };
+  /**
+   * A water bucket in the pack is carried to the hotbar in a quiet moment (`carryBucket`), so that the clutch (which uses the hand or the hotbar only) can stop a fall that comes later. In any dimension: the End is
+   * where it is needed, but the dragon leaves no quiet there for long, so the quiet moments before it count. The gate is the taking-up's: no reflex holds the body or is between two hands, no melee episode, no handover
+   * reserved, nothing physical runs or waits for the body, no dragon hazard; and the body has not been hurt for a while. One swap click (nothing thrown away), tried a few times at most. True when it was started.
+   */
+  const carryTick = (): boolean => {
+    if (!config.retreat) return false;
+    const t = now(), memory = state.fall ??= {};
+    if (reflexHeld(bot) || bridgeOf(bot, t) || meleeEpisode(bot, t) || reservationOf(bot) || state.busy) return false;
+    let plan: ReturnType<typeof carryWanted> = null;
+    try { plan = carryWanted(bot as never, memory, t, state.healthSeen?.fellAt ?? -Infinity); } catch { plan = null; }
+    if (!plan) return false;
+    if (physicalActionBusy(bot) || (actionLeaseStatus(bot)?.waitQueue ?? 0) > 0 || isHeadCombatRunning(bot)) return false;
+    if (isEnd(bot)) { try { if (dragonHazards(bot, { now: t }).length) return false; } catch { return false; } }
+    noteCarryTry(memory, t);
+    log.info(`🪣 水バケツを荷から hotbar へ移す（${plan.gives ?? '空き'}と入れ替え）`);
+    void executeAction(bot as any, 'floor-carry', CARRY_TIMEOUT_MS, (() => carryBucket(bot as never, createMotorPort(bot) as never, memory, plan!)) as never,
+      { priority: FLOOR_CARRY_PRIORITY, safetyLease: false, waitForQuiescence: false, legacyExecutingSkill: true })
+      .then(result => { const done = result as { success?: boolean; result?: string } | undefined; log.info(`🪣 ${done?.result ?? '水バケツの持ち替えが終わった'}`); }, () => undefined)
+      .catch(() => undefined);
+    return true;
+  };
   bot.on('physicsTick', () => {
     // r7: the health seen tick by tick (the cover goes on while it falls).
     const health = bot.health ?? 20, seen = state.healthSeen;
@@ -3702,6 +3726,7 @@ export function installFloorReflexes(bot: FloorBody, config: FloorConfig = floor
     if (lowFirst && !isHeadCombatRunning(bot) && meleeTick()) return;
     // The End: the last of the floor's hands, in a quiet moment: the water a clutch poured and was cut off before taking up again.
     if (scoopTick()) return;
+    if (carryTick()) return;
     if (!budget && Date.now() < state.retryAt) return;
     // The body puts on no armour by itself (equip is a step of act).
     let food: Item | null = null;

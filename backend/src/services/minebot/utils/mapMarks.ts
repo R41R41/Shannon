@@ -15,6 +15,8 @@ import { isAngry } from './hostileMobHints.js';
  * Read from the loaded chunks by their palettes (utils/loadedBlockScan), at most every RESCAN_MS or when the body has moved.
  */
 const RANGE = 48;
+/** How many obsidian blocks one look counts at the most (the scan stops there). */
+export const OBSIDIAN_MAX_HITS = 32;
 const ORE_RANGE = 24;
 const MAX_LINES = 12;
 const RESCAN_MS = 3000;
@@ -146,7 +148,7 @@ function computeMarks(bot: MarkBody, feet: Cell): Mark[] {
   const queries: Record<string, LoadedBlockQuery> = {
     places: { names: ['furnace', 'blast_furnace', 'smoker', 'crafting_table', 'chest', 'barrel', 'trapped_chest', ...beds], maxDistance: RANGE, maxHits: 64 },
     water: { names: ['water'], maxDistance: RANGE, maxHits: 64 }, lava: { names: ['lava'], maxDistance: RANGE, maxHits: 64 },
-    obsidian: { names: ['obsidian', 'crying_obsidian'], maxDistance: RANGE, maxHits: 32 },
+    obsidian: { names: ['obsidian', 'crying_obsidian'], maxDistance: RANGE, maxHits: OBSIDIAN_MAX_HITS },
     ores: { names: ORE_NAMES, maxDistance: ORE_RANGE, maxHits: 128 },
     wood: { names: WOOD_NAMES, maxDistance: WOOD_RANGE, maxHits: 64 },
     ...(village ? { crops: { names: ['hay_block', 'wheat', 'carrots', 'potatoes', 'beetroots'], maxDistance: 96, maxHits: 128 } } : {}),
@@ -204,7 +206,8 @@ function computeMarks(bot: MarkBody, feet: Cell): Mark[] {
     if (sources.length) add(fluid, cellOf(sources[0].position), fluid === 'water' ? 'w' : 'L', LABEL[fluid], fluid === 'lava' ? `溜まりの源 ${sources.length}` : '', 1);
   }
   const obsidian = scan('obsidian');
-  if (obsidian.length) add('obsidian', cellOf(obsidian[0].position), 'O', '黒曜石', `×${obsidian.length}`, 2);
+  // The scan stops at OBSIDIAN_MAX_HITS: a count that reached it is a floor, not the number there are (a head read "×32" as exactly 32 and did not count on more).
+  if (obsidian.length) add('obsidian', cellOf(obsidian[0].position), 'O', '黒曜石', obsidian.length >= OBSIDIAN_MAX_HITS ? `範囲内 ${OBSIDIAN_MAX_HITS} 個以上（最寄りはこの座標）` : `×${obsidian.length}`, 2);
   // Ore that shows, nearest of each kind with how many are seen.
   const ores = new Map<string, { hit: LoadedBlockHit; n: number }>();
   for (const hit of scan('ores')) {

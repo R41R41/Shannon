@@ -18,6 +18,7 @@ import { createProbeBot } from '../src/services/minebot/testing/MinecraftProbeBo
 import { NativeCommonFcaBody } from '../src/services/minebot/integration/commonFca/nativeBody.js';
 import { madeStamp } from './lab/madeStamp.js';
 import { entityHealth } from '../src/services/minebot/utils/mapMarks.js';
+import { clutchWanted } from '../src/services/minebot/utils/fallClutch.js';
 import { partBox, partTarget, boxDistance, type DragonPart } from '../src/services/minebot/utils/dragonParts.js';
 import { breathCloudsOf, dragonPhaseOf, endDragonOf, endObservation } from '../src/services/minebot/utils/dragonState.js';
 import { dragonHazards } from '../src/services/minebot/utils/dragonDanger.js';
@@ -1464,6 +1465,119 @@ scenes.fall = async () => {
   }
   await flatten(); await ask('kill @e[type=minecraft:item]');
   return { trials };
+};
+
+scenes.fall_far = async () => {
+  // A fall of 40 blocks with the hotbar full (as in the field: food, tools, blocks, a bed, a bow, a sword) and the bucket of water in the hotbar, in the pack, or not carried; straight down, or pushed sideways in the air
+  // (the body's own air control, a forward pulse of FALL_DRIFT_MS at the start: the push a wing gives is of the same kind, a speed along x). Measured: whether the clutch poured, where, and the health lost.
+  await protect(false);
+  releaseReflex();
+  await park(true);
+  const height = Number(process.env.FALL_HEIGHT ?? 40), drifts = (process.env.FALL_DRIFT_MS ?? '400').split(',').map(Number), repeats = Number(process.env.FALL_REPEATS ?? 3);
+  const full = ['cooked_porkchop 16', 'diamond_pickaxe', 'obsidian 8', 'stick 8', 'stone_pickaxe', 'cobblestone 64', 'red_bed', 'bow'];
+  const cases: Array<[string, string[], string[], number]> = [
+    ['bucket in the hotbar, straight', [...full, 'water_bucket'], [], 0],
+    ...drifts.map((ms): [string, string[], string[], number] => [`bucket in the hotbar, pushed sideways ${ms}ms`, [...full, 'water_bucket'], [], ms]),
+    ['bucket in the pack, straight', [...full, 'iron_sword'], ['water_bucket'], 0],
+  ];
+  const trials: Array<Record<string, unknown>> = [];
+  for (const [label, items, pack, driftMs] of cases) {
+    const drift = driftMs > 0;
+    const n = label.includes('pack') ? Math.min(repeats, 1) : repeats;
+    for (let k = 0; k < n; k++) {
+      await flatten(); await ask('kill @e[type=minecraft:item]');
+      await gear(items);
+      for (const [slot, item] of pack.entries()) await ask(`item replace entity ${ACTOR} inventory.${slot} with minecraft:${item}`);
+      await wear();
+      actor.setQuickBarSlot(0); await sleep(300);
+      await ask(`effect give ${ACTOR} minecraft:instant_health 1 5`);
+      await standAt(0.5, g, 8.5); await sleep(1000);
+      const healthBefore = Number(actor.health), deathsBefore = actorDeaths, lowest = trackMinHealth(), ledgerMark = (actor.reflexLedger?.mark?.() as number | undefined) ?? 0;
+      const start = Date.now();
+      const track: number[][] = [];
+      let landedAfterMs: number | null = null, landing: number[] | null = null;
+      const poll = every(25, () => { const e = actor.entity; if (e) track.push([Date.now() - start, round(e.position.x, 2) ?? 0, round(e.position.y, 2) ?? 0, round(e.velocity?.y ?? 0, 2) ?? 0, e.isInWater ? 1 : 0]); });
+      actor.look(-Math.PI / 2, 0, true);
+      await ask(`${END} tp ${ACTOR} 0.5 ${g + height} 8.5`);
+      if (drift) { actor.setControlState('forward', true); setTimeout(() => actor.setControlState('forward', false), driftMs); }
+      for (let i = 0; i < 200 && landedAfterMs === null; i++) { await sleep(50); if (Date.now() - start > 600 && (actor.entity.onGround || actor.entity.isInWater) && actor.entity.position.y < g + 2) { landedAfterMs = Date.now() - start; landing = [round(actor.entity.position.x, 2) ?? 0, round(actor.entity.position.y, 2) ?? 0, round(actor.entity.position.z, 2) ?? 0]; } }
+      await sleep(2500);
+      clearInterval(poll); actor.setControlState('forward', false);
+      const entries = (actor.reflexLedger?.entriesSince?.(ledgerMark) as Array<{ kind: string; outcome: string; detail: string }> | undefined) ?? [];
+      const fall = (actor.floorReflexes as any)?.fall ?? {};
+      const result = {
+        label, k, height, driftMs: drift ? driftMs : 0, healthBefore, healthAfter: Number(actor.health), healthLost: round(healthBefore - Number(actor.health), 1), lowest: lowest.stop(), died: actorDeaths > deathsBefore,
+        landedAfterMs, landing, driftX: landing ? round(landing[0] - 0.5, 2) : null, pour: fall.pour ?? null, waterObserved: (fall.waterObserved ?? []).length, fastestVy: Math.min(0, ...track.map(t => t[3])),
+        ledger: entries.slice(0, 4).map(e => `${e.kind}:${e.outcome}:${e.detail.slice(0, 110)}`), track: track.filter((_, i) => i % 4 === 0).slice(-14),
+      };
+      log(`FALLFAR ${label} #${k}: ${JSON.stringify(result)}`);
+      trials.push(result);
+      if (actorDeaths > deathsBefore) { await sleep(2500); await ask(`${END} tp ${ACTOR} 100 50 0`); await sleep(1500); await ask('gamemode survival MinebotTrial'); await sleep(500); }
+    }
+  }
+  await flatten(); await ask('kill @e[type=minecraft:item]');
+  return { trials, bodyVersion: body.bodyVersion() };
+};
+
+scenes.fall_carry = async () => {
+  // The bucket in the pack is carried to the hotbar in a quiet time (utils/fallClutch carryWanted/carryBucket, the floor's carryTick), and then stops a fall of 40 blocks. Cases: the End and the overworld standing quietly with the hotbar
+  // full except a stick; a hotbar with nothing that may be given up (nothing is moved); the hand on the only light slot; then the fall (straight and pushed) after the carry.
+  await protect(false);
+  releaseReflex();
+  await park(true);
+  const full = ['cooked_porkchop 16', 'diamond_pickaxe', 'obsidian 8', 'stick 8', 'stone_pickaxe', 'cobblestone 64', 'red_bed', 'bow', 'iron_sword'];
+  const noLight = full.map(item => item.startsWith('stick') ? 'golden_apple 4' : item);
+  const hotbarNames = () => (actor.inventory.items() as Array<{ name: string; slot: number }>).filter(item => item.slot >= 36 && item.slot <= 44).map(item => `${item.slot - 36}:${item.name}`);
+  const packBucket = () => (actor.inventory.items() as Array<{ name: string; slot: number }>).some(item => item.name === 'water_bucket' && item.slot >= 9 && item.slot < 36);
+  const out: Array<Record<string, unknown>> = [];
+  const ready = async (items: string[], hand: number) => {
+    const fallState = (actor.floorReflexes as any)?.fall; if (fallState) delete fallState.carry; // a new bucket in the pack: the count of swaps starts again (a trial is not a life)
+    await gear(items);
+    for (let i = 0; i < 40 && hotbarNames().length < items.length; i++) await sleep(100); // the hotbar is as given before the bucket comes into the pack
+    actor.setQuickBarSlot(hand); await sleep(300); // the hand is on its slot before the bucket comes into the pack
+    await ask(`item replace entity ${ACTOR} inventory.0 with minecraft:water_bucket`); await wear();
+  };
+  const waitCarry = async (ms: number) => { const t0 = Date.now(); for (let i = 0; i < 30 && !packBucket() && !hotbarNames().some(n => n.endsWith('water_bucket')); i++) await sleep(100); while (Date.now() - t0 < ms && packBucket()) await sleep(200); return Date.now() - t0; };
+  // 1. the End, quiet
+  await flatten(); await ask('kill @e[type=minecraft:item]');
+  await standAt(0.5, g, 8.5); await ready(full, 0); await standAt(0.5, g, 8.5);
+  const t1 = await waitCarry(15_000);
+  out.push({ case: 'end, quiet, stick to give', carriedAfterMs: packBucket() ? null : t1, hotbar: hotbarNames(), packBucket: packBucket() });
+  // 2. the fall after the carry (straight, then pushed), repeated
+  for (let k = 0; k < Number(process.env.FALL_REPEATS ?? 2); k++) for (const [label, driftMs] of [['straight', 0], ['pushed', 400]] as Array<[string, number]>) {
+    await ready(full, 0); await standAt(0.5, g, 8.5); await waitCarry(15_000); await sleep(3500);
+    const healthBefore = Number(actor.health), deathsBefore = actorDeaths, lowest = trackMinHealth(), ledgerMark = (actor.reflexLedger?.mark?.() as number | undefined) ?? 0;
+    const t0 = Date.now(), seen: Array<[number, number, number]> = [];
+    const onDeath = () => { const e = actor.entity; seen.push([Date.now() - t0, round(e?.position?.y, 1) ?? -1, round(e?.velocity?.y, 2) ?? 0]); };
+    actor.once('death', onDeath);
+    const diag: Array<Record<string, unknown>> = [];
+    const diagTimer = every(50, () => { const e = actor.entity; if (!e || e.onGround || (e.velocity?.y ?? 0) > -0.75 || diag.length >= 3) return; let w: string | null = null; try { w = clutchWanted(actor as never, {}, Date.now()); } catch (error) { w = `threw:${String((error as Error).message).slice(0, 60)}`; } diag.push({ ms: Date.now() - t0, y: round(e.position.y, 1), vy: round(e.velocity?.y, 2), wanted: w, held: actor.heldItem?.name ?? null, slot: actor.quickBarSlot, bucketsHotbar: (actor.inventory.items() as Array<{ name: string; slot: number }>).filter(i => i.name.endsWith('bucket')).map(i => `${i.slot}:${i.name}`).join(',') }); });
+    log(`FALLCARRY before: hotbar ${hotbarNames().join(' ')} held=${actor.heldItem?.name ?? null} slot=${actor.quickBarSlot} memory=${JSON.stringify((actor.floorReflexes as any)?.fall ?? {}).slice(0, 300)}`);
+    actor.look(-Math.PI / 2, 0, true);
+    await ask(`${END} tp ${ACTOR} 0.5 ${g + 40} 8.5`);
+    if (driftMs) { actor.setControlState('forward', true); setTimeout(() => actor.setControlState('forward', false), driftMs); }
+    await sleep(4500);
+    actor.setControlState('forward', false); actor.removeListener('death', onDeath); clearInterval(diagTimer);
+    out.push({ case: `fall 40 after the carry, ${label}`, k, carried: !packBucket(), healthBefore, healthAfter: Number(actor.health), lowest: lowest.stop(), died: actorDeaths > deathsBefore, deathAt: seen[0] ?? null, diag, pour: (actor.floorReflexes as any)?.fall?.pour ?? null,
+      ledger: ((actor.reflexLedger?.entriesSince?.(ledgerMark) as Array<{ kind: string; outcome: string; detail: string }> | undefined) ?? []).slice(0, 3).map(e => `${e.kind}:${e.outcome}:${e.detail.slice(0, 90)}`), hotbar: hotbarNames().join(' ') });
+    log(`FALLCARRY ${JSON.stringify(out[out.length - 1])}`);
+  }
+  // 3. nothing may be given up: nothing is moved
+  await standAt(0.5, g, 8.5); await ready(noLight, 0); await standAt(0.5, g, 8.5);
+  await sleep(9000);
+  out.push({ case: 'end, nothing to give up', packBucketStays: packBucket(), hotbar: hotbarNames() });
+  // 4. the hand is on the only light slot (the stick's): nothing is moved
+  await ready(full, 3); await standAt(0.5, g, 8.5);
+  await sleep(9000);
+  out.push({ case: 'end, the hand on the stick', packBucketStays: packBucket(), hotbar: hotbarNames() });
+  // 5. the overworld, quiet (flat world: the ground is at y -60)
+  await ask(`execute in minecraft:overworld run tp ${ACTOR} 0.5 -59 0.5`); await sleep(3000);
+  await ready(full, 0);
+  const t5 = await waitCarry(15_000);
+  out.push({ case: 'overworld, quiet', dimension: String(actor.game?.dimension), carriedAfterMs: packBucket() ? null : t5, hotbar: hotbarNames() });
+  await standAt(0.5, g, 8.5);
+  await flatten(); await ask('kill @e[type=minecraft:item]');
+  return { trials: out, bodyVersion: body.bodyVersion() };
 };
 
 scenes.fall_cut = async () => {
