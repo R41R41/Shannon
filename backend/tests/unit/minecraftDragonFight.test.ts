@@ -519,17 +519,17 @@ describe('the floor reflex out of the dragon\'s reach', () => {
   const risen = (n: number) => () => vi.mocked(pillarUp).mock.calls.length >= n;
   const platformWorld = (): World => { const world: World = new Map(); for (let x = -1; x <= 1; x++) for (let z = 11; z <= 13; z++) world.set(key(x, 63, z), 'end_stone'); return world; };
   const OBSIDIAN = { name: 'obsidian', type: 2, count: 3 }, COBBLE = { name: 'cobblestone', type: 1, count: 20 };
-  it('rises one block above a cloud, on obsidian first, when no way out can be walked and a block is carried (the arrival platform of the End)', async () => {
+  it('rises one block above a cloud, on cobblestone before obsidian (the stock for the walls is kept), when no way out can be walked and a block is carried (the arrival platform of the End)', async () => {
     vi.mocked(pillarUp).mockClear();
     const { f, keys } = armed(platformWorld());
     f.bot.inventory = { items: () => [COBBLE, OBSIDIAN], slots: [] };
     f.bot.emit('physicsTick');
     await until(risen(1)); await new Promise(resolve => setTimeout(resolve, 150));
     expect(pillarUp).toHaveBeenCalledTimes(1);
-    expect(vi.mocked(pillarUp).mock.calls[0][1]).toEqual({ n: 1, block: 'obsidian' });
+    expect(vi.mocked(pillarUp).mock.calls[0][1]).toEqual({ n: 1, block: 'cobblestone' });
     expect(keys.some(([k, v]) => k === 'forward' && v)).toBe(false);
     const entries = f.bot.reflexLedger.entriesSince(0);
-    expect(entries.some((entry: any) => entry.kind === 'retreat' && entry.outcome === 'done' && /obsidian を足元に積んだ/u.test(entry.detail))).toBe(true);
+    expect(entries.some((entry: any) => entry.kind === 'retreat' && entry.outcome === 'done' && /cobblestone を足元に積んだ/u.test(entry.detail))).toBe(true);
     // not again at once: the next look is a while off
     f.bot.emit('physicsTick'); await new Promise(resolve => setTimeout(resolve, 100));
     expect(pillarUp).toHaveBeenCalledTimes(1);

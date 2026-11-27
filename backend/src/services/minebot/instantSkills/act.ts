@@ -113,7 +113,7 @@ const Hand = z.object({
   goals: z.array(Pos).min(2).max(8).optional().describe('go: 行き先の候補（どれか1つに着けば済み）'),
   canDig: z.array(z.string().max(40)).min(1).max(12).optional().describe('go・mine・pickup・furnace・chest・make: 掘ってよい物（stone・dirt・sand・wood か ブロック id。furnace・chest・make は書いた時だけ、その手の所まで掘って近づく）。pickup は書かなければ、target で指した落とし物だけ石・土を数マス掘って近づく（range だけの拾いは掘らない）'),
   canPlace: z.array(z.string().max(40)).min(1).max(6).optional().describe('go・obsidian・portal: 置いてよい物（持っている物だけ使う）'),
-  maxDrop: z.number().int().min(0).max(10).optional().describe('go: 一度に落ちてよい段'),
+  maxDrop: z.number().int().min(0).max(70).optional().describe('go: 一度に落ちてよい段（10 まで）。11 以上はエンドだけ: 水バケツが hotbar か手に有り・体力 18 以上・竜の火の玉や息の雲が体に届いていない時に、着水で止まる見込みで 70 まで降りる。条件が欠けると降りずに欠けた条件を返す。現世・ネザーは 10 まで'),
   waterOk: z.boolean().optional().describe('go: 水に入ってよい'),
   maxDig: z.number().int().min(0).max(200).optional().describe('go・mine・pickup・furnace・chest・make: 掘る数の上限'),
   maxPlace: z.number().int().min(0).max(100).optional().describe('go・obsidian・portal: 置く数の上限'),

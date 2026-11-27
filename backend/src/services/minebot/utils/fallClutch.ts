@@ -207,6 +207,30 @@ function inHand(bot: FallBody, name: string): { held: boolean; slot: number } | 
   return item ? { held: false, slot: (item.slot as number) - HOTBAR_FIRST } : null;
 }
 
+/**
+ * A go that may drop further than the plain guard lets (maxDrop above BIG_DROP_PLAIN_MAX, to BIG_DROP_MAX): only in the End, where this clutch stops the fall, and only when it can be counted on. What is missing, in words the
+ * planner can act on (`missing`, empty when `ok`): a bucket of water in the hotbar or the hand (a bucket in the pack is carried to the hotbar in a quiet moment, and the clutch uses no pack equip in a fall), health
+ * for the landing that fails (BIG_DROP_HEALTH), and no dragon hazard on the body now (a ball's line, a cloud, the perch's reach: the clutch is cut off by a blow). That the ground under the step is solid and inside the
+ * island, with solid ground under the columns two blocks round it too, is read at each step by the edge guard (`edgeRisk`), which holds the body at a rim whose landing is the void.
+ */
+export const BIG_DROP_PLAIN_MAX = 10;
+export const BIG_DROP_MAX = 70;
+export const BIG_DROP_HEALTH = 18;
+export function bigDropReadiness(bot: FallBody & { game?: { dimension?: string } }, hazards: () => number = () => 0): { ok: boolean; missing: string[] } {
+  const missing: string[] = [];
+  if (!isEnd(bot)) return { ok: false, missing: [`エンド以外（落下止めの水はエンドだけで効く）`] };
+  if (!inHand(bot, 'water_bucket')) {
+    const inPack = bot.inventory?.items().some(entry => entry.name === 'water_bucket');
+    missing.push(inPack ? '水の入ったバケツが荷の中にある（hotbar か手に出るまで待つ。静かな時に自動で出す）' : '水の入ったバケツを持っていない');
+  }
+  const health = bot.health ?? 20;
+  if (health < BIG_DROP_HEALTH) missing.push(`体力 ${Math.round(health * 10) / 10} が ${BIG_DROP_HEALTH} に足りない`);
+  let hazard = 0;
+  try { hazard = hazards(); } catch { hazard = 0; }
+  if (hazard > 0) missing.push('竜の火の玉・息の雲・止まり木の体が体に届いている');
+  return { ok: missing.length === 0, missing };
+}
+
 type WaterBucket = { held: boolean; slot: number };
 /** Pack equip stays refused: native inventory mutates local slots/cursor before its final packet write. */
 function waterBucket(bot: FallBody): WaterBucket | null { return inHand(bot, 'water_bucket'); }
