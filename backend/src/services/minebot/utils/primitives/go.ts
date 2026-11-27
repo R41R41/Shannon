@@ -2058,8 +2058,7 @@ export async function goWalk(ctx: StepContext, args: GoArgs): Promise<StepOutcom
     state.veto = budgetOf(digs, places);
     if (state.veto) { try { nav.setGoal?.(null); } catch { /* stopped below */ } }
   };
-  /** The advice of a dig limit: under the ground and far from a place at the surface, rock is slow and the way up is vertical (the advice to dig more sent a run 40 min through rock); anywhere else the old advice. */
-  /** Whether a dig limit is told as "vertical up first" (see goPlannedWith); `near` is read when it is asked, and a failed read is "no". */
+  /** Whether a dig limit is told as "vertical up first" (see goPlannedWith; under the ground, far from a place at the surface, rock is slow); `near` is read when it is asked, and a failed read is "no". */
   const surfaceNow = (): boolean => { try { return surfaceFirst(bot, near()); } catch { return false; } };
   const redoWith = (need: number): string => (surfaceNow() ? '' : `（出し直しは maxDig=${need} 以上）`);
   const digAdvice = (old: string): string => (surfaceNow() ? SURFACE_FIRST_HINT : old);
@@ -2552,7 +2551,7 @@ export async function goWalk(ctx: StepContext, args: GoArgs): Promise<StepOutcom
             const level = levelTip(drawn.path, aim);
             blackBoxOf(host)?.note('far_leg_held', { endY: cell.y, startY: startPosition ? Math.round(startPosition.y) : null, level: level ? [level.x, level.y, level.z] : null });
             if (!level) {
-              return fail('not_loaded', `行き先 ${cellText(aim)} は読み込まれていない地図の外で、道の先 ${cellText(cell)} は、この go を始めた高さ y=${Math.round(startPosition!.y)} と行き先を結ぶ線より ${OVERWORLD_LINE_DROP_MAX_M}m 以上低いので降りなかった（あと ${distanceTo(bot, aim).toFixed(0)}m）`,
+              return fail('not_loaded', `行き先 ${cellText(aim)} は読み込まれていない地図の外で、道の先（y=${cell.y}）は、この go を始めた高さ y=${Math.round(startPosition!.y)} と行き先を結ぶ線より ${OVERWORLD_LINE_DROP_MAX_M}m 以上低いので降りなかった（あと ${distanceTo(bot, aim).toFixed(0)}m）`,
                 '高い所を通る中継点（今の高さに近い y）へ。地下に入ったなら vertical up で地表へ上がってから');
             }
             walkTo = level;
