@@ -105,15 +105,34 @@ describe('go: a far place that is not loaded, in the overworld', () => {
     expect(outcome.ok).toBe(false);
   });
 
-  it('does not hold a go that may swim (waterOk), nor one whose place is itself 25 or more down', async () => {
-    const swim = makeSim(flat);
-    diving(swim, 2, 30);
-    const a = await drive(swim, goTo(swim, { x: 300, y: FLOOR, z: 0 }, { waterOk: true }));
-    expect(a.text).not.toContain('この go を始めた高さ');
+  it('does not hold a go whose place is itself 25 or more down (a way down is asked for)', async () => {
     const low = makeSim(flat);
     diving(low, 2, 30);
     const b = await drive(low, goTo(low, { x: 300, y: 30, z: 0 }));
     expect(b.text).not.toContain('この go を始めた高さ');
+  });
+
+  it('holds a go that may swim (waterOk) when the way dives into a cave: the leave to swim is not leave to go down into the rock', async () => {
+    const swim = makeSim(flat);
+    diving(swim, 2, 30);
+    let lowest = FLOOR;
+    const a = await drive(swim, goTo(swim, { x: 300, y: FLOOR, z: 0 }, { waterOk: true }), () => { lowest = Math.min(lowest, swim.bot.entity.position.y); });
+    expect(a.reason).toBe('not_loaded');
+    expect(a.text).toContain('この go を始めた高さ y=64');
+    expect(lowest).toBeGreaterThan(FLOOR - 3);
+  });
+
+  it('does not hold a go that may swim when the low point of the way is on the surface of water (a valley with a river), and holds the same dive over dry rock', async () => {
+    // From x = 3 on, the ground is a valley 34 deep: a river at y 30 with sky over it (the loaded ground reaches x 200, so the end of each way is read).
+    const valley: Ground = (x, y, z) => (Math.abs(x) > 200 || Math.abs(z) > R ? null : x >= 3 ? (y < 30 ? 'stone' : y === 30 ? 'water' : 'air') : flat(x, y, z));
+    const wet = makeSim(valley);
+    diving(wet, 2, 30);
+    const a = await drive(wet, goTo(wet, { x: 300, y: FLOOR, z: 0 }, { waterOk: true }));
+    expect(a.text).not.toContain('この go を始めた高さ');
+    const dry = makeSim((x, y, z) => (Math.abs(x) > 200 || Math.abs(z) > R ? null : x >= 3 ? (y <= 30 ? 'stone' : 'air') : flat(x, y, z)));
+    diving(dry, 2, 30);
+    const b = await drive(dry, goTo(dry, { x: 300, y: FLOOR, z: 0 }, { waterOk: true }));
+    expect(b.text).toContain('この go を始めた高さ');
   });
 
   it('keeps the Nether stop (10 m, the line from the body) and does not give it the overworld words', async () => {
