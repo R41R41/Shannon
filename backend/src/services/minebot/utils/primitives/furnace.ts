@@ -104,12 +104,17 @@ export async function furnaceWork(ctx: StepContext, args: FurnaceArgs): Promise<
   let window: any;
   const properties = captureFurnaceProperties(bot);
   const secondsEach = block.name === 'furnace' ? 10 : 5;
+  // A window that is still opening when the hand is stopped (or gives up waiting) opens on its own a moment later and nobody closes it: every later click of the pack goes to it in its numbering
+  // (the 11/27 check: a tidy threw the stacks 6 slots off). Closed as it arrives.
+  const opening: Promise<any> = (async () => bot.openFurnace(block))();   // a synchronous throw is a rejection too, caught below
+  const closeLate = () => { opening.then((late: any) => { try { if (late && bot.currentWindow === late) bot.closeWindow(late); else late?.close?.(); } catch { /* closed */ } }, () => { /* never opened */ }); };
   try {
-    const opened = await guard(ctx, Promise.resolve(bot.openFurnace(block)), 4000);
-    if (!opened) { properties.close(); return fail(stopped(bot, 'not_opened', `${placeText(bot, cell)} の ${block.name} が開かなかった（時間切れ。視線の途中に何かある）`, cell)); }
+    const opened = await guard(ctx, opening, 4000);
+    if (!opened) { properties.close(); closeLate(); return fail(stopped(bot, 'not_opened', `${placeText(bot, cell)} の ${block.name} が開かなかった（時間切れ。視線の途中に何かある）`, cell)); }
     window = opened.value;
   } catch (error) {
     properties.close();
+    closeLate();
     if (error instanceof StepStopped || /Action interrupted/u.test(String((error as Error)?.message))) throw error;
     return fail(stopped(bot, 'not_opened', `${placeText(bot, cell)} の ${block.name} が開かなかった: ${String((error as Error)?.message ?? error).slice(0, 80)}`, cell));
   }

@@ -3,6 +3,7 @@ import { feetCell, type Cell } from '../localMap.js';
 import { describeHeaps, planTidy, DEFAULT_ROOM, type TidyArgs, type TidyFacts, type TidyPlan, type TidyStack } from '../tidyPlan.js';
 import { eyeDistance, freeSlots, inventoryCount, StepStopped, stopped, USE_REACH, type StepContext, type StepOutcome } from './common.js';
 import { drop } from './body.js';
+import { CAP_BLOCKS } from './dropPit.js';
 import { furnace as furnaceRaw, furnaceBusy } from './furnace.js';
 import { make as makeRaw } from './make.js';
 import { smelt as smeltRaw } from './smelt.js';
@@ -66,6 +67,9 @@ export function readTidyFacts(bot: any): TidyFacts & { furnaceCell: Cell | null;
   return { free: freeSlots(bot), table, furnace: !!furnaceCell || carried || (table && stones >= 8), furnaceCell, tableAtHand: atHand, furnaceCarried: carried, nether: String(bot.game?.dimension ?? '').includes('nether') };
 }
 
+/** The line already says that something not asked for left the pack (the drop's own words). */
+const thrownHonest = (notes: string[]) => notes.some(note => note.includes('頼んでいない'));
+
 const fmt = (pairs: Array<{ item: string; count: number }>) => pairs.map(entry => `${entry.item}×${entry.count}`).join('・');
 
 export async function tidy(ctx: StepContext, args: TidyHandArgs): Promise<StepOutcome> {
@@ -126,7 +130,11 @@ export async function tidy(ctx: StepContext, args: TidyHandArgs): Promise<StepOu
     if (!thrown.ok) {
       if (thrown.reason === 'threat_exposed') threat = true;
       else dropFailed = thrown;
-      notes.push(threat ? '敵が近く捨てられず' : `捨てられず（${String(thrown.text).slice(0, 70)}）`);
+      notes.push(threat ? '敵が近く捨てられず' : `捨てられず（${String(thrown.text).slice(0, thrown.reason === 'wrong_items_thrown' ? 260 : 70)}）`);
+    } else {
+      // Thrown, but something not asked for went with it (and was taken up again, or not): the drop's own words go in the line.
+      const stray = /頼んでいない.*?残りの投げは止めた/su.exec(String(thrown.text));
+      if (stray) notes.push(stray[0]);
     }
   }
 
@@ -143,6 +151,13 @@ export async function tidy(ctx: StepContext, args: TidyHandArgs): Promise<StepOu
   }
 
   const after = countsOf(stacksNow(bot));
+  // The pack as a whole is read, not only the names that were asked for: a kind that is not thrown, made from, smelted or burnt and whose count went down was thrown by mistake
+  // (the 11/27 check: "空き 0→4 マス（何もしなかった）" with the eyes of ender, the pork, a bed and an axe in the hole). It is said, never hidden by the free slots.
+  const mayDrop = new Set<string>([...plan.throw.map(e => e.item), ...plan.make.map(job => job.from.replace(/×\d+$/u, '')), ...plan.smelt.map(l => l.item), ...(plan.fuel ? [plan.fuel.item] : []), ...CAP_BLOCKS,
+    ...(plan.smelt.length ? ['furnace', 'cobblestone', 'cobbled_deepslate', 'crafting_table'] : []), ...(plan.make.length ? ['crafting_table'] : [])]);
+  const woodForTable = (name: string) => plan.smelt.length > 0 && /_planks$|_log$|^stick$/u.test(name);
+  const unasked = [...before].filter(([name]) => !mayDrop.has(name) && !woodForTable(name)).map(([name, n]) => ({ item: name, count: n - (after.get(name) ?? 0) })).filter(entry => entry.count > 0);
+  if (unasked.length && !thrownHonest(notes)) notes.push(`頼んでいない ${fmt(unasked)} が持ち物から減った（捨てる物でも作る物でもない。穴の近くに落ちていれば拾い直す）`);
   const threw = plan.throw.map(entry => ({ item: entry.item, count: Math.max(0, (before.get(entry.item) ?? 0) - (after.get(entry.item) ?? 0)) })).filter(entry => entry.count > 0);
   const parts: string[] = [];
   if (threw.length) parts.push(`捨てた ${fmt(threw)}`);
@@ -150,6 +165,7 @@ export async function tidy(ctx: StepContext, args: TidyHandArgs): Promise<StepOu
   const freeAfter = freeSlots(bot);
   const hole = stats.inside + stats.outside + stats.unverified + stats.lava > 0 || threw.length ? `。${stats.lava ? `溶岩へ ${stats.lava} 個・` : ''}穴の中 ${stats.inside} 個・外 ${stats.outside} 個${stats.unverified ? `（確かめられず ${stats.unverified} 個）` : ''}` : '';
   const tail = `${hole}${notes.length ? `。${notes.join('。')}` : ''}`;
+  if (unasked.length && !threw.length && !did.length) return stopped(bot, 'wrong_items_thrown', `tidy 止まった wrong_items_thrown: ${line(freeAfter, parts, tail)}`);
   if (freeAfter <= freeBefore && !threw.length && !did.length) {
     const reason = threat ? 'threat_exposed' : dropFailed ? (/limit_time|timeout/u.test(String(dropFailed.reason)) ? 'timeout' : String(dropFailed.reason ?? 'no_room')) : 'no_room';
     return stopped(bot, reason, `tidy 止まった ${reason}: ${line(freeAfter, parts, tail)}`);

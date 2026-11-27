@@ -5,7 +5,7 @@ import { PROTECTED_UTILITY_BLOCKS } from '../../constants.js';
 import { nativeActionHost } from '../../execution/ActionExecution.js';
 import { buildMovements } from '../setMovements.js';
 import { installGroundSprint } from '../groundSprint.js';
-import { airborneGround, buriedSurface, BURIED_FAR_M, dipsBelowLine, dropsBelowGoLine, FAR_LEG_M, inOverworld, LINE_DROP_MAX_M, netherOf, nextLeg, OVERWORLD_LINE_DROP_MAX_M, surfaceFirst, SURFACE_FIRST_HINT } from '../farLegs.js';
+import { airborneGround, buriedSurface, BURIED_FAR_M, dipsBelowLine, dropsBelowGoLine, FAR_LEG_M, inOverworld, LINE_DROP_MAX_M, netherOf, nextLeg, OVERWORLD_LINE_DROP_MAX_M, surfaceFirst, SURFACE_FIRST_HINT, surfaceY } from '../farLegs.js';
 import { bodyReader, feetCell, type BlockReader, type Cell } from '../localMap.js';
 import { chooseTool, canHarvest, nearlyBroken, handDigForWay } from '../toolChoice.js';
 import { installDoorRules, isDoorlike, isPortal, mapBlockOf, nodeCell, NO_ENTER, standable, standableBeside } from '../walkRules.js';
@@ -1752,11 +1752,18 @@ export async function goWalk(ctx: StepContext, args: GoArgs): Promise<StepOutcom
   const near = (): Cell => targets.reduce((best, cell) => (distanceTo(bot, cell) < distanceTo(bot, best) ? cell : best), targets[0]);
   /**
    * Overworld, ground not loaded: whether `tip` (a point of the way the search found) is a descent the go did not ask for. The line is the one from where this go
-   * began (startPosition, fixed for the go) to the place, so each lower point does not lower the line. A go that may swim (waterOk: a sea, a river, a valley is
-   * crossed on purpose) and a place that is itself far below the start (a way down is asked for) are not held.
+   * began (startPosition, fixed for the go) to the place, so each lower point does not lower the line. A place that is itself far below the start (a way down is
+   * asked for) is not held. Leave to swim (waterOk) is not leave to go down into a cave (11/27 check: 19 of 20 long goes carried waterOk and the line held none of them):
+   * the line holds them as it holds the rest, except at a point on the surface of the water (a river, a pond, the sea: the top of its column, water at or under the point),
+   * which is crossed on purpose.
    */
+  const onWaterSurface = (cell: Cell): boolean => {
+    if (!isWaterName(nameAt(bot, cell.x, cell.y, cell.z)) && !isWaterName(nameAt(bot, cell.x, cell.y - 1, cell.z))) return false;
+    const top = surfaceY(bot, cell.x + 0.5, cell.z + 0.5);
+    return top !== null && cell.y >= top - 2;
+  };
   const dropsFromLine = (tip: Cell, aimCell: Cell): boolean =>
-    !!startPosition && inOverworld(bot) && args.waterOk !== true && dropsBelowGoLine(startPosition, aimCell, tip);
+    !!startPosition && inOverworld(bot) && dropsBelowGoLine(startPosition, aimCell, tip) && !(args.waterOk === true && onWaterSurface(tip));
   /** Of the points of a way, the one nearest the place that does not drop below the line and is at least 4 m (across) from the body; null when there is none. */
   const levelTip = (path: any[], aimCell: Cell): Cell | null => {
     const p = bot.entity.position;
