@@ -230,6 +230,17 @@ const KEEP_LAST = /_pickaxe$/u;
  * prismarine-windows both refuse a drop click while something is held (11/13 check: the throws after it were all no-ops). It is put into an empty slot first, or
  * thrown outside the window when no slot is free.
  */
+/**
+ * A window left open turns every click into the open window's numbering: bot.clickWindow goes to bot.currentWindow when there is one. A furnace's window starts the pack at slot 3
+ * (the pack's slot 9 is the furnace's 3), so a click on "slot 20" took the stack at the pack's slot 26 (the 11/27 check: a furnace take cancelled while the window was opening left it open;
+ * tidy was asked for leaf litter, roots, nylium, a fungus and dirt and threw cooked pork, a bed, the eyes of ender and an axe, each exactly 6 slots further on). The window is closed first.
+ */
+async function closeOpenWindow(ctx: StepContext, bot: any): Promise<void> {
+  if (!bot.currentWindow || typeof bot.closeWindow !== 'function') return;
+  try { bot.closeWindow(bot.currentWindow); } catch { /* the window may already be closing */ }
+  await wait(ctx, 150);
+}
+
 async function clearCursor(ctx: StepContext, bot: any): Promise<void> {
   if (!bot.inventory?.selectedItem) return;
   const slots: any[] = bot.inventory.slots ?? [];
@@ -246,7 +257,7 @@ async function clearCursor(ctx: StepContext, bot: any): Promise<void> {
  * clickWindow (a stand-in) throws with toss and tossStack.
  */
 async function tossWorstFirst(ctx: StepContext, bot: any, name: string, count: number): Promise<void> {
-  if (typeof bot.clickWindow === 'function') await clearCursor(ctx, bot);
+  if (typeof bot.clickWindow === 'function') { await closeOpenWindow(ctx, bot); await clearCursor(ctx, bot); }
   const entries = (bot.inventory?.items?.() ?? []).filter((item: any) => item.name === name);
   const left = (item: any) => item.maxDurability > 0 ? item.maxDurability - (item.durabilityUsed ?? 0) : Infinity;
   if (typeof bot.clickWindow === 'function' && entries.every((item: any) => typeof item.slot === 'number')) {
@@ -275,9 +286,23 @@ async function tossWorstFirst(ctx: StepContext, bot: any, name: string, count: n
  * A throw at a creature or a cell is only thrown: what lands where is the game's, and a trade's goods are taken up with pickup.
  */
 export async function drop(ctx: StepContext, args: DropArgs): Promise<StepOutcome> {
+  const stray: StrayThrown = { lost: [], words: '' };
+  const out = await dropCore(ctx, args, stray);
+  if (!stray.lost.length) return out;
+  const wanted = Number(out.progress?.done ?? 0);
+  if (out.ok && wanted <= 0) return { ...out, ok: false, reason: 'wrong_items_thrown', text: `頼んだ物は投げられなかった。${stray.words}。${out.text}` };
+  return { ...out, text: `${out.text}。${stray.words}` };
+}
+
+/** Items the throw took out of the pack that were not asked for (read from the pack: a count that went down for a kind that is not in the plan). */
+interface StrayThrown { lost: Array<{ item: string; n: number }>; words: string }
+
+async function dropCore(ctx: StepContext, args: DropArgs, stray: StrayThrown): Promise<StepOutcome> {
   const bot = ctx.bot;
   if (!args.items?.length) return stopped(bot, 'invalid_input', 'drop には items（物と数の列）が要る');
   const stats = args.stats ?? { inside: 0, outside: 0, unverified: 0, lava: 0, level: 0 };
+  // A window left open (a furnace's) is closed before anything is dug or thrown: the pack's clicks would go to it in its numbering.
+  if (typeof bot.clickWindow === 'function') await closeOpenWindow(ctx, bot);
   // A cell given as the text "229,-52,194" is the cell, not the name of a creature.
   const cellText3 = typeof args.toward === 'string' ? /^\s*\(?(-?\d+)\s*,\s*(-?\d+)\s*,\s*(-?\d+)\)?\s*$/u.exec(args.toward) : null;
   if (cellText3) args = { ...args, toward: { x: Number(cellText3[1]), y: Number(cellText3[2]), z: Number(cellText3[3]) } };
@@ -347,6 +372,11 @@ export async function drop(ctx: StepContext, args: DropArgs): Promise<StepOutcom
   let thrown = 0, asked = 0;
   const thrownKinds: string[] = [];
   const wentBy = new Map<string, number>();
+  const packAtStart = new Map<string, number>();
+  for (const held of (bot.inventory?.items?.() ?? []) as any[]) packAtStart.set(String(held.name), (packAtStart.get(String(held.name)) ?? 0) + Number(held.count));
+  const planned = new Set(plan.map(entry => entry.item));
+  /** What left the pack beyond the plan (a kind not asked for whose count went down). */
+  const unaskedLost = () => [...packAtStart].filter(([name]) => !planned.has(name)).map(([name, n]) => ({ item: name, n: n - inventoryCount(bot, name) })).filter(entry => entry.n > 0);
   for (const entry of plan) {
     asked += entry.keepOne ? entry.count : entry.wanted;
     if (entry.count > 0) {
@@ -360,6 +390,16 @@ export async function drop(ctx: StepContext, args: DropArgs): Promise<StepOutcom
     wentBy.set(entry.item, went);
     if (went > 0) thrownKinds.push(entry.item);
     done.push(`${entry.item}×${went} を投げた（残り${inventoryCount(bot, entry.item)}）`);
+    // A kind that was not asked for left the pack: the click hit another slot. No more is thrown; the stray stacks are taken up before the hole is closed.
+    if (unaskedLost().length) break;
+  }
+  const lostNow = unaskedLost();
+  if (lostNow.length) {
+    stray.lost = lostNow;
+    const things = lostNow.map(entry => `${entry.item}×${entry.n}`).join('・');
+    const picked = await takeStrayBack(ctx, bot, lostNow, before);
+    const still = unaskedLost();
+    stray.words = `頼んでいない ${things} が出た→${still.length ? `拾い直そうとしたが ${still.map(entry => `${entry.item}×${entry.n}`).join('・')} は戻らなかった（${picked}。目は 5 分で消える。足元の穴や近くを見て拾う）` : `拾い直した（${picked}）`}。残りの投げは止めた`;
   }
   if (kept.length && !done.length) return stopped(bot, rawKept.length && !plan.length ? 'raw_kept' : 'last_pickaxe_kept', kept.join('。'));
   const progress = () => ({ unit: 'item' as const, done: thrown, left: Math.max(0, asked - thrown) });
@@ -453,6 +493,25 @@ export async function drop(ctx: StepContext, args: DropArgs): Promise<StepOutcom
   // Continue contracts (1): the items thrown (counted from the pack), of the items asked (a kept last pickaxe is not asked).
   if (stayedNear && args.toward === undefined) return notClear(`${done.join('、')}${where}${keptWords()}`);
   return { ok: true, text: `${done.join('、')}${where}${keptWords()}`, progress: progress() };
+}
+
+/**
+ * Takes up again what a throw hit by mistake (an item entity of a kind that was not asked for, new since the throw began): by id, with the pickup hand, which walks to it and says what it took.
+ * Said in a few words for the line; what is not taken stays in the pack's count, which the caller reads again.
+ */
+async function takeStrayBack(ctx: StepContext, bot: any, lost: Array<{ item: string; n: number }>, lyingBefore: Set<number>): Promise<string> {
+  await wait(ctx, 400);
+  const names = new Set(lost.map(entry => entry.item));
+  const ids = Object.values(bot.entities ?? {}).filter((e: any) => e?.name === 'item' && e.position && !lyingBefore.has(e.id) && names.has(String(droppedName(e)))).map((e: any) => e.id as number);
+  if (!ids.length) return '落ちた物が見えず拾えなかった';
+  try {
+    const { pickup } = await import('./pickup.js');
+    const took = await pickup(ctx, { ids });
+    return String(took.text).slice(0, 120);
+  } catch (error) {
+    if (error instanceof StepStopped || /Action interrupted/u.test(String((error as Error)?.message))) throw error;
+    return `拾いに失敗: ${String((error as Error)?.message ?? error).slice(0, 60)}`;
+  }
 }
 
 const droppedName = (entity: any): string | null => { try { return entity?.getDroppedItem?.()?.name ?? null; } catch { return null; } };

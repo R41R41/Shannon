@@ -9,6 +9,19 @@ let ground: Ground | null = null;
 afterEach(() => { ground?.stop(); ground = null; });
 const packets = (client: EventEmitter) => [1500, 1600, 40, 200].forEach((value, property) => client.emit('craft_progress_bar', { windowId: 7, property, value }));
 
+describe('a furnace window that opens after the hand was stopped', () => {
+  it('is closed as it arrives, so the clicks of the pack do not go to it', async () => {
+    const g = ground = createGround({ pathfinder: false }); g.bot.activeFurnaces = []; g.start(); g.set(10, 64, 8, 'furnace');
+    const late: any = { id: 7, type: 'minecraft:furnace', inputItem: () => null, fuelItem: () => null, outputItem: () => null, close() { (g.bot as any).closeWindow(late); } };
+    (g.bot as any).openFurnace = () => new Promise(resolve => setTimeout(() => { (g.bot as any).currentWindow = late; resolve(late); }, 300));
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(), 100);
+    await expect(furnace(stepContext(g.bot, controller.signal), { at: { x: 10, y: 64, z: 8 }, take: 'output' })).rejects.toThrow();
+    await new Promise(resolve => setTimeout(resolve, 500));
+    expect((g.bot as any).currentWindow).toBeNull();
+  });
+});
+
 describe('furnace take as a collect', () => {
   it('says "not yet" with the seconds left when nothing is out, and does not wait', async () => {
     const g = ground = createGround({ pathfinder: false }); g.bot.activeFurnaces = []; g.start(); g.set(10, 64, 8, 'furnace');
