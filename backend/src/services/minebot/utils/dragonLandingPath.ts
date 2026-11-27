@@ -240,6 +240,10 @@ export function landingHeadResidual(predicted: LandingPoint, observed: LandingPo
     metres: distance(predicted.head, observed.head), source: 'head_from_packet_body_and_interpolated_history; not_independent_part_truth' };
 }
 
+/** A bed 3.95 m from the head still does 35 (bedDamage at full exposure), which is also the floor ready() checks. 3.22 m (40 per bed, five beds kill) left
+ * 4 of 20 lab rows with a head that passed at 3.2-4.4 m and no burst at all; the earlier bound is a kill-in-one-sitting bar, not a damage floor. */
+export const LANDING_FIVE_BED_RADIUS = 3.95;
+
 /** Inclusive radii; wait at least eleven receipt ticks after the acknowledged
  * explosion. A missed crossing does not end the train. */
 export function landingBurstDue(input: { phase: number | null; now: number; lastBlast: number | null;
@@ -247,7 +251,7 @@ export function landingBurstDue(input: { phase: number | null; now: number; last
   const { now, lastBlast, error } = input;
   return input.phase === 3 && [4, 5].includes(input.beds) && bedBurstDue(now, lastBlast, LANDING_BLAST_GAP_TICKS)
     && finite(input.head) && finite(input.pillow) && Number.isFinite(error) && error >= 0
-    && distance(input.head, input.pillow) + error <= (input.beds === 4 ? 2.07 : 3.22);
+    && distance(input.head, input.pillow) + error <= (input.beds === 4 ? 2.07 : LANDING_FIVE_BED_RADIUS);
 }
 
 export const landingMode = (phase: number | null): 'prepare' | 'burst' | 'seated' | 'leave' | 'wait' =>
