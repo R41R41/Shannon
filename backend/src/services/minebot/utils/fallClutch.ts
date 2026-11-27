@@ -86,7 +86,7 @@ export interface PourObservation { x: number; y: number; z: number; at: number; 
 /** The floor's fall history, recovery note, and bounded evidence of the last pour. */
 export interface FallMemory {
   from?: number; clutchAt?: number; scoop?: PendingScoop;
-  /** The bucket carried from the pack to the hotbar in a quiet time (`carryWanted`, `carryBucket`): how often it was tried, when last, and and what the last swap was. */
+  /** The bucket carried from the pack to the hotbar in a quiet time (`carryWanted`, `carryBucket`): how often it was tried, when last, and what the last swap was. */
   carry?: CarryNote;
   /** Last use and its actual target-cell update, retained even when scoop-back deletes its own note. At most one observation per pour. */
   pour?: PourObservation;
