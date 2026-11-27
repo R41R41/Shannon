@@ -1,9 +1,17 @@
 import { EventEmitter } from 'node:events';
 import { Vec3 } from 'vec3';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import * as danger from '../../src/services/minebot/utils/dragonDanger.js';
 import { equipToHandVerified } from '../../src/services/minebot/utils/equipVerified.js';
-import { coverChoice, pillarBlockAt, riseWayAt, runDragonRetreat, shootersInReach, type FloorBody } from '../../src/services/minebot/utils/floorReflexes.js';
+import { coverChoice, installFloorReflexes, pillarBlockAt, riseWayAt, runDragonRetreat, shootersInReach, type FloorBody } from '../../src/services/minebot/utils/floorReflexes.js';
+import { floorConfig } from '../../src/services/minebot/utils/floorConfig.js';
+import { pillarUp } from '../../src/services/minebot/utils/primitives/pillarUp.js';
+import { walk } from '../../src/services/minebot/utils/primitives/walk.js';
+import { dig } from '../../src/services/minebot/utils/primitives/dig.js';
+
+vi.mock('../../src/services/minebot/utils/primitives/pillarUp.js', () => ({ pillarUp: vi.fn(async () => ({ ok: true, text: 'ok' })) }));
+vi.mock('../../src/services/minebot/utils/primitives/walk.js', () => ({ walk: vi.fn(async () => ({ ok: true, text: 'ok' })) }));
+vi.mock('../../src/services/minebot/utils/primitives/dig.js', () => ({ dig: vi.fn(async () => ({ ok: true, text: 'ok' })) }));
 
 type Blocks = Map<string, string>;
 const key = (x: number, y: number, z: number) => `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
@@ -147,5 +155,55 @@ describe('a pack tool equipped over the water bucket the hand was left on', () =
     expect(outcome.held).toBe(true);
     expect(selected[0]).not.toBe(1);
     expect(slots[36 + selected[0]!]?.name).not.toBe('water_bucket');
+  });
+});
+
+describe('the floor in a cloud it cannot walk out of, under a roof it made: the rise does what riseWayAt says first', () => {
+  const small = (extra: Record<string, string>, items: Array<{ name: string; count: number }>) => {
+    const blocks: Blocks = new Map();
+    for (let x = -1; x <= 1; x++) for (let z = -1; z <= 1; z++) blocks.set(key(x, 62, z), 'end_stone');
+    for (const [k, v] of Object.entries(extra)) blocks.set(k, v);
+    const f = walker(blocks, new Vec3(0.5, 63, 0.5), items);
+    f.bot.setQuickBarSlot = () => undefined; f.bot.equip = async () => undefined; f.bot.consume = async () => undefined;
+    lyingCloud(f.bot, new Vec3(0.5, 63, 0.5));
+    return f;
+  };
+  const run = async (f: ReturnType<typeof small>) => {
+    vi.mocked(pillarUp).mockClear(); vi.mocked(walk).mockClear(); vi.mocked(dig).mockClear();
+    installFloorReflexes(f.bot, floorConfig({ MINEBOT_FCA_REFLEXES: 'default' }), { fleeTickMs: 1 });
+    f.bot.emit('physicsTick');
+    const end = Date.now() + 2500;
+    while (vi.mocked(pillarUp).mock.calls.length < 1 && Date.now() < end) await new Promise(resolve => setTimeout(resolve, 20));
+    await new Promise(resolve => setTimeout(resolve, 100));
+  };
+  const items = [{ name: 'obsidian', count: 4 }, { name: 'cobblestone', count: 2 }];
+  it('an obsidian roof over the head with room on one side: it steps there, then lays the block (cobblestone, not obsidian)', async () => {
+    const f = small({ [key(0, 65, 0)]: 'obsidian' }, items);
+    await run(f);
+    expect(walk).toHaveBeenCalledTimes(1);
+    expect(dig).not.toHaveBeenCalled();
+    expect(vi.mocked(pillarUp).mock.calls[0]![1]).toEqual({ n: 1, block: 'cobblestone' });
+  });
+  it('a cobblestone roof and the neighbours roofed too: it breaks the roof, then lays the block', async () => {
+    const roofs: Record<string, string> = { [key(0, 65, 0)]: 'cobblestone' };
+    for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) roofs[key(dx!, 65, dz!)] = 'obsidian';
+    const f = small(roofs, items);
+    await run(f);
+    expect(walk).not.toHaveBeenCalled();
+    expect(vi.mocked(dig).mock.calls[0]![1]).toMatchObject({ at: [{ x: 0, y: 65, z: 0 }] });
+    expect(pillarUp).toHaveBeenCalledTimes(1);
+  });
+  it('an obsidian roof and the neighbours roofed: nothing is broken or moved; the note names the real cause', async () => {
+    const roofs: Record<string, string> = { [key(0, 65, 0)]: 'obsidian' };
+    for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) roofs[key(dx!, 65, dz!)] = 'obsidian';
+    const f = small(roofs, items);
+    installFloorReflexes(f.bot, floorConfig({ MINEBOT_FCA_REFLEXES: 'default' }), { fleeTickMs: 1 });
+    vi.mocked(pillarUp).mockClear(); vi.mocked(dig).mockClear(); vi.mocked(walk).mockClear();
+    f.bot.emit('physicsTick');
+    await new Promise(resolve => setTimeout(resolve, 300));
+    expect(pillarUp).not.toHaveBeenCalled(); expect(dig).not.toHaveBeenCalled(); expect(walk).not.toHaveBeenCalled();
+    const note = f.bot.reflexLedger.entriesSince(0).find((entry: any) => entry.kind === 'cover_none');
+    expect(note?.detail).toContain('頭の上');
+    expect(note?.detail).not.toContain('手に入れる');
   });
 });
