@@ -3,7 +3,7 @@ import { actionSignal, hasActiveSafetyLease, nativeActionHost } from '../../exec
 import { bedBurstOnOwnedMove, bedBurstWorld } from '../bedBurstRuntime.js';
 import { LANDING_BLAST_GAP_TICKS, bedBurstDue, bedBurstProblem } from '../bedBurst.js';
 import { bedBodyBox, bedCentre, bedDamage, bedExposureSearch, landingBedBodyFireClear, landingBedRefusalSearch } from '../dragonBedGeometry.js';
-import { dragonLandingTarget, landingBurstDue, landingShotWindow, landingStandContacts, predictLandingPath, type LandingPoint } from '../dragonLandingPath.js';
+import { LANDING_FLIGHT_MIN_DAMAGE, dragonLandingTarget, landingBurstDue, landingShotWindow, landingStandContacts, predictLandingPath, type LandingPoint } from '../dragonLandingPath.js';
 import { dragonHeadVanilla } from '../dragonHeadVanilla.js';
 import { dragonHazards } from '../dragonDanger.js';
 import { dragonPhaseOf, fountainOf, isEnd } from '../dragonState.js';
@@ -16,11 +16,20 @@ export interface BedBurstArgs { at: P3[]; target: string; count: number; seconds
 const distance = (a: P3, b: P3) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
 /** Perched (5 flaming, 6 scanning, 7 attacking): the head sits where dragonHeadVanilla puts it (p 0, hy -1) for the body's own yaw, and holds still. */
 const isSeated = (phase: number | null) => phase === 5 || phase === 6 || phase === 7;
-/** A seated head 5.25 m from a pillow at full exposure still takes 25 (the flying head's 35 floor allows for forecast error; a perched head has none). */
+/** A seated head 5.25 m from a pillow at full exposure still takes 25 (the flying head's 28 floor allows for forecast error; a perched head has none). */
 export const SEATED_MIN_DAMAGE = 25;
 const SEATED_PREFILTER_METRES = 5.8;
 /** Contact margin round the perched head/neck (inflated 1.1 m like the reflex's own 1.0 + 0.1). The pose is observed, not forecast, so the 0.5 m a flying forecast carries is not added. */
 const SEATED_CONTACT_MARGIN = 0.15;
+
+const wrapAngle = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
+/** The perched yaw `lead` ticks ahead: the last two packet yaws give a turning rate, but yaw packets come every third tick, so once none has come for more than that the turn has settled and the rate is 0
+ * (carrying the last rate on would swing a settled head up to 9 ticks of turn away from where it is). */
+export function seatedYawAhead(log: ReadonlyArray<{ tick: number; yaw: number }>, tick: number, lead: number): number {
+  const a = log.at(-1)!, b = log.at(-2);
+  const rate = b && a.tick > b.tick && tick - a.tick <= 4 ? wrapAngle(a.yaw - b.yaw) / (a.tick - b.tick) : 0;
+  return a.yaw + rate * Math.min(9, Math.max(0, tick - a.tick) + 1 + lead);
+}
 
 /** One head-selected approach. Placement of supports, movement and retreat remain separate head-selected hands. */
 export async function bedBurst(ctx: StepContext, args: BedBurstArgs): Promise<StepOutcome> {
@@ -29,8 +38,9 @@ export async function bedBurst(ctx: StepContext, args: BedBurstArgs): Promise<St
   const startPhase = dragonPhaseOf(host, dragon);
   let changedBy: string | undefined;
   const seatedWhy: Record<string, number> = {};
+  let lastHazard: string | undefined;
   let diagnostic: (stage: string, code: string, extra?: () => Record<string, unknown>) => void = () => {};
-  const result = (done: number, code: string, unknown = false): StepOutcome => { diagnostic('finish', code, () => ({ done, changedBy, seatedWhy: { ...seatedWhy } })); return { ok: true, ...(unknown ? { goal: 'unknown' as const } : {}), code,
+  const result = (done: number, code: string, unknown = false): StepOutcome => { diagnostic('finish', code, () => ({ done, changedBy, refusal: lastHazard, seatedWhy: { ...seatedWhy } })); return { ok: true, ...(unknown ? { goal: 'unknown' as const } : {}), code,
     text: `bed_burst 確認爆発${done}/${args.count}（${code}）`, at: args.at[1], progress: { unit: 'item', done, left: null } }; };
   if (!isEnd(host) || dragon?.name !== 'ender_dragon' || ![2, 3].includes(startPhase ?? -1)) return { ok: false, reason: 'not_this_landing', text: 'bed_burst: 指定の竜の現在の進入2/3ではない' };
   if (host.version !== '1.21.11') return { ok: false, reason: 'unsupported_bed_protocol', text: 'bed_burst: 1.21.11で検証された送信形式が必要' };
@@ -82,7 +92,8 @@ export async function bedBurst(ctx: StepContext, args: BedBurstArgs): Promise<St
     if (hasActiveSafetyLease(host) || host.floorReflexes?.busy || host.floorReflexes?.retreat?.engaged || host.shieldBlock?.up) return 'reflex_or_shield_owns_body';
     if (distance(entity.position, stand) > 1) return 'landing_stand_changed';
     if (!landingBedBodyFireClear(read, entity.position)) return 'landing_fire_or_unloaded_neighbour';
-    if (dragonHazards(host, { along: [entity.position] }).length) return 'landing_hazard';
+    const hazards = dragonHazards(host, { along: [entity.position] });
+    if (hazards.length) { lastHazard = hazards.map(h => `${h.kind}:${h.why}`).join(' | '); return 'landing_hazard'; }
     const feet = { x: Math.floor(entity.position.x), y: Math.floor(entity.position.y), z: Math.floor(entity.position.z) };
     if (!['bedrock', 'obsidian'].includes(read({ ...feet, y: feet.y - 1 })?.name ?? '')) return 'landing_footing_not_durable';
     const path = predictLandingPath(receipt.history, target, world.tick(), 3);
@@ -117,7 +128,7 @@ export async function bedBurst(ctx: StepContext, args: BedBurstArgs): Promise<St
         const pillowDistance = distance(hit.head, { x: head.x + .5, y: head.y + .5, z: head.z + .5 }), damage = bedDamage(pillowDistance, exposure);
         heads?.push({ kind: hit === hits[0] ? 'head_model_at_latest_body_packet' : 'forecast_head_model', tick: hit.tick, phase: hit.phase, head: hit.head, headBox: hit.headBox, observedTick: hit.observedTick,
           forecastTick: hit.forecastTick, pillowDistance, exposure, damage });
-        if (damage < 35) { diagnostic('ready', 'head_damage_below35', () => ({ headTick: hit.tick, exposure, damage, heads })); return false; }
+        if (damage < LANDING_FLIGHT_MIN_DAMAGE) { diagnostic('ready', 'head_damage_below_floor', () => ({ headTick: hit.tick, exposure, damage, heads })); return false; }
       }
       return true;
     })();
@@ -128,16 +139,13 @@ export async function bedBurst(ctx: StepContext, args: BedBurstArgs): Promise<St
   // A perched dragon turns on the spot to face the nearest player (about 15 degrees a tick at first, settling after one to three seconds), and its yaw arrives
   // in a packet every third tick. The head is therefore modelled `lead` ticks ahead of the last packet at the packet-to-packet turning rate: a burst is allowed
   // only while the head is inside the damage floor at BOTH the estimated present and the tick the explosion lands on.
-  const wrapAngle = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
   const yawLog: Array<{ tick: number; yaw: number }> = [];
   const seatedPose = (lead = 0): LandingPoint | null => {
     if (host.entities?.[id] !== dragon) return null;
     const tick = world.tick(), seen = Number(dragon.yaw);
     if (!Number.isFinite(seen)) return null;
     if (yawLog.at(-1)?.yaw !== seen) { yawLog.push({ tick, yaw: seen }); if (yawLog.length > 8) yawLog.shift(); }
-    const a = yawLog.at(-1)!, b = yawLog.at(-2);
-    const rate = b && a.tick > b.tick ? wrapAngle(a.yaw - b.yaw) / (a.tick - b.tick) : 0;
-    const yaw = seen + rate * Math.min(9, Math.max(0, tick - a.tick) + 1 + lead);
+    const yaw = seatedYawAhead(yawLog, tick, lead);
     const position = { x: dragon.position.x, y: dragon.position.y, z: dragon.position.z };
     const h = dragonHeadVanilla({ position, yaw, yRotA: 0, p: 0, hy: -1 }); if (!h) return null;
     return { tick, observedTick: tick, forecastTick: tick + lead, phase: dragonPhaseOf(host, dragon) ?? 6, position, yaw, velocity: { x: 0, y: 0, z: 0 }, yRotA: 0, p: 0, hy: -1, head: h.feet, headBox: h.box };

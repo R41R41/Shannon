@@ -240,9 +240,10 @@ export function landingHeadResidual(predicted: LandingPoint, observed: LandingPo
     metres: distance(predicted.head, observed.head), source: 'head_from_packet_body_and_interpolated_history; not_independent_part_truth' };
 }
 
-/** A bed 3.95 m from the head still does 35 (bedDamage at full exposure), which is also the floor ready() checks. 3.22 m (40 per bed, five beds kill) left
- * 4 of 20 lab rows with a head that passed at 3.2-4.4 m and no burst at all; the earlier bound is a kill-in-one-sitting bar, not a damage floor. */
-export const LANDING_FIVE_BED_RADIUS = 3.95;
+/** A bed 4.6 m from the head still does 30 (bedDamage at full exposure); ready() checks the head against LANDING_FLIGHT_MIN_DAMAGE. 3.95 m (35 per bed) left most approaches with only a tick or two of
+ * window (lab r2b: 190 of 200 ticks of phase 3 had the head beyond it, one burst per approach), and a bed is not what runs short: a 30 bed fired earlier is worth more than a 35 bed never fired. */
+export const LANDING_FIVE_BED_RADIUS = 4.6;
+export const LANDING_FLIGHT_MIN_DAMAGE = 28;
 
 /** Inclusive radii; wait at least eleven receipt ticks after the acknowledged
  * explosion. A missed crossing does not end the train. */

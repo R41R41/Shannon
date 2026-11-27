@@ -28,9 +28,9 @@ describe('fire left by a burst during a row', () => {
 
 describe('five-bed burst radius', () => {
   const due = (distance: number) => landingBurstDue({ phase: 3, now: 100, lastBlast: null, head: { x: 0, y: 64, z: 0 }, pillow: { x: distance, y: 64, z: 0 }, beds: 5, error: 0 });
-  it('opens at 3.95 m, where a bed still does 35, and not beyond; four beds keep 2.07 m', () => {
-    expect(due(3.9)).toBe(true); expect(due(3.95)).toBe(true); expect(due(4.0)).toBe(false);
-    expect(bedDamage(3.95, 1)).toBeGreaterThanOrEqual(35 - 0.05);
+  it('opens at 4.6 m, where a bed still does 30, and not beyond; four beds keep 2.07 m', () => {
+    expect(due(4.55)).toBe(true); expect(due(4.6)).toBe(true); expect(due(4.7)).toBe(false);
+    expect(bedDamage(4.6, 1)).toBeGreaterThanOrEqual(28);
     expect(landingBurstDue({ phase: 3, now: 100, lastBlast: null, head: { x: 0, y: 64, z: 0 }, pillow: { x: 2.5, y: 64, z: 0 }, beds: 4, error: 0 })).toBe(false);
   });
 });

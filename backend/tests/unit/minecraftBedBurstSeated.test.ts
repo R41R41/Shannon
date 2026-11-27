@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { landingBedRefusalSearch, type BedSearch } from '../../src/services/minebot/utils/dragonBedGeometry.js';
+import { seatedYawAhead } from '../../src/services/minebot/utils/primitives/bedBurst.js';
 import { dragonHeadVanilla } from '../../src/services/minebot/utils/dragonHeadVanilla.js';
 import { landingDragonBoxes, type LandingPoint } from '../../src/services/minebot/utils/dragonLandingPath.js';
 
@@ -35,5 +36,15 @@ describe('the perched head', () => {
   it('lies 6.5 m from the body along its yaw and one block below it (vanilla part offset, p 0, hy -1)', () => {
     const body = { x: 0.5, y: 67.9, z: 0.5 }, h = dragonHeadVanilla({ position: body, yaw: Math.PI / 2, yRotA: 0, p: 0, hy: -1 })!;
     expect(h.feet.x).toBeCloseTo(7, 6); expect(h.feet.z).toBeCloseTo(0.5, 6); expect(h.feet.y).toBeCloseTo(66.9, 6);
+  });
+});
+
+describe('the perched yaw ahead', () => {
+  const log = [{ tick: 100, yaw: 1.0 }, { tick: 103, yaw: 1.06 }];
+  it('carries the turning rate on while yaw packets are still arriving', () => {
+    expect(seatedYawAhead(log, 104, 2)).toBeCloseTo(1.06 + 0.02 * 4, 9);
+  });
+  it('stops turning once no packet has come for more than a packet gap (a settled head does not swing on)', () => {
+    expect(seatedYawAhead(log, 140, 2)).toBe(1.06);
   });
 });

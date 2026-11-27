@@ -514,7 +514,8 @@ export function* landingBedRefusalSearch(layout: LandingBedLayout, feet: P3, pat
   if (blocking.length) return blocking.every(c => c.part === 'wing1' || c.part === 'wing2') ? 'landing_stand_under_wings' : 'landing_stand_in_dragon';
   // Include new/existing supports: an arm intersecting a part is not an admissible layout.
   const occupied = [layout.head, layout.foot, ...layout.supports, ...layout.screen].map(p => cellBox(p));
-  if (path.some(p => landingDragonBoxes(p).slice(0, 3).some((box, i) => occupied.some(cell => boxesOverlap(cell, i < 2 ? inflate(box, -1.1) : box))))) return 'landing_build_in_dragon';
+  // A perched dragon holds still and its neck/body often lie over the nearest pillows. Whether the server lets a bed go into a dragon part's box is being tried in the lab (a refused placement ends the burst unconfirmed, no bed is spent); only the flight keeps this guard.
+  if (!seated && path.some(p => landingDragonBoxes(p).slice(0, 3).some((box, i) => occupied.some(cell => boxesOverlap(cell, i < 2 ? inflate(box, -1.1) : box))))) return 'landing_build_in_dragon';
   const self = yield* landingBedSelfSearch(read, layout.head, layout.foot, feet, dimensions);
   const refusal = !Number.isFinite(self.expected) || self.expected > 6 || self.expected + 4 >= health ? 'self_damage'
     : self.exposure !== 0 ? 'landing_exposure_not_zero' : null;
