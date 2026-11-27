@@ -27,7 +27,7 @@ describe('act: the hand go', () => {
     expect(ok[0].do).toBe('go');
     expect(() => hands([{ do: 'go', to: { x: 1, y: 2, z: 3 }, canDig: [] }])).toThrow();
     expect(() => hands([{ do: 'go', goals: [{ x: 1, y: 2, z: 3 }] }])).toThrow();
-    expect(() => hands([{ do: 'go', to: { x: 1, y: 2, z: 3 }, maxDrop: 11 }])).toThrow();
+    expect(() => hands([{ do: 'go', to: { x: 1, y: 2, z: 3 }, maxDrop: 71 }])).toThrow();
     expect(() => hands([{ do: 'go', to: { x: 1, y: 2, z: 3 }, canPlace: Array.from({ length: 7 }, () => 'dirt') }])).toThrow();
     expect(stepLabel({ do: 'go', to: { x: 1, y: 2, z: 3 } } as never)).toBe('go → (1,2,3)');
     expect(stepLabel({ do: 'go', goals: [{}, {}] } as never)).toBe('go → 2か所のどれか');

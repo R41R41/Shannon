@@ -1276,7 +1276,7 @@ function leadsOutOfCloud(bot: FloorBody, hazards: Hazard[], yaw: number): boolea
   const at = bot.entity?.position;
   if (!at) return true;
   const dx = -Math.sin(yaw), dz = -Math.cos(yaw);
-  return hazards.filter(h => h.kind === 'breath' && !h.pending && cloudReaches(h.centre, h.radius, at)).every(cloud => {
+  return hazards.filter(h => h.kind === 'breath' && !h.pending && cloudReaches(h.centre, h.radius, at, DRAGON_CLEARANCE)).every(cloud => {
     const ax = at.x - cloud.centre.x, az = at.z - cloud.centre.z, length = Math.hypot(ax, az);
     return length < 1e-6 || (dx * ax + dz * az) / length >= 0.5;
   });
@@ -1578,7 +1578,7 @@ export function riseWayAt(bot: FloorBody, feet: { x: number; y: number; z: numbe
   }
   // Break the roof when every cell over the head that is not open is a placed block that is not obsidian.
   const shut = [2, 3].map(dy => ({ x: feet.x, y: feet.y + dy, z: feet.z, cell: at(feet.x, feet.y + dy, feet.z) })).filter(({ x, y, z }) => !openAt(x, y, z));
-  if (shut.length && shut.every(({ cell }) => !!cell && cell.boundingBox === 'block' && isPillarBlock(cell.name) && cell.name !== 'obsidian')) {
+  if (shut.length && shut.every(({ cell }) => !!cell && cell.boundingBox === 'block' && isPillarBlock(cell.name ?? '') && cell.name !== 'obsidian')) {
     return { block: chosen.name, roof: shut.map(({ x, y, z }) => ({ x, y, z })) };
   }
   const first = shut[0], word = first?.cell ? first.cell.name : '未ロード';
@@ -3596,7 +3596,7 @@ export function installFloorReflexes(bot: FloorBody, config: FloorConfig = floor
         state.dragonNotedAt = t;
         // The word the planner can act on: a cloud and no block to put under the feet is a body that was sent to the End without them.
         let next = '';
-        if (lying) { const way = riseWay(); if (!way.block) next = `（${way.why}）`; }
+        if (lying) { const way = riseWay(); if ('why' in way) next = `（${way.why}）`; }
         try { ledger.end(Object.assign(ledger.begin('cover_none', '', DRAGON_DETAIL_MAX), { detail: `竜の危険の中で、置かず跳ばず走らずに離れる安全な道が無い${next}: ${said}`.slice(0, DRAGON_DETAIL_MAX) }), 'failed'); } catch { /* a report */ }
       }
       return false;

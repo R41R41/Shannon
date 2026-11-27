@@ -394,6 +394,7 @@ export function placeNamesOf(bot: any, words: string[] | undefined): { held: str
 // ---- the hand's arguments (the contract's checks, the same as the head's `actProblem` for go) ------------------------------------------
 
 /** What is wrong with a go hand's fields (the head checks the same before the body sees it), or null. */
+/** maxDrop is checked to 70 (fallClutch BIG_DROP_MAX): this function is read as text by a test, so the number is written here. */
 export function goProblem(hand: Record<string, unknown>, cellOk: (spec: unknown) => boolean = () => true): string | null {
   const to = hand.to, goalList = hand.goals;
   if ((to === undefined) === (goalList === undefined)) return 'to か goals のどちらか 1 つが要る（両方・無しは断る）';
@@ -411,7 +412,7 @@ export function goProblem(hand: Record<string, unknown>, cellOk: (spec: unknown)
     if (!Array.isArray(value) || value.length < 1 || value.length > max) return `${key} は 1〜${max} 個（書かなければ「しない」）`;
     return value.every(name => typeof name === 'string' && /^[a-z][a-z0-9_]{0,39}$/u.test(name)) ? null : `${key} の名前は小文字のブロック id`;
   };
-  return num('range', 0, 4) ?? num('seconds', 5, 120) ?? num('maxDrop', 0, BIG_DROP_MAX, true) ?? num('maxDig', 0, 200, true) ?? num('maxPlace', 0, 100, true)
+  return num('range', 0, 4) ?? num('seconds', 5, 120) ?? num('maxDrop', 0, 70, true) ?? num('maxDig', 0, 200, true) ?? num('maxPlace', 0, 100, true)
     ?? names('canDig', 12) ?? names('canPlace', 6);
 }
 

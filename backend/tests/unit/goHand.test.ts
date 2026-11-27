@@ -537,7 +537,8 @@ describe('go: the arguments and the estimate', () => {
     expect(goProblem({ ...ok, range: 5 })).toContain('range は 0〜4');
     expect(goProblem({ ...ok, seconds: 4 })).toContain('seconds は 5〜120');
     expect(goProblem({ ...ok, seconds: 120, maxDrop: 10, maxDig: 200, maxPlace: 100, range: 4 })).toBeNull();
-    expect(goProblem({ ...ok, maxDrop: 11 })).toContain('maxDrop');
+    expect(goProblem({ ...ok, maxDrop: 70 })).toBeNull();
+    expect(goProblem({ ...ok, maxDrop: 71 })).toContain('maxDrop');
     expect(goProblem({ ...ok, maxDig: 1.5 })).toContain('maxDig');
     expect(goProblem({ ...ok, canDig: [] })).toContain('canDig は 1〜12');
     expect(goProblem({ ...ok, canDig: Array.from({ length: 13 }, () => 'stone') })).toContain('canDig は 1〜12');
