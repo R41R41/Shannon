@@ -46,6 +46,8 @@ async function settled(bot: any, tool: ToolLike, timeoutMs: number = SETTLE_MS):
 function hotbarWorth(bot: any, item: { name?: string } | null | undefined): number {
   if (!item) return -1;
   const name = String(item.name ?? '');
+  // The bucket of water is what stops a fall in the End: more than the rest of what is worth keeping (a pack tool taken into the hand lands in the selected slot and puts what was there in the pack).
+  if (name === 'water_bucket') return 4;
   if (/_(pickaxe|axe|shovel|hoe|sword|helmet|chestplate|leggings|boots)$/.test(name) || /^(bow|crossbow|shield|trident|elytra|totem_of_undying|flint_and_steel|shears|fishing_rod)$/.test(name)
     || /bucket$/.test(name) || /(^|_)bed$/.test(name) || name === 'torch' || name === 'ender_pearl' || bot?.registry?.foodsByName?.[name]) return 3;
   return isThrowable(name) ? 0 : 1;
@@ -66,6 +68,15 @@ function hotbarTarget(bot: any, tool: ToolLike): number {
 
 export async function equipToHandVerified(bot: any, tool: ToolLike): Promise<EquipOutcome> {
   let firstError = '';
+  // A tool in the pack comes into the hand through the selected hotbar slot, and what that slot held goes to the pack: when it holds the water bucket (the clutch's, left selected after a fall), another slot is selected first.
+  if (typeof tool.slot === 'number' && (tool.slot < HOTBAR_START || tool.slot >= HOTBAR_START + HOTBAR_SLOTS)) {
+    const slots: any[] = bot.inventory?.slots ?? [];
+    const current = HOTBAR_START + Math.min(Math.max(Number.isInteger(bot.quickBarSlot) ? bot.quickBarSlot : 0, 0), HOTBAR_SLOTS - 1);
+    if (slots[current]?.name === 'water_bucket') {
+      const target = hotbarTarget(bot, tool);
+      if (target !== current) { try { bot.setQuickBarSlot(target - HOTBAR_START); } catch { /* the plain equip goes on */ } }
+    }
+  }
   try { await bot.equip(tool, 'hand'); } catch (error: any) { firstError = error?.message ?? String(error); }
   if (await settled(bot, tool)) return { held: true, retried: false, detail: 'equip' };
 

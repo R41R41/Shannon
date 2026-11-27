@@ -1206,6 +1206,9 @@ const DRAGON_NOTE_GAP_MS = 5000;
  */
 const DRAGON_RISE_GAP_MS = 1200;
 const DRAGON_RISE_MAX = 3;
+/** The time a step to a neighbouring cell, or the breaking of a placed roof, may take before the block is put under the feet (a cloud takes four points a second). */
+const RISE_STEP_MS = 1500;
+const RISE_ROOF_MS = 2500;
 const DRAGON_RISE_WINDOW_MS = 20_000;
 const DRAGON_DETAIL_MAX = 160;
 /**
@@ -1262,7 +1265,21 @@ function dragonRetreatPlan(bot: FloorBody, hazards: Hazard[], previous?: number,
     // A newly blocked route must stop; do not substitute an unchecked ordinary turn while still in the cloud.
     if (hazards.some(h => h.kind === 'breath')) return null;
   }
-  return fleeHeadingPlan(bot, hazardCentres(hazards), previous, { noJump: true, wide: true }) ?? dragonCloudEscapePlan(bot, hazards, previous);
+  const ordinary = fleeHeadingPlan(bot, hazardCentres(hazards), previous, { noJump: true, wide: true });
+  // A cloud that lies on the body and an ordinary heading that does not lead out of it (a pillar top shorter than the 5 m look-ahead refuses every straight-away heading, and the
+  // sideways one left is a different one at each step: the body shuffled 0.2 m in three seconds, eight times, in a cloud's seven blocks): the walk to the cloud's edge is the way out.
+  if (ordinary && !leadsOutOfCloud(bot, hazards, ordinary.yaw)) return dragonCloudEscapePlan(bot, hazards, previous) ?? ordinary;
+  return ordinary ?? dragonCloudEscapePlan(bot, hazards, previous);
+}
+/** Whether a heading goes away from every cloud that lies on the body (within 60 degrees of straight away from each centre); true when no cloud lies on it. */
+function leadsOutOfCloud(bot: FloorBody, hazards: Hazard[], yaw: number): boolean {
+  const at = bot.entity?.position;
+  if (!at) return true;
+  const dx = -Math.sin(yaw), dz = -Math.cos(yaw);
+  return hazards.filter(h => h.kind === 'breath' && !h.pending && cloudReaches(h.centre, h.radius, at)).every(cloud => {
+    const ax = at.x - cloud.centre.x, az = at.z - cloud.centre.z, length = Math.hypot(ax, az);
+    return length < 1e-6 || (dx * ax + dz * az) / length >= 0.5;
+  });
 }
 export async function runDragonRetreat(bot: FloorBody, port: FloorBody, tickMs = 50): Promise<{ success: boolean; result: string; moved: number; ended: 'clear' | 'blocked' | 'cap' }> {
   const origin = bot.entity!.position.clone(), memory: { heading?: number; cloudEscape?: readonly Hazard[] } = {};
@@ -1518,15 +1535,54 @@ export function flyingShooterAbove(bot: FloorBody): string | null {
  * The block a pillar of one is made of: a full block carried, with the two cells over the head open. In the End the dragon's own two (obsidian, end stone) go first: it flies
  * through every other block and breaks it. Null: none carried, or no room.
  */
-export function pillarBlockAt(bot: FloorBody, feet: { x: number; y: number; z: number }, items: Item[] = bot.inventory?.items() ?? []): string | null {
-  const inEnd = isEnd(bot);
-  const block = items.filter(item => isPillarBlock(item.name)).reduce<{ name: string; count: number; rank: number } | null>((best, item) => {
-    const count = (item as { count?: number }).count ?? 1, rank = (inEnd && DRAGON_PROOF_BLOCKS.includes(item.name) ? 1_000_000 : 0) + count;
-    return !best || rank > best.rank ? { name: item.name, count, rank } : best;
-  }, null);
+export function pillarBlockAt(bot: FloorBody, feet: { x: number; y: number; z: number }, items: Item[] = bot.inventory?.items() ?? [], options: { rise?: boolean } = {}): string | null {
+  const block = pillarBlockChoice(bot, items, options.rise === true);
   const read = (dy: number) => (bot as unknown as TerrainBody).blockAt?.(new Vec3(feet.x, feet.y + dy, feet.z)) as FleeBlock | null | undefined;
   const open = (dy: number) => { const cell = read(dy); return !!cell && cell.boundingBox !== 'block' && !isFluid(cell.name) && !isHazardousToStandOn(cell.name); };
   return block && open(2) && open(3) ? block.name : null;
+}
+/**
+ * The block carried that a pillar is made of. In the End the dragon's own two (obsidian, end stone) go first; for a rise (a block under the feet to stand on: out of a cloud, or a step for a fall) the walls' stock is
+ * the one to keep: end stone and the other blocks first, obsidian last (the cover's walls and the line blocks of the dragon's fire are made of it, and it is the one block it cannot break).
+ */
+function pillarBlockChoice(bot: FloorBody, items: Item[], rise: boolean): { name: string; count: number } | null {
+  const inEnd = isEnd(bot);
+  return items.filter(item => isPillarBlock(item.name)).reduce<{ name: string; count: number; rank: number } | null>((best, item) => {
+    const count = (item as { count?: number }).count ?? 1;
+    const rank = rise ? (item.name === 'obsidian' ? 0 : item.name === 'end_stone' ? 2_000_000 : 1_000_000) + count
+      : (inEnd && DRAGON_PROOF_BLOCKS.includes(item.name) ? 1_000_000 : 0) + count;
+    return !best || rank > best.rank ? { name: item.name, count, rank } : best;
+  }, null);
+}
+
+/**
+ * What a rise out of a cloud (one block under the feet: the cloud lies half a block high) can be done with now. `block` null: it cannot, and `why` says which of the two it is (nothing to put, or the cells over the head
+ * are not open: the planner needs the real reason, not "get blocks" when there are some in the pack). Otherwise `block` is what is put; `stepTo` is a cell beside the body with a floor and the two cells over it open
+ * (the body turns and steps there first: a roof over its own cell is no reason to stay under it); `roof` is the cell or cells over the head that the body breaks first, only a placed block that is not obsidian
+ * (cobblestone, end stone, planks ...: obsidian takes about nine seconds and a cloud takes four points a second).
+ */
+export type RiseWay = { block: string; stepTo?: { x: number; y: number; z: number }; roof?: Array<{ x: number; y: number; z: number }> } | { block: null; why: string };
+export function riseWayAt(bot: FloorBody, feet: { x: number; y: number; z: number }, items: Item[] = bot.inventory?.items() ?? []): RiseWay {
+  const chosen = pillarBlockChoice(bot, items, true);
+  if (!chosen) return { block: null, why: '足元に積めるブロックが無い。次: 黒曜石か丸石を手に入れる' };
+  const terrain = bot as unknown as TerrainBody;
+  const at = (x: number, y: number, z: number) => terrain.blockAt?.(new Vec3(x, y, z)) as FleeBlock | null | undefined;
+  const openAt = (x: number, y: number, z: number) => { const cell = at(x, y, z); return !!cell && cell.boundingBox !== 'block' && !isFluid(cell.name) && !isHazardousToStandOn(cell.name); };
+  if (openAt(feet.x, feet.y + 2, feet.z) && openAt(feet.x, feet.y + 3, feet.z)) return { block: chosen.name };
+  const count = (name: string) => items.filter(item => item.name === name).reduce((sum, item) => sum + ((item as { count?: number }).count ?? 1), 0);
+  // Turn and step: a cardinal neighbour with a floor, the body's two cells open and the two over them open.
+  for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as const) {
+    const x = feet.x + dx, z = feet.z + dz, floor = at(x, feet.y - 1, z);
+    if (!floor || floor.boundingBox !== 'block' || isFluid(floor.name) || isHazardousToStandOn(floor.name)) continue;
+    if ([0, 1, 2, 3].every(dy => openAt(x, feet.y + dy, z))) return { block: chosen.name, stepTo: { x, y: feet.y, z } };
+  }
+  // Break the roof when every cell over the head that is not open is a placed block that is not obsidian.
+  const shut = [2, 3].map(dy => ({ x: feet.x, y: feet.y + dy, z: feet.z, cell: at(feet.x, feet.y + dy, feet.z) })).filter(({ x, y, z }) => !openAt(x, y, z));
+  if (shut.length && shut.every(({ cell }) => !!cell && cell.boundingBox === 'block' && isPillarBlock(cell.name) && cell.name !== 'obsidian')) {
+    return { block: chosen.name, roof: shut.map(({ x, y, z }) => ({ x, y, z })) };
+  }
+  const first = shut[0], word = first?.cell ? first.cell.name : '未ロード';
+  return { block: null, why: `頭の上 (${first?.x},${first?.y},${first?.z}) が ${word} で上がれない（丸石 ${count('cobblestone')}・エンドストーン ${count('end_stone')}・黒曜石 ${count('obsidian')} は持っている。隣に空きの列も、掘れる屋根も無い）。次: 掘って降りる・足場を逆にたどる・待つ` };
 }
 
 /** Runs a last stand as the work of a safety-lease action: `port` is the body's motor port, so a stronger reflex taking the body ends it. */
@@ -1815,6 +1871,8 @@ function cornerCells(bot: FloorBody, read: ReturnType<typeof bodyReader>, feet: 
  */
 /** Under this health, with two shooters or more on the body, the cover lays its block over the head before it steps (the roof ends every line; a step leaves some). */
 const CROSSFIRE_ROOF_HP = 8;
+/** A breath cloud this far from the edge of the zone it has now is near: the cover lays no roof or wall round the body (see `coverChoice`). */
+const CLOUD_NEAR_M = 3;
 export function coverChoice(bot: FloorBody, shooters: CoverShooter[], digs = 0, options: { line?: boolean; lines?: number; burning?: boolean; noDig?: boolean; digRefused?: boolean; steps?: number; noSeal?: boolean; avoid?: ReadonlySet<string>; /** 11/24: cells a line block already failed in (`x,y,z`). */ lineFailed?: readonly string[];
   clouds?: ReadonlyArray<{ centre: { x: number; y: number; z: number }; radius: number }> } = {}): { cover: Cover | null; why: string } {
   const feet = feetCell(bot as never);
@@ -1825,6 +1883,9 @@ export function coverChoice(bot: FloorBody, shooters: CoverShooter[], digs = 0, 
   if (!options.clouds) { try { zones = lyingCloudZones(bot); } catch { zones = []; } }
   const cloudAt = (cell: { x: number; y: number; z: number }) => zones.length ? cloudZoneAtCell(zones, cell.x, cell.y, cell.z) : null;
   const stepsSpent = (options.steps ?? 0) >= COVER_MAX_STEPS;
+  // A breath cloud lies on the body or within CLOUD_NEAR_M of it (the one a fireball lays grows from 3 to 7 blocks): a roof or a wall round the body stops the dragon's fire and not the cloud (it harms through
+  // blocks), and takes the two cells over the head that a rise out of the cloud needs and the ways a walk out of it needs. No roof, no corner and no line block over the head then.
+  const cloudNear = zones.some(zone => Math.abs(feet.y - zone.centre.y) <= 2 && Math.hypot(feet.x + 0.5 - zone.centre.x, feet.z + 0.5 - zone.centre.z) <= zone.radius + CLOUD_NEAR_M);
   // Cells a block was not set in earlier in this episode (a failed seal, line or corner): not asked again.
   const avoid = options.avoid ?? new Set<string>();
   const read = bodyReader(bot as never);
@@ -1882,6 +1943,7 @@ export function coverChoice(bot: FloorBody, shooters: CoverShooter[], digs = 0, 
   // the pit and the body died. A cell with someone in it is not sealed, and a seal that failed is not tried again in the episode.
   const inOver = creatureIn(bot, over);
   if (options.noSeal) sealWhy = 'この間に頭の上を塞げなかった（もう塞がない）';
+  else if (cloudNear) sealWhy = '竜の息の雲が近い（雲は屋根と壁を通る。頭の上と周りを塞がない：雲から出る道と 1 段上がる空きを残す）';
   else if (inOver) sealWhy = `頭の上 ${cellWords(over)} に ${inOver.name ?? '何か'} がいる`;
   else if (!block) sealWhy = '置くブロックを持っていない';
   else if (!overOpen) sealWhy = `頭の上 ${cellWords(over)} が ${overBlock?.name ?? '未ロード'}`;
@@ -1898,7 +1960,10 @@ export function coverChoice(bot: FloorBody, shooters: CoverShooter[], digs = 0, 
     if (!block) lineWhy = '置くブロックを持っていない';
     else if ((options.lines ?? 0) >= COVER_MAX_LINES) lineWhy = `線上にはもう ${options.lines} 個置いた`;
     else {
-      const found = lineChoice(bot, read, closed, watching, feet, new Set(options.lineFailed ?? []));
+      const avoidLine = new Set(options.lineFailed ?? []);
+      // Not in the two cells over the head (the rise out of a cloud needs them open) while a cloud is near.
+      if (cloudNear) for (const dy of [2, 3]) avoidLine.add(`${feet.x},${feet.y + dy},${feet.z}`);
+      const found = lineChoice(bot, read, closed, watching, feet, avoidLine);
       if (found && found.left === 0) {
         return { cover: { kind: 'line', cell: found.cell, block: block.name, detail: `線上の ${cellWords(found.cell)} を ${block.name} で塞いだ` }, why: '' };
       }
@@ -1908,7 +1973,7 @@ export function coverChoice(bot: FloorBody, shooters: CoverShooter[], digs = 0, 
   }
   // (b'') Open floor (w1109n): nothing beside or above the cell over the head to set a block against. After the one block on the line (cheaper, and
   // taken whenever it closes every line), the corner: a wall beside and the block over the head, one hand.
-  if (openCorner && block) {
+  if (openCorner && block && !cloudNear) {
     const openLines = (solidAt: typeof closed) => watching.reduce((sum, { entity }) => {
       try { return sum + openSightLines(bot as any, entity as any, centreOf(feet), solidAt); } catch { return sum + 1; }
     }, 0);
@@ -3459,21 +3524,40 @@ export function installFloorReflexes(bot: FloorBody, config: FloorConfig = floor
       });
     return true;
   };
-  /** The block a rise would put under the feet (obsidian or end stone first), or null when there is none to put or no room over the head for the rise. */
-  const riseBlock = (): string | null => {
-    try { const feet = feetCell(bot as never); return feet ? pillarBlockAt(bot, feet) : null; } catch { return null; }
+  /** What a rise would do now (the block it puts under the feet, end stone and the other blocks before obsidian; a step to a neighbour with open room first, or the roof of a placed block broken first), or why it cannot. */
+  const riseWay = (): RiseWay => {
+    try { const feet = feetCell(bot as never); return feet ? riseWayAt(bot, feet) : { block: null, why: '足元のマスを読めない' }; } catch { return { block: null, why: '足元のマスを読めない' }; }
   };
   /** One block under the feet, obsidian or end stone first, not again before DRAGON_RISE_GAP_MS and at most DRAGON_RISE_MAX in DRAGON_RISE_WINDOW_MS, and never while the planner's own hand is laying blocks. True when it was started. */
   const riseFromCloud = (said: string, t: number): boolean => {
     const rises = (state.dragonRises ?? []).filter(when => t - when <= DRAGON_RISE_WINDOW_MS);
     if (rises.length >= DRAGON_RISE_MAX || (rises.length && t - rises[rises.length - 1] < DRAGON_RISE_GAP_MS)) return false;
     if (LAYING_HANDS.has(String((bot as { actHandNow?: string }).actHandNow ?? ''))) return false;
-    const block = riseBlock();
-    if (!block) return false;
+    const way = riseWay();
+    if (!way.block) return false;
+    const block = way.block;
     state.dragonRises = [...rises, t]; state.busy = 'flee';
-    log.warn(`🐉 ${said}: 歩いて離れる道が無い。${block} を足元に積んで 1 段上がる`);
-    const handle = ledger.begin('retreat', `竜の雲から歩いて離れる道が無く、${block} を足元に積んで 1 段上がる: ${said}`, DRAGON_DETAIL_MAX);
-    void take('floor-dragon', FLOOR_RETREAT_PRIORITY, LAST_STAND_TIMEOUT_MS.pillar + 1000, async () => { const port = createMotorPort(bot); await settleOnFloor(bot, port); return runLastStand(bot, port, { kind: 'pillar', block, detail: '' }); })
+    const first = way.stepTo ? `向きを変えて ${cellWords(way.stepTo)} へ動き、` : way.roof ? `頭の上 ${way.roof.map(cellWords).join('・')} の屋根を壊し、` : '';
+    log.warn(`🐉 ${said}: 歩いて離れる道が無い。${first}${block} を足元に積んで 1 段上がる`);
+    const handle = ledger.begin('retreat', `竜の雲から歩いて離れる道が無く、${first}${block} を足元に積んで 1 段上がる: ${said}`, DRAGON_DETAIL_MAX);
+    void take('floor-dragon', FLOOR_RETREAT_PRIORITY, LAST_STAND_TIMEOUT_MS.pillar + 1000 + (way.stepTo ? RISE_STEP_MS : 0) + (way.roof ? RISE_ROOF_MS : 0), async () => {
+      const port = createMotorPort(bot);
+      if (way.stepTo || way.roof) {
+        const base = feetCell(bot as never) ?? { x: 0, y: 0, z: 0 };
+        const ctx = { bot: port, stop: new AbortController().signal, deadline: Date.now() + (way.stepTo ? RISE_STEP_MS : RISE_ROOF_MS), facing: 'north' as const, base };
+        if (way.stepTo) {
+          const { walk } = await import('./primitives/walk.js');
+          const walked = await walk(ctx as never, { to: way.stepTo, range: 0, sprint: false });
+          if (!walked.ok) return { success: false, result: `向きを変えて動けなかった（${walked.text}）` };
+        } else if (way.roof) {
+          const { dig } = await import('./primitives/dig.js');
+          const dug = await dig(ctx as never, { at: way.roof, collect: false, exposeOk: true });
+          if (!dug.ok) return { success: false, result: `頭の上の屋根を壊せなかった（${dug.text}）` };
+        }
+      }
+      await settleOnFloor(bot, port);
+      return runLastStand(bot, port, { kind: 'pillar', block, detail: '' });
+    })
       .then(result => {
         const done = result as { success?: boolean; result?: string } | undefined;
         handle.detail = `竜の雲から歩いて離れる道が無く、${block} を足元に積んだ（${done?.result ?? ''}）: ${said}`.slice(0, DRAGON_DETAIL_MAX);
@@ -3511,7 +3595,8 @@ export function installFloorReflexes(bot: FloorBody, config: FloorConfig = floor
       if (t - (state.dragonNotedAt ?? -Infinity) >= DRAGON_NOTE_GAP_MS) {
         state.dragonNotedAt = t;
         // The word the planner can act on: a cloud and no block to put under the feet is a body that was sent to the End without them.
-        const next = lying && !riseBlock() ? '（足元に積めるブロックが無い。次: 黒曜石か丸石を手に入れる）' : '';
+        let next = '';
+        if (lying) { const way = riseWay(); if (!way.block) next = `（${way.why}）`; }
         try { ledger.end(Object.assign(ledger.begin('cover_none', '', DRAGON_DETAIL_MAX), { detail: `竜の危険の中で、置かず跳ばず走らずに離れる安全な道が無い${next}: ${said}`.slice(0, DRAGON_DETAIL_MAX) }), 'failed'); } catch { /* a report */ }
       }
       return false;
