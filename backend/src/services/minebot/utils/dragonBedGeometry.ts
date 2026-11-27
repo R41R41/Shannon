@@ -350,6 +350,9 @@ export function* landingFountainStandSearch(target: P3, here: P3, read: BedBlock
   return yield* landingCompactStandSearch(target, here, read, budget, health, history);
 }
 
+/** Preferred distance of the compact stand from the column's centre (the first valid stand nearest it wins). */
+export const COMPACT_STAND_COLUMN_METRES = 1.5;
+
 /** A small, observed-side alternative when the all-bearing canopy does not fit.
  * Phase-2 packet history orders spatial candidates only; no future path or r253
  * timing enters the search. Entry and every burst still recheck the real path.
@@ -374,7 +377,10 @@ export function* landingCompactStandSearch(target: P3, here: P3, read: BedBlockR
       || [head, foot].some(p => p.x === column.x && p.z === column.z)) continue;
     const tops = [head, foot].map(p => ({ ...p, y: p.y - 1 }));
     if (tops.some(p => !durable(p) && !bedCanReplace(read(p)))) continue;
-    for (const drop of [3, 4]) for (const [sx, sz] of offsets) {
+    // Of the stands that work, prefer one about 1.5 m from the column: a perched dragon turns its neck over the player, and a stand within about 2.5 m of its body (it lands within 1 m of the column) stays under that neck, not in it.
+    const byColumn = [...offsets].sort(([ax, az], [bx, bz]) => Math.abs(Math.hypot(head.x + ax + .5 - target.x, head.z + az + .5 - target.z) - COMPACT_STAND_COLUMN_METRES)
+      - Math.abs(Math.hypot(head.x + bx + .5 - target.x, head.z + bz + .5 - target.z) - COMPACT_STAND_COLUMN_METRES));
+    for (const drop of [3, 4]) for (const [sx, sz] of byColumn) {
       yield;
       const stand = { x: head.x + sx + .5, y: head.y - drop, z: head.z + sz + .5 };
       const cell = { x: Math.floor(stand.x), y: stand.y, z: Math.floor(stand.z) };
@@ -489,7 +495,9 @@ export function landingBedRefusal(layout: LandingBedLayout, feet: P3, path: read
   return finishBedSearch(landingBedRefusalSearch(layout, feet, path, read, health, error, dimensions));
 }
 export function* landingBedRefusalSearch(layout: LandingBedLayout, feet: P3, path: readonly LandingPoint[], read: BedBlockReader,
-  health: number, error = 0.5, dimensions: { width?: number; height?: number } = {}, diagnostic?: { self?: ReturnType<typeof landingBedSelf> }): BedSearch<string | null> {
+  health: number, error = 0.5, dimensions: { width?: number; height?: number } = {}, diagnostic?: { self?: ReturnType<typeof landingBedSelf> },
+  /** A perched dragon: its wings only push (dragonHazards: no damage at the perch, lab r105/r108/r109), so only head/neck contact refuses. */
+  seated = false): BedSearch<string | null> {
   if (!Number.isFinite(health) || !Object.values(feet).every(Number.isFinite)) return 'landing_estimate_unknown';
   if (!path.length || !Number.isFinite(error) || error < 0) return 'landing_prediction_missing';
   if ([layout.head, layout.foot].some(p => !bedCanReplace(read(p)))) return 'landing_bed_cells_not_replaceable';
@@ -501,7 +509,9 @@ export function* landingBedRefusalSearch(layout: LandingBedLayout, feet: P3, pat
   if (!landingBedBodyFireClear(read, feet, dimensions.width ?? 0.6, dimensions.height ?? 1.8)) return 'landing_fire_or_unloaded_neighbour';
   if ([...layout.supports, ...layout.screen].some(p => !['obsidian', 'bedrock'].includes(read(p)?.name ?? ''))) return 'landing_shield_missing';
   const body = bedBodyBox(feet, Math.max(0.6, dimensions.width ?? 0.6), Math.max(1.8, dimensions.height ?? 1.8));
-  if (landingStandContacts(path, body, error).some(c => c.blocking)) return 'landing_stand_in_dragon';
+  const blocking = landingStandContacts(path, body, error).filter(c => c.blocking && !(seated && (c.part === 'wing1' || c.part === 'wing2')));
+  // Head or neck on the stand ends the train as ever; a wing alone (a push, 5 damage in flight) only holds fire until it has passed.
+  if (blocking.length) return blocking.every(c => c.part === 'wing1' || c.part === 'wing2') ? 'landing_stand_under_wings' : 'landing_stand_in_dragon';
   // Include new/existing supports: an arm intersecting a part is not an admissible layout.
   const occupied = [layout.head, layout.foot, ...layout.supports, ...layout.screen].map(p => cellBox(p));
   if (path.some(p => landingDragonBoxes(p).slice(0, 3).some((box, i) => occupied.some(cell => boxesOverlap(cell, i < 2 ? inflate(box, -1.1) : box))))) return 'landing_build_in_dragon';

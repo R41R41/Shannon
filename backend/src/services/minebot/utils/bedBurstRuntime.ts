@@ -130,6 +130,12 @@ function installBedBurstWorld(bot: any) {
       return s && d && s.entity === d.entity && s.approach === d.approach && s.epoch === epoch
         ? { ...structuredClone(s.layout), landingTarget: { ...s.target }, targetChanged: s.targetChanged, changedBy: s.changedBy, readyAt: s.readyAt } : null;
     },
+    /** Every layout this phase-2 plan remembered for the current dragon and approach (the seated train picks the pillow nearest the seated head). */
+    sitesOf: (id: number) => {
+      const d = dragon(id); if (!d) return [];
+      return [...sites.values()].filter(s => s.entity === d.entity && s.approach === d.approach && s.epoch === epoch)
+        .map(s => ({ ...structuredClone(s.layout), landingTarget: { ...s.target }, targetChanged: s.targetChanged, changedBy: s.changedBy, readyAt: s.readyAt }));
+    },
     nextSequence: () => { if (sequence >= 0x7ffffffe) throw new Error('prediction_sequence_exhausted'); const next = sequence + 1; sequence += 2; return next; }, stop };
 }
 

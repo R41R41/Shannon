@@ -2,8 +2,9 @@ import { Vec3 } from 'vec3';
 import { actionSignal, hasActiveSafetyLease, nativeActionHost } from '../../execution/ActionExecution.js';
 import { bedBurstOnOwnedMove, bedBurstWorld } from '../bedBurstRuntime.js';
 import { LANDING_BLAST_GAP_TICKS, bedBurstDue, bedBurstProblem } from '../bedBurst.js';
-import { bedBodyBox, bedDamage, bedExposureSearch, landingBedBodyFireClear, landingBedRefusalSearch } from '../dragonBedGeometry.js';
-import { dragonLandingTarget, landingBurstDue, landingShotWindow, landingStandContacts, predictLandingPath } from '../dragonLandingPath.js';
+import { bedBodyBox, bedCentre, bedDamage, bedExposureSearch, landingBedBodyFireClear, landingBedRefusalSearch } from '../dragonBedGeometry.js';
+import { dragonLandingTarget, landingBurstDue, landingShotWindow, landingStandContacts, predictLandingPath, type LandingPoint } from '../dragonLandingPath.js';
+import { dragonHeadVanilla } from '../dragonHeadVanilla.js';
 import { dragonHazards } from '../dragonDanger.js';
 import { dragonPhaseOf, fountainOf, isEnd } from '../dragonState.js';
 import { lifeOf } from '../life.js';
@@ -13,6 +14,13 @@ import type { P3 } from '../dragonParts.js';
 
 export interface BedBurstArgs { at: P3[]; target: string; count: number; seconds: number }
 const distance = (a: P3, b: P3) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
+/** Perched (5 flaming, 6 scanning, 7 attacking): the head sits where dragonHeadVanilla puts it (p 0, hy -1) for the body's own yaw, and holds still. */
+const isSeated = (phase: number | null) => phase === 5 || phase === 6 || phase === 7;
+/** A seated head 5.25 m from a pillow at full exposure still takes 25 (the flying head's 35 floor allows for forecast error; a perched head has none). */
+export const SEATED_MIN_DAMAGE = 25;
+const SEATED_PREFILTER_METRES = 5.8;
+/** Contact margin round the perched head/neck (inflated 1.1 m like the reflex's own 1.0 + 0.1). The pose is observed, not forecast, so the 0.5 m a flying forecast carries is not added. */
+const SEATED_CONTACT_MARGIN = 0.15;
 
 /** One head-selected approach. Placement of supports, movement and retreat remain separate head-selected hands. */
 export async function bedBurst(ctx: StepContext, args: BedBurstArgs): Promise<StepOutcome> {
@@ -20,8 +28,9 @@ export async function bedBurst(ctx: StepContext, args: BedBurstArgs): Promise<St
   const bot = ctx.bot, host: any = nativeActionHost(bot), id = Number(args.target.slice(1)), dragon = host.entities?.[id];
   const startPhase = dragonPhaseOf(host, dragon);
   let changedBy: string | undefined;
+  const seatedWhy: Record<string, number> = {};
   let diagnostic: (stage: string, code: string, extra?: () => Record<string, unknown>) => void = () => {};
-  const result = (done: number, code: string, unknown = false): StepOutcome => { diagnostic('finish', code, () => ({ done, changedBy })); return { ok: true, ...(unknown ? { goal: 'unknown' as const } : {}), code,
+  const result = (done: number, code: string, unknown = false): StepOutcome => { diagnostic('finish', code, () => ({ done, changedBy, seatedWhy: { ...seatedWhy } })); return { ok: true, ...(unknown ? { goal: 'unknown' as const } : {}), code,
     text: `bed_burst 確認爆発${done}/${args.count}（${code}）`, at: args.at[1], progress: { unit: 'item', done, left: null } }; };
   if (!isEnd(host) || dragon?.name !== 'ender_dragon' || ![2, 3].includes(startPhase ?? -1)) return { ok: false, reason: 'not_this_landing', text: 'bed_burst: 指定の竜の現在の進入2/3ではない' };
   if (host.version !== '1.21.11') return { ok: false, reason: 'unsupported_bed_protocol', text: 'bed_burst: 1.21.11で検証された送信形式が必要' };
@@ -49,11 +58,11 @@ export async function bedBurst(ctx: StepContext, args: BedBurstArgs): Promise<St
       bodyPoseHistory: receipt.history.slice(-16),
       self: lastSelf, selfCheckedAtThisTick: lastSelf?.tick === world.tick(),
       fireCells: code === 'landing_fire_or_unloaded_neighbour' ? bedBurstFireCells(read, entity.position) : undefined,
-      contacts: code === 'landing_stand_in_dragon' ? landingStandContacts(predictLandingPath(receipt.history, target, world.tick(), 3), bedBodyBox(entity.position), .5) : undefined,
+      contacts: code === 'landing_stand_in_dragon' || code === 'landing_stand_under_wings' ? landingStandContacts(predictLandingPath(receipt.history, target, world.tick(), 3), bedBodyBox(entity.position), .5) : undefined,
       ...extra?.() };
   });
   const budget = world.compute;
-  let entered = startPhase === 3, done = 0;
+  let entered = startPhase === 3, done = 0, seatedSeen = false;
   const lifeFence = (): string | null => {
     if (ctx.stop.aborted || actionSignal(bot)?.aborted) throw Object.assign(new StepStopped('cancelled'), { progress: { unit: 'item', done, left: null } });
     const nowLife = lifeOf(host)?.view();
@@ -64,8 +73,9 @@ export async function bedBurst(ctx: StepContext, args: BedBurstArgs): Promise<St
     const d = world.dragon(id), phase = dragonPhaseOf(host, dragon);
     const currentSite = world.site(id, foot, head);
     if (currentSite?.targetChanged || (currentSite && distance(currentSite.landingTarget, target) > 1e-6)) { changedBy = currentSite.changedBy; return 'landing_target_changed'; }
-    if (!d || d.approach !== approach || (entered ? phase !== 3 : ![2, 3].includes(phase ?? -1))) return 'landing_window_ended';
-    if (phase === 3) entered = true;
+    if (!d || d.approach !== approach || (entered ? phase !== 3 && !isSeated(phase) : ![2, 3].includes(phase ?? -1))) return 'landing_window_ended';
+    if (phase === 3) { if (seatedSeen) return 'landing_window_ended'; entered = true; }
+    if (isSeated(phase)) seatedSeen = true;
     return null;
   };
   const standRefusal = (): string | null => {
@@ -76,7 +86,8 @@ export async function bedBurst(ctx: StepContext, args: BedBurstArgs): Promise<St
     const feet = { x: Math.floor(entity.position.x), y: Math.floor(entity.position.y), z: Math.floor(entity.position.z) };
     if (!['bedrock', 'obsidian'].includes(read({ ...feet, y: feet.y - 1 })?.name ?? '')) return 'landing_footing_not_durable';
     const path = predictLandingPath(receipt.history, target, world.tick(), 3);
-    if (path.length && landingStandContacts(path, bedBodyBox(entity.position), .5).some(c => c.blocking)) return 'landing_stand_in_dragon';
+    const blocking = path.length ? landingStandContacts(path, bedBodyBox(entity.position), .5).filter(c => c.blocking) : [];
+    if (blocking.length) return blocking.every(c => c.part === 'wing1' || c.part === 'wing2') ? 'landing_stand_under_wings' : 'landing_stand_in_dragon';
     return null;
   };
   const check = (): string | null => {
@@ -113,12 +124,93 @@ export async function bedBurst(ctx: StepContext, args: BedBurstArgs): Promise<St
     const r = budget(search); if (!r.done) { search.return(false); diagnostic('ready', 'computation_budget'); return false; }
     if (r.value) diagnostic('ready', 'ready', () => ({ heads, pillow: { x: head.x + .5, y: head.y + .5, z: head.z + .5 } })); return r.value;
   };
+  // ---- seated train: after the landing the same stand fires at the remembered pillow nearest the perched head ----
+  // A perched dragon turns on the spot to face the nearest player (about 15 degrees a tick at first, settling after one to three seconds), and its yaw arrives
+  // in a packet every third tick. The head is therefore modelled `lead` ticks ahead of the last packet at the packet-to-packet turning rate: a burst is allowed
+  // only while the head is inside the damage floor at BOTH the estimated present and the tick the explosion lands on.
+  const wrapAngle = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
+  const yawLog: Array<{ tick: number; yaw: number }> = [];
+  const seatedPose = (lead = 0): LandingPoint | null => {
+    if (host.entities?.[id] !== dragon) return null;
+    const tick = world.tick(), seen = Number(dragon.yaw);
+    if (!Number.isFinite(seen)) return null;
+    if (yawLog.at(-1)?.yaw !== seen) { yawLog.push({ tick, yaw: seen }); if (yawLog.length > 8) yawLog.shift(); }
+    const a = yawLog.at(-1)!, b = yawLog.at(-2);
+    const rate = b && a.tick > b.tick ? wrapAngle(a.yaw - b.yaw) / (a.tick - b.tick) : 0;
+    const yaw = seen + rate * Math.min(9, Math.max(0, tick - a.tick) + 1 + lead);
+    const position = { x: dragon.position.x, y: dragon.position.y, z: dragon.position.z };
+    const h = dragonHeadVanilla({ position, yaw, yRotA: 0, p: 0, hy: -1 }); if (!h) return null;
+    return { tick, observedTick: tick, forecastTick: tick + lead, phase: dragonPhaseOf(host, dragon) ?? 6, position, yaw, velocity: { x: 0, y: 0, z: 0 }, yRotA: 0, p: 0, hy: -1, head: h.feet, headBox: h.box };
+  };
+  const SEATED_LEAD = 2;
+  type SeatedPick = { foot: P3; head: P3; layout: ReturnType<typeof world.sitesOf>[number]; damage: number; distance: number; exposure: number; pose: LandingPoint };
+  let pick: SeatedPick | null = null, pickTick = -1;
+  const why = (code: string) => { seatedWhy[code] = (seatedWhy[code] ?? 0) + 1; };
+  const pillowOf = (l: { head: P3 }) => bedCentre(l.head);
+  function* seatedSearch(pose: LandingPoint, now: LandingPoint): Generator<void, SeatedPick | null, void> {
+    const cands = world.sitesOf(id).filter(l => l.readyAt !== null && !l.targetChanged && distance(l.stand, stand) <= 1)
+      .map(l => ({ l, d: distance(pose.head, pillowOf(l)), d0: distance(now.head, pillowOf(l)) })).sort((a, b) => a.d - b.d);
+    if (!cands.length) why('no_prepared_pillow');
+    else if (cands[0].d > SEATED_PREFILTER_METRES) why('head_beyond_5.8m');
+    for (const { l, d, d0 } of cands) {
+      if (d > SEATED_PREFILTER_METRES) break;
+      yield;
+      const refusal = yield* landingBedRefusalSearch(l, entity.position, [now, pose], read, Number(host.health), SEATED_CONTACT_MARGIN, entity, undefined, true);
+      if (refusal) { why(refusal); continue; }
+      const exposure = yield* bedExposureSearch(read, pillowOf(l), pose.headBox, [l.head, l.foot]), damage = bedDamage(d, exposure);
+      if (!(damage >= SEATED_MIN_DAMAGE)) { why('damage_below_floor'); continue; }
+      const exposure0 = yield* bedExposureSearch(read, pillowOf(l), now.headBox, [l.head, l.foot]), damage0 = bedDamage(d0, exposure0);
+      if (!(damage0 >= SEATED_MIN_DAMAGE)) { why('present_damage_below_floor'); continue; }
+      return { foot: l.foot, head: l.head, layout: l, damage: Math.min(damage, damage0), distance: d, exposure, pose };
+    }
+    return null;
+  }
+  const seatedChoose = (): 'ok' | 'wait' | 'none' => {
+    if (pickTick === world.tick()) return pick ? 'ok' : 'none';
+    const pose = seatedPose(SEATED_LEAD), now = seatedPose(0); if (!pose || !now) return 'wait';
+    const search = seatedSearch(pose, now), r = budget(search);
+    if (!r.done) { search.return(null); return 'wait'; }
+    pick = r.value; pickTick = world.tick();
+    diagnostic('seated', pick ? 'pick' : 'no_pick', () => ({ pose: { position: pose.position, yaw: pose.yaw, head: pose.head }, seatedWhy: { ...seatedWhy },
+      heads: [{ kind: 'seated_head_model', tick: pose.tick, phase: pose.phase, head: pose.head, headBox: pose.headBox, pillowDistance: pick?.distance ?? null, damage: pick?.damage ?? null, exposure: pick?.exposure ?? null }],
+      pick: pick ? { foot: pick.foot, head: pick.head } : null }));
+    return pick ? 'ok' : 'none';
+  };
+  const seatedCheck = (chosen: SeatedPick): string | null => {
+    const refusal = lifeFence() ?? standRefusal(); if (refusal) return refusal;
+    if (!/_bed$/u.test(String(host.heldItem?.name ?? ''))) return 'bed_not_in_hand';
+    const pose = seatedPose(SEATED_LEAD), now = seatedPose(0); if (!pose || !now) return 'landing_prediction_missing';
+    const search = landingBedRefusalSearch(chosen.layout, entity.position, [now, pose], read, Number(host.health), SEATED_CONTACT_MARGIN, entity, undefined, true), r = budget(search);
+    if (!r.done) { search.return(null); return 'landing_computation_budget'; }
+    return r.value;
+  };
+  const seatedReady = (chosen: SeatedPick): boolean => {
+    const poses = [seatedPose(0), seatedPose(SEATED_LEAD)];
+    if (poses.some(p => !p || !isSeated(p.phase))) return false;
+    const rows: Record<string, unknown>[] = [];
+    const search = (function* () {
+      for (const pose of poses as LandingPoint[]) {
+        const d = distance(pose.head, pillowOf(chosen.layout)), exposure = yield* bedExposureSearch(read, pillowOf(chosen.layout), pose.headBox, [chosen.head, chosen.foot]);
+        const damage = bedDamage(d, exposure);
+        rows.push({ kind: 'seated_head_model', tick: pose.tick, forecastTick: pose.forecastTick, phase: pose.phase, head: pose.head, headBox: pose.headBox, pillowDistance: d, exposure, damage });
+        if (!(damage >= SEATED_MIN_DAMAGE)) return false;
+      }
+      return true;
+    })();
+    const r = budget(search); if (!r.done) { search.return(false); diagnostic('ready', 'computation_budget'); return false; }
+    diagnostic('ready', r.value ? 'seated_ready' : 'seated_damage_below_floor', () => ({ heads: rows }));
+    return r.value;
+  };
   while (Date.now() < until) {
     const end = lifeFence(); if (end) return result(done, end);
     if (receipt.uses >= 5) return result(done, 'landing_five_bed_limit');
-    const unsafe = standRefusal(); if (unsafe) return result(done, unsafe);
+    const unsafe = standRefusal();
+    // The dragon is about to land on the stand's own side: hold fire, do not end the train. The perched train takes over when it sits.
+    if (unsafe === 'landing_stand_under_wings' && dragonPhaseOf(host, dragon) === 3) { diagnostic('wait', 'hold_stand_under_wings'); await wait(ctx, 25); continue; }
+    if (unsafe) return result(done, unsafe);
     if (dragonPhaseOf(host, dragon) === 2) { diagnostic('wait', 'phase2'); await wait(ctx, 25); continue; }
-    if (world.site(id, foot, head)?.readyAt == null) return result(done, 'landing_not_prepared_in_phase2');
+    const seated = isSeated(dragonPhaseOf(host, dragon));
+    if (!seated && world.site(id, foot, head)?.readyAt == null) return result(done, 'landing_not_prepared_in_phase2');
     // A second burst needs an actually observed HP decrease after the last use, not an operator query or a predicted damage number.
     const previous = receipt.lastUse;
     if (previous) {
@@ -131,19 +223,31 @@ export async function bedBurst(ctx: StepContext, args: BedBurstArgs): Promise<St
     const bed = host.inventory?.items?.().find((item: any) => /_bed$/u.test(item.name) && item.count > 0);
     if (!bed) return result(done, 'beds_exhausted');
     if (!/_bed$/u.test(String(host.heldItem?.name ?? ''))) { await bot.equip(bed, 'hand'); lifeFence(); }
-    const refusal = check();
+    let burstFoot = foot, burstHead = head, burstCheck = check, burstReady = ready;
+    if (seated) {
+      const chosen = seatedChoose();
+      if (chosen === 'wait') { await wait(ctx, 5); continue; }
+      if (chosen === 'none') { await wait(ctx, 25); continue; }
+      const c = pick!; burstFoot = c.foot; burstHead = c.head; burstCheck = () => seatedCheck(c); burstReady = () => seatedReady(c);
+    }
+    const refusal = burstCheck();
     if (refusal === 'landing_prediction_missing' || refusal === 'landing_computation_budget') { diagnostic('check', refusal); await wait(ctx, 10); continue; }
-    if (refusal) return result(done, refusal);
-    if (!ready()) { await wait(ctx, 10); continue; }
+    if (refusal === 'landing_stand_under_wings' && !seated && dragonPhaseOf(host, dragon) === 3) { diagnostic('wait', 'hold_stand_under_wings'); await wait(ctx, 25); continue; }
+    if (refusal) { if (seated) { why(refusal); pick = null; diagnostic('seated', 'refused', () => ({ refusal })); await wait(ctx, 25); continue; } return result(done, refusal); }
+    if (!burstReady()) { await wait(ctx, seated ? 5 : 10); continue; }
     const hp = receipt.health.at(-1)?.value;
     if (!Number.isFinite(hp)) return result(done, 'landing_health_unobserved');
-    const evidence = await bedBurstOnOwnedMove(bot, world, { foot, head, previousDetonationTick: world.state.lastBlast, until, signal: ctx.stop,
-      fence: lifeFence, check, ready, onUse: tick => { receipt.uses++; receipt.lastUse = { tick, hp: hp!, blast: null, confirmed: false }; } });
+    const evidence = await bedBurstOnOwnedMove(bot, world, { foot: burstFoot, head: burstHead, previousDetonationTick: world.state.lastBlast, until, signal: ctx.stop,
+      fence: lifeFence, check: burstCheck, ready: burstReady, onUse: tick => { receipt.uses++; receipt.lastUse = { tick, hp: hp!, blast: null, confirmed: false }; } });
     if (receipt.lastUse && receipt.lastUse.tick === evidence.useTick) {
       receipt.lastUse.blast = evidence.detonationTick;
       receipt.lastUse.confirmed = evidence.detonationTick !== null && !evidence.orientationMismatch && !evidence.failure && !evidence.observationInterrupted;
     }
     lifeFence();
+    // A refusal that only says "not yet" (the prediction is gone as the dragon sits, a late-landing wing over the stand, the computation budget) holds fire and keeps the train.
+    if (evidence.useTick === null && ['landing_prediction_missing', 'landing_computation_budget'].includes(evidence.failure ?? '')) { await wait(ctx, 5); continue; }
+    if (evidence.useTick === null && ((evidence.failure === 'landing_stand_under_wings' && dragonPhaseOf(host, dragon) === 3)
+      || (evidence.failure === 'landing_stand_in_dragon' && isSeated(dragonPhaseOf(host, dragon))))) { diagnostic('wait', 'hold_stand_contact'); await wait(ctx, 25); continue; }
     if (evidence.useTick === null) return result(done, evidence.failure ?? 'landing_use_not_sent');
     if (evidence.detonationTick === null || evidence.orientationMismatch || evidence.observationInterrupted || evidence.failure) return result(done, evidence.failure ?? 'landing_burst_unconfirmed', true);
     done++; ctx.progress?.(`bed_burst 確認爆発${done}/${args.count}`);

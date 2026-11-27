@@ -190,7 +190,7 @@ const reflexName = (reason: unknown) => { const text = String(reason ?? ''); ret
 const DESCRIPTION = '体に小さな手を最大12個まとめて頼む。体は順に動かし、手ごとに思ったとおりか確かめ、外れたら（失敗・反射・stopIf・満杯）そこで止めて、'
   + '手ごとの1行（止まりは閉じた語・場所・そのマスの今の中身）と新しい地図を JSON で返す。体は回り道・置き場所・道具作り・片づけ・夜の睡眠・戦うかどうかを決めない。'
   + '手: walk / go / dig / place / pillarUp / use / look / jump / sneak / equip / craft / furnace / chest / attack / shoot / eat / drop / pickup / wait / obsidian / portal / fight / mine / make / smelt / vertical / sleep / hunt / tidy。'
-  + 'bed_burst(at:[foot,head],target:#id,count:1〜5,seconds:1〜40) は頭が施工し選んだ配置で、今のphase2→3進入またはphase3内だけ短く設置起爆する。次の着地は待たず、配置・移動・退避・剣切替は別の手。rel:true・repeat併用不可。爆発確認数を返し、使用だけで討伐としない。'
+  + 'bed_burst(at:[foot,head],target:#id,count:1〜5,seconds:1〜60) は頭が施工し選んだ配置で、今のphase2→3進入またはphase3内に短く設置起爆し、竜が座った直後（phase5〜7、頭が向きを変え終えるまでの数秒）も同じ立場から続ける。次の着地は待たず、配置・移動・退避・剣切替は別の手。rel:true・repeat併用不可。爆発確認数を返し、使用だけで討伐としない。'
   + 'vertical: 縦に長く下る・上る。dir(down/up)・shape(stairs=階段 toward 必須 / shaft=真下の縦穴 down だけ / pillar=足の下に置いて真上 up だけ)・toY(足の y)・canDig(必須)・maxDig・canPlace・maxPlace・liquid(stop/seal/seal_water)・range・seconds。体は道探しをせず一段ずつ掘る・置く・歩くだけで、止まる時は「vertical 止まった <code>」の行と進んだ段数を返す。'
   + 'go: 行き先（to か goals）へ体が道を引いて着くまで行く。canDig の物だけ掘り・canPlace の物（持っている物）だけ置き、溶岩・火・マグマ・サボテンは避ける。canDig で石を掘るとツルハシがすり減る（木 59・石 131 回で壊れる）ので、行き先の無い go に canDig stone を付けない。掘った go の行はツルハシの残りを返す。止まる時は「go 止まった <code>」の行で理由を返す。'
   + 'obsidian: 挙げた溶岩の源（at、1〜24）を水で固めて掘り、水を汲み戻す。同じ高さでつながった溜まりは一括注水し、固まった面から続けて掘る。下が溶岩なら水で覆う（count 省略は重複を除いた at の数、seconds 5〜300・既定90、canPlace・maxPlace）。'

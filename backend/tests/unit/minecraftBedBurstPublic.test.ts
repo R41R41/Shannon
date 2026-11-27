@@ -80,7 +80,7 @@ describe('public bed_burst contract', () => {
     expect(handProblem({ do: 'bed_burst', ...args, item: 'red_bed' })).toMatch('使えない');
   });
   it.each([{ target: 17 }, { target: 'ender_dragon' }, { target: '#9007199254740992' }, { target: '#-1' }, { count: 0 }, { count: 6 }, { count: 1.1 },
-    { seconds: 0 }, { seconds: 41 }, { seconds: Infinity }, { rel: true }, { at: [foot] }, { at: [foot, foot] },
+    { seconds: 0 }, { seconds: 61 }, { seconds: Infinity }, { rel: true }, { at: [foot] }, { at: [foot, foot] },
     { at: [{ ...foot, x: 3.5 }, head] }, { at: [{ front: 1 }, { front: 2 }] }])('refuses malformed mechanical input %j', patch => {
     expect(bedBurstProblem({ ...args, ...patch })).not.toBe(null);
   });
@@ -176,11 +176,36 @@ describe('one approach, evidence and retreat through the public act dispatcher',
     f.bot.emit('blockUpdate', { name: 'air', boundingBox: 'empty' }, { name: 'fire', boundingBox: 'empty', position: { x: 0, y: 65, z: 0 } });
     expect(f.world.site(17, foot, head)?.targetChanged).toBe(false); f.world.stop(); void run.catch(() => {});
   });
-  it('retains the runtime safety veto and never promotes a missing prediction to permission', async () => {
+  it('ends the hand when the stand is in the dragon head or neck (not only under a wing)', async () => {
     vi.useFakeTimers(); const f = fixture(); vi.mocked(landingBedRefusalSearch).mockImplementationOnce(function* () { return 'landing_stand_in_dragon'; });
-    const run = f.run(); await flush(); expect(JSON.parse((await run).result).code).toBe('landing_stand_in_dragon'); expect(f.writes).toEqual([]); f.world.stop();
+    const run = f.run({ seconds: 1 }); await flush(); await f.tick(21); expect(JSON.parse((await run).result).code).toBe('landing_stand_in_dragon'); expect(f.writes).toEqual([]); f.world.stop();
+  });
+  it('retains the runtime safety veto and never promotes a missing prediction to permission', async () => {
+    vi.useFakeTimers(); const f = fixture(); for (let i = 0; i < 40; i++) vi.mocked(landingBedRefusalSearch).mockImplementationOnce(function* () { return 'landing_stand_under_wings'; });
+    // The landing dragon over the stand holds fire without ending the train: the perched train may follow when it sits.
+    const run = f.run({ seconds: 1 }); await flush(); await f.tick(21); expect(JSON.parse((await run).result).code).toBe('landing_time_limit'); expect(f.writes).toEqual([]); f.world.stop();
     const g = fixture(); vi.mocked(landingShotWindow).mockReturnValue([]); const missing = g.run({ seconds: 1 }); await flush(); await g.tick(21);
     expect(JSON.parse((await missing).result).code).toBe('landing_time_limit'); expect(g.writes).toEqual([]); g.world.stop();
+  });
+  it('goes on from the landing into the perched dragon: holds fire while it lands, then bursts at the pillow nearest the seated head once', async () => {
+    vi.useFakeTimers(); const f = fixture(), rows: any[] = [], stop = watchBedBurstDiagnostics(f.bot, e => rows.push(e));
+    vi.mocked(landingShotWindow).mockReturnValue([]);
+    const run = f.run({ count: 1, seconds: 30 }); await flush(); await f.tick(5);
+    expect(f.writes.filter(w => w.name === 'block_place')).toEqual([]);
+    // It sits, facing a head 3.8 m from the pillow: vanilla head = body + 6.5 m along yaw, one block lower.
+    f.target.yaw = 0.6; f.phase(6); await f.tick(30);
+    const outcome = JSON.parse((await run).result);
+    expect(outcome.code).toBe('landing_train_finished'); expect(outcome.progress).toMatchObject({ done: 1 });
+    expect(f.writes.filter(w => w.name === 'block_place')).toHaveLength(2);
+    const pick = rows.find(e => e.stage === 'seated' && e.code === 'pick'); expect(pick.pick).toEqual({ foot, head });
+    expect(pick.heads[0]).toMatchObject({ kind: 'seated_head_model', damage: expect.any(Number) }); expect(pick.heads[0].damage).toBeGreaterThanOrEqual(25);
+    stop(); f.world.stop();
+  });
+  it('does not burst at a perched head that is beyond the pillow reach', async () => {
+    vi.useFakeTimers(); const f = fixture(); vi.mocked(landingShotWindow).mockReturnValue([]);
+    const run = f.run({ count: 1, seconds: 1 }); await flush(); await f.tick(3);
+    f.target.yaw = Math.PI; f.phase(6); await f.tick(30);
+    expect(JSON.parse((await run).result).code).toBe('landing_time_limit'); expect(f.writes.filter(w => w.name === 'block_place')).toEqual([]); f.world.stop();
   });
   it('observes a closed head window without authorizing use and distinguishes fire from unread at the final refusal', async () => {
     vi.useFakeTimers(); const f = fixture(), rows: any[] = [], stop = watchBedBurstDiagnostics(f.bot, e => rows.push(e));

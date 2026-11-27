@@ -12,8 +12,8 @@ export type BedBurstEvidence = {
   placeToUseTicks?: number | null; detonationToBurstTicks?: number | null; classification?: ReturnType<typeof classifyBedBurst>;
 };
 
-/** Phase 2 (the approach flight) alone takes 13-21 s on the lab, and phase 3 another 7-10 s before the head is in the window: 20 s timed out 6 of 20 rows. */
-export const BED_BURST_MAX_SECONDS = 40;
+/** Phase 2 (the approach flight) alone takes 3-30 s on the lab, phase 3 another 7-15 s before the head is in the window, and the perched dragon a further 3 s (20 s timed out 6 of 20 rows, 40 s 4 of 20). */
+export const BED_BURST_MAX_SECONDS = 60;
 
 /** Closed public hand input; no placement/target policy is encoded here. */
 export function bedBurstProblem(hand: Record<string, any>): string | null {

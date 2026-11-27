@@ -33,20 +33,22 @@ export async function probeBedsite(given: any, target: unknown) {
       if (r.done) {
         const site = r.value;
         if (!site) return refused('no_layout_within_twelve');
+        // The head is shown four layouts, but every ring pillow is remembered: the seated train picks the one nearest the seated head.
         const options = site.options.slice(0, 4);
         const cells = [...new Map([...site.footing, ...site.screen].map(p => [`${p.x},${p.y},${p.z}`, p])).values()];
         const durable = (p: P3) => ['obsidian', 'bedrock'].includes(read(p)?.name ?? '');
         const shared = new Set(cells.map(p => `${p.x},${p.y},${p.z}`));
-        const details = options.map(layout => {
+        const detail = (layout: (typeof site.options)[number]) => {
           const tops = [layout.foot, layout.head].map(p => ({ ...p, y: p.y - 1 }));
           const supports = [...new Map([...layout.supports, ...tops].map(p => [`${p.x},${p.y},${p.z}`, p])).values()];
           const extra = supports.filter(p => !durable(p) && !shared.has(`${p.x},${p.y},${p.z}`));
           return { layout: { ...layout, supports }, extra, count: cells.filter(p => !durable(p)).length + extra.length };
-        });
+        };
+        const details = options.map(detail), remembered = site.options.map(detail);
         const newObsidian = Math.max(...details.map(d => d.count));
         const available = countObsidian();
         if (newObsidian > Math.min(12, available)) return refused('materials_changed');
-        for (const { layout } of details) {
+        for (const { layout } of remembered) {
           // Reused columns cost no new inventory, but remain physical collision cells. Do not lose them from the blueprint.
           const physical = new Map(layout.screen.map(p => [`${p.x},${p.y},${p.z}`, p]));
           for (const half of [layout.foot, layout.head]) for (let y = Math.floor(layout.stand.y) - 1; y < half.y; y++) {
