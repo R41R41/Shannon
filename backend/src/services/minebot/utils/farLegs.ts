@@ -99,8 +99,41 @@ export function dipsBelowLine(here: { x: number; y: number; z: number }, aim: { 
   return tip.y < lineHeight(here.y, aim.y, total, along) - LINE_DROP_MAX_M;
 }
 
+/**
+ * The overworld's own limit for a way found on ground that is not loaded: a point this far (m) or more below the line from where the go began to its
+ * place is a descent the head did not ask for (a cave under the way: 40 min of rock at 0.3 m/s where the surface walks at 2.5). Wider than the Nether's
+ * LINE_DROP_MAX_M because a hill and a valley on the surface are part of the way.
+ */
+export const OVERWORLD_LINE_DROP_MAX_M = 25;
+
+/**
+ * Whether `tip` lies OVERWORLD_LINE_DROP_MAX_M or more below the line from `start` (where the go began, kept for the whole go, so a point that
+ * is lower than the last one does not lower the line) to `aim`. A place that is itself that far below the start lowers nothing: a way down is asked for.
+ */
+export function dropsBelowGoLine(start: { x: number; y: number; z: number }, aim: { x: number; y: number; z: number }, tip: { x: number; y: number; z: number }): boolean {
+  if (aim.y <= start.y - OVERWORLD_LINE_DROP_MAX_M) return false;
+  const total = Math.hypot(aim.x - start.x, aim.z - start.z);
+  const along = Math.hypot(tip.x - start.x, tip.z - start.z);
+  return tip.y < lineHeight(start.y, aim.y, total, along) - OVERWORLD_LINE_DROP_MAX_M;
+}
+
+/** Farther than this (m) from a place that is up or at the surface, rock is no way to go: vertical up first. */
+export const SURFACE_FIRST_FAR_M = 150;
+
+/** What the stop of a dig limit says when the way is under the ground and the place is up at the surface far off (the head raised maxDig 20 to 120 five times, 0.3 m/s). */
+export const SURFACE_FIRST_HINT = '掘ると遅い（0.3〜0.5 m/s）。maxDig を増やさず先に vertical up で地表へ';
+
+/** Whether the stop's usual advice (more maxDig, more canDig) is to give way to SURFACE_FIRST_HINT: overworld, no sky over the body, the place at or above the body (or near the surface) and more than SURFACE_FIRST_FAR_M off. */
+export function surfaceFirst(bot: LegBot, aim: { x: number; y: number; z: number }): boolean {
+  if (!inOverworld(bot)) return false;
+  const p = bot.entity.position;
+  if (Math.hypot(aim.x - p.x, aim.z - p.z) <= SURFACE_FIRST_FAR_M) return false;
+  if (!(aim.y >= p.y - 1 || aim.y >= 55)) return false;
+  return !underSky(bot);
+}
+
 /** Whether the body is in the overworld (the surface and the climbing legs are only about it; the Nether has a roof). */
-function inOverworld(bot: LegBot): boolean {
+export function inOverworld(bot: LegBot): boolean {
   return !/nether|the_end/.test(String(bot.game?.dimension ?? ''));
 }
 

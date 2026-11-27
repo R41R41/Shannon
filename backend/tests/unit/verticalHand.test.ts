@@ -578,6 +578,9 @@ describe('vertical: stops of the stairs (stop-cases)', () => {
     const first = await drive(none, run(none, hand({ dir: 'up', shape: 'stairs', toward: 'north', toY: 68 })));
     expect(first).toMatchObject({ ok: false, code: 'no_place' });
     expect(first.progress).toMatchObject({ done: 0 });
+    // The stop names what is at the four sides of the body (rock is dug, air has no face for a floor), kept whole when the reason is cut.
+    expect(first.text).toContain('四方 北=空気 東=空気 南=空気 西=空気');
+    expect(first.text).toContain('空気は足場の面なし');
     const some = sim0(gap, [0, 64, 0], [PICK, { name: 'cobblestone', count: 10 }]);
     const second = await drive(some, run(some, hand({ dir: 'up', shape: 'stairs', toward: 'north', toY: 68, canPlace: ['cobblestone'] })));
     expect(second).toMatchObject({ ok: false, code: 'no_place' });
@@ -802,5 +805,19 @@ describe('vertical: the stops of run 46 (15 verticals, none done)', () => {
     const pillar = sim0(world('andesite', 64), [0, 64, 0], [PICK, { name: 'cobblestone', count: 10 }]);
     const stopped = await drive(pillar, run(pillar, hand({ dir: 'up', shape: 'pillar', toY: 66 })));
     expect(stopped).toMatchObject({ ok: false, code: 'no_place' });
+  });
+});
+
+describe('no_place: what the stop says of the sides and of water', () => {
+  it('names rock beside the body as dug, and the height of the water that is the missing floor', async () => {
+    const sides = world('andesite', 64, [cell('air', 0, 64, -1), column('air', 0, 64, 70, -2), cell('andesite', 1, 64, 0), cell('water', -1, 64, 0)]);
+    const none = sim0(sides);
+    const first = await drive(none, run(none, hand({ dir: 'up', shape: 'stairs', toward: 'north', toY: 68 })));
+    expect(first).toMatchObject({ ok: false, code: 'no_place' });
+    expect(first.text).toContain('北=空気 東=岩 南=空気 西=水');
+    expect(first.text).toContain('水は y=64〜64（足は y=64）');
+    const deep = sim0(world('andesite', 64, [cell('air', 0, 64, -1), column('air', 0, 64, 70, -2), column('water', -1, 63, 66, 0)]));
+    const second = await drive(deep, run(deep, hand({ dir: 'up', shape: 'stairs', toward: 'north', toY: 68 })));
+    expect(second.text).toContain('水は y=63〜66（足は y=64）');
   });
 });

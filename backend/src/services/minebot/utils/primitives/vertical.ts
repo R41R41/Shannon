@@ -264,6 +264,29 @@ export async function vertical(ctx: StepContext, args: VerticalArgs): Promise<St
     return `前方 ${[...found.entries()].slice(0, 3).map(([name, level]) => `${level} 段目 ${name}`).join('・')} は canDig に無い。`;
   };
 
+  // ---- what is at the four sides (a stop that cannot lay a floor: the head chooses the next direction from it) ----
+  /** One word for a cell's block: rock (can be dug), air (no face to lay a floor on), water, lava, unloaded. */
+  const sideWord = (block: any): string => {
+    if (!block) return '未読込';
+    const kind = liquidKind(block);
+    if (kind) return kind === 'lava' ? '溶岩' : '水';
+    return solid(block) ? '岩' : '空気';
+  };
+  /** `四方 北=岩 東=空気 …` (the cells beside `at` at the feet's height; rock is dug, air has no face for a floor, water and lava are not walked into). */
+  const sidesText = (at: Cell): string => {
+    const sides: Array<[string, number, number]> = [['北', 0, -1], ['東', 1, 0], ['南', 0, 1], ['西', -1, 0]];
+    return `四方 ${sides.map(([name, dx, dz]) => `${name}=${sideWord(blockAt(bot, shift(at, dx, 0, dz)))}`).join(' ')}（岩は掘れる・空気は足場の面なし）`;
+  };
+  /** The height of the water a stop met: `水は y=62〜64（足は y=61）`, from the water cell upward, null when the cell is not water. */
+  const waterText = (cell: Cell, feetY: number): string | null => {
+    if (liquidKind(blockAt(bot, cell)) !== 'water') return null;
+    let top = cell.y;
+    while (top - cell.y < 40 && liquidKind(blockAt(bot, { ...cell, y: top + 1 })) === 'water') top++;
+    let bottom = cell.y;
+    while (cell.y - bottom < 40 && liquidKind(blockAt(bot, { ...cell, y: bottom - 1 })) === 'water') bottom--;
+    return `水は y=${bottom}〜${top}（足は y=${feetY}）`;
+  };
+
   // ---- ore seen (told, never followed) ----
   const ORE = /(?:_ore|ancient_debris)$/u;
   const lookForOre = () => {
@@ -799,7 +822,19 @@ export async function vertical(ctx: StepContext, args: VerticalArgs): Promise<St
       // The way ahead that canDig does not name (a stop for another reason says it too: the next one is already known).
       let ahead = '';
       try { ahead = error.code === 'cannot_dig' || error.code === 'unloaded' ? '' : aheadText(feetCell(bot) ?? at); } catch { /* the stop stands without it */ }
-      const head = `vertical 止まった ${error.code}: ${ahead}`;
+      // A stop that could not lay a floor: the four sides (rock / air / water) and, where water was met, its height; the head chose the next direction blind.
+      let sides = '';
+      try {
+        const feet = feetCell(bot) ?? at;
+        if (error.code === 'no_place') {
+          const wet = [error.where, ...[[0, -1], [1, 0], [0, 1], [-1, 0]].map(([dx, dz]) => shift(feet, dx, 0, dz))].map(cell => cell ? waterText(cell, feet.y) : null).find(Boolean);
+          sides = `${sidesText(feet)}${wet ? `・${wet}` : ''}。`;
+        } else if (error.code === 'water') {
+          const wet = [error.where, ...[[0, 0], [0, 1]].map(([dx, dy]) => shift(feet, dx, dy + 1, 0))].map(cell => cell ? waterText(cell, feet.y) : null).find(Boolean);
+          if (wet) sides = `${wet}。`;
+        }
+      } catch { /* the stop stands without it */ }
+      const head = `vertical 止まった ${error.code}: ${ahead}${sides}`;
       const fixed = ` ${tail()}${fullText()}`;
       const room = 160 - head.length - fixed.length;
       const hint = error.hint ? `。${error.hint}` : '';

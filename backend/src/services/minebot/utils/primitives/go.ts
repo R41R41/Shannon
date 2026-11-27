@@ -5,7 +5,7 @@ import { PROTECTED_UTILITY_BLOCKS } from '../../constants.js';
 import { nativeActionHost } from '../../execution/ActionExecution.js';
 import { buildMovements } from '../setMovements.js';
 import { installGroundSprint } from '../groundSprint.js';
-import { airborneGround, buriedSurface, BURIED_FAR_M, dipsBelowLine, FAR_LEG_M, LINE_DROP_MAX_M, netherOf, nextLeg } from '../farLegs.js';
+import { airborneGround, buriedSurface, BURIED_FAR_M, dipsBelowLine, dropsBelowGoLine, FAR_LEG_M, inOverworld, LINE_DROP_MAX_M, netherOf, nextLeg, OVERWORLD_LINE_DROP_MAX_M, surfaceFirst, SURFACE_FIRST_HINT } from '../farLegs.js';
 import { bodyReader, feetCell, type BlockReader, type Cell } from '../localMap.js';
 import { chooseTool, canHarvest, nearlyBroken, handDigForWay } from '../toolChoice.js';
 import { installDoorRules, isDoorlike, isPortal, mapBlockOf, nodeCell, NO_ENTER, standable, standableBeside } from '../walkRules.js';
@@ -1488,6 +1488,10 @@ export async function goPlannedWith(ctx: StepContext, args: GoArgs, walk: GoWalk
    * is left is not begun; the stop says the maxDig it needs, so the head sends the go again with it (run 8: a go dug 74 and spent 115 s on a way the limit did not cover).
    */
   let deferredLimit: StepOutcome | null = null;
+  /** Whether a dig limit is told as "vertical up first" (under the ground, far from a place at the surface: SURFACE_FIRST_HINT); a failed read is "no". */
+  const surfaceNow = (): boolean => { try { return surfaceFirst(bot, goalCells.reduce((best, cell) => (distanceTo(bot, cell) < distanceTo(bot, best) ? cell : best), goalCells[0]!)); } catch { return false; } };
+  /** The tail of a dig limit's reason that names the maxDig that would fit: left out when the advice is to go up first (the head raised maxDig 20 to 120 five times on it). */
+  const redoWith = (need: number): string => (surfaceNow() ? '' : `（出し直しは maxDig=${need} 以上）`);
   /** The limit_dig the plan's check found, said in place of a search_timeout the walk then ended on with no headway (the limit and the time are not widened). */
   const late = (outcome: StepOutcome): StepOutcome => deferredLimit && !outcome.ok && outcome.reason === 'search_timeout' && !ctx.stop?.aborted
     ? { ...deferredLimit, ...(outcome.at ? { at: outcome.at } : {}), ...(outcome.data ? { data: outcome.data } : {}) } : outcome;
@@ -1499,7 +1503,7 @@ export async function goPlannedWith(ctx: StepContext, args: GoArgs, walk: GoWalk
       const probe = makePlan({ dig: PLAN_NEED_PROBE_DIG, place: left.place }, PLAN_MS);
       if (probe && probe.status === 'success' && probe.steps.length > 0 && probe.totals.dig > left.dig && probe.totals.place <= left.place) {
         const need = probe.totals.dig;
-        const text = clip(`go 止まった limit_dig: 計画の道は掘る所が ${need} あり、上限 ${maxDig} の残り ${Math.max(0, left.dig)} を超える（出し直しは maxDig=${need + 2} 以上）`, 160);
+        const text = clip(`go 止まった limit_dig: 計画の道は掘る所が ${need} あり、上限 ${maxDig} の残り ${Math.max(0, left.dig)} を超える${redoWith(need + 2)}`, 160);
         // 1113 N3: not the stop yet. The part the route search found is walked first (the partial walk, the relay); this line is what is said when nothing of that moves the body (see `late`).
         deferredLimit = { ...stopped(bot, 'limit_dig', text, feetCell(bot) ?? undefined), data: { work: { dug: at.dug, placed: at.placed, steps: 0, redraws: 0 } } };
         return { moved: false };
@@ -1746,6 +1750,24 @@ export async function goWalk(ctx: StepContext, args: GoArgs): Promise<StepOutcom
   const targets = open;
   aims = targets;
   const near = (): Cell => targets.reduce((best, cell) => (distanceTo(bot, cell) < distanceTo(bot, best) ? cell : best), targets[0]);
+  /**
+   * Overworld, ground not loaded: whether `tip` (a point of the way the search found) is a descent the go did not ask for. The line is the one from where this go
+   * began (startPosition, fixed for the go) to the place, so each lower point does not lower the line. A go that may swim (waterOk: a sea, a river, a valley is
+   * crossed on purpose) and a place that is itself far below the start (a way down is asked for) are not held.
+   */
+  const dropsFromLine = (tip: Cell, aimCell: Cell): boolean =>
+    !!startPosition && inOverworld(bot) && args.waterOk !== true && dropsBelowGoLine(startPosition, aimCell, tip);
+  /** Of the points of a way, the one nearest the place that does not drop below the line and is at least 4 m (across) from the body; null when there is none. */
+  const levelTip = (path: any[], aimCell: Cell): Cell | null => {
+    const p = bot.entity.position;
+    let best: Cell | null = null;
+    for (const node of path) {
+      const cell = nodeCell(node);
+      if (Math.hypot(cell.x - p.x, cell.z - p.z) < 4 || dropsFromLine(cell, aimCell)) continue;
+      if (!best || Math.hypot(cell.x - aimCell.x, cell.z - aimCell.z) < Math.hypot(best.x - aimCell.x, best.z - aimCell.z)) best = cell;
+    }
+    return best;
+  };
   const reached = () => atGoal(bot, compositeOf(targets, limits.range));
   // Continue contracts (1): within range of a place when the go began is the aim already held (nothing was moved, dug or laid).
   if (reached()) return { ...arrived(), goal: 'already', code: 'already_there' };
@@ -2023,7 +2045,7 @@ export async function goWalk(ctx: StepContext, args: GoArgs): Promise<StepOutcom
   const placeMore = (hint: string): string => limits.waterOk ? hint : `水・谷を渡るなら waterOk で下りて泳ぐ（橋は 1 秒に 1 個で遅い）。陸なら ${hint}`;
   /** The cells a route breaks and fills against what is left of the limits: the stop, or null. A route over the limit is not begun. */
   const budgetOf = (digs: number, places: number): { code: string; text: string } | null => {
-    if (state.dug + digs > limits.maxDig) return { code: 'limit_dig', text: `この道は掘る所が ${digs} あり、上限 ${limits.maxDig} の残り ${Math.max(0, limits.maxDig - state.dug)} を超える（出し直しは maxDig=${digs + 2} 以上）` };
+    if (state.dug + digs > limits.maxDig) return { code: 'limit_dig', text: `この道は掘る所が ${digs} あり、上限 ${limits.maxDig} の残り ${Math.max(0, limits.maxDig - state.dug)} を超える${redoWith(digs + 2)}` };
     if (state.placed + places > limits.maxPlace) return { code: 'limit_place', text: `この道は置く所が ${places} あり、上限 ${limits.maxPlace} の残り ${Math.max(0, limits.maxPlace - state.placed)} を超える` };
     return null;
   };
@@ -2036,8 +2058,13 @@ export async function goWalk(ctx: StepContext, args: GoArgs): Promise<StepOutcom
     state.veto = budgetOf(digs, places);
     if (state.veto) { try { nav.setGoal?.(null); } catch { /* stopped below */ } }
   };
+  /** The advice of a dig limit: under the ground and far from a place at the surface, rock is slow and the way up is vertical (the advice to dig more sent a run 40 min through rock); anywhere else the old advice. */
+  /** Whether a dig limit is told as "vertical up first" (see goPlannedWith); `near` is read when it is asked, and a failed read is "no". */
+  const surfaceNow = (): boolean => { try { return surfaceFirst(bot, near()); } catch { return false; } };
+  const redoWith = (need: number): string => (surfaceNow() ? '' : `（出し直しは maxDig=${need} 以上）`);
+  const digAdvice = (old: string): string => (surfaceNow() ? SURFACE_FIRST_HINT : old);
   const VETO_HINTS: Record<string, string> = { limit_dig: 'maxDig を増やすか、別の道を', limit_place: placeMore('maxPlace を増やすか、別の道を'), stuck: '別の道か別の行き先を（同じ手の繰り返しは同じ所で止まる）', threat_exposed: '敵が離れるのを待つか、別の道・行き先を' };
-  const vetoed = (): StepOutcome | null => state.veto ? fail(state.veto.code, `${state.veto.code === 'limit_dig' ? holeNote : ''}${state.veto.text}`, state.veto.hint ?? VETO_HINTS[state.veto.code] ?? '別の道を') : null;
+  const vetoed = (): StepOutcome | null => state.veto ? fail(state.veto.code, `${state.veto.code === 'limit_dig' ? holeNote : ''}${state.veto.text}`, state.veto.hint ?? (state.veto.code === 'limit_dig' ? digAdvice(VETO_HINTS.limit_dig!) : VETO_HINTS[state.veto.code]) ?? '別の道を') : null;
 
   const notes: WayNotes = { opened: [], leaves: 0 };
   // Work that holds the body still on purpose: its own dig or climb, or the executor digging or laying, as long as something has been dug or laid in the last 5 s.
@@ -2174,14 +2201,14 @@ export async function goWalk(ctx: StepContext, args: GoArgs): Promise<StepOutcom
         '来た道で戻るか、ブロック（丸石・ネザーラック）かツルハシを手に入れてから')] as [Relax, (found: Plan) => StepOutcome]] : []),
       [{ hazards: true }, douseWay],
       ...(state.dug >= limits.maxDig || state.placed >= limits.maxPlace ? [[{ limits: true }, (found: Plan) => state.dug >= limits.maxDig
-        ? fail('limit_dig', `掘る数の上限 ${limits.maxDig} に着いた（この道は掘る所が ${[...found.digs.values()].reduce((a, b) => a + b, 0) + state.dug}）`, 'maxDig を増やすか、別の道を')
+        ? fail('limit_dig', `掘る数の上限 ${limits.maxDig} に着いた（この道は掘る所が ${[...found.digs.values()].reduce((a, b) => a + b, 0) + state.dug}）`, digAdvice('maxDig を増やすか、別の道を'))
         : fail('limit_place', `置く数の上限 ${limits.maxPlace} に着いた（この先にも置く所がある）`, placeMore('maxPlace を増やすか、別の道を'))] as [Relax, (found: Plan) => StepOutcome]] : []),
       [{ upstream: true }, () => fail('dead_end', '道は流れる水を天井の下で上流へ遡る一歩だけ（押し戻されて進めない）', '上流の水源を汲むかブロックで塞ぐか、別の道を')],
       [{ tool: true }, found => fail('no_tool', `${shown(found.digs) || '掘る所'} を掘る道だが、持っている道具では掘れない`, 'ツルハシなどを手に入れるか、別の道を')],
       ...(args.canPlace?.length ? [[{ blocks: true }, (found: Plan) => fail('no_blocks',
         `置く物が足りない（置く所 ${found.places}、持っている ${place.held.map(name => `${name}×${inventoryCount(bot, name)}`).join('・') || '無し'}${place.missing.length ? `、持っていない ${place.missing.join('・')}` : ''}${place.refused.length ? `、置かない ${place.refused.join('・')}` : ''}）`,
         noBlocksHint())] as [Relax, (found: Plan) => StepOutcome]] : []),
-      [{ permissions: true }, found => fail('dead_end', `許した手では道が無い。${found.digs.size ? `canDig に ${[...found.digs.keys()].slice(0, 3).join('・')} を許せば掘 ${[...found.digs.values()].reduce((a, b) => a + b, 0)} で` : ''}${found.places ? `canPlace を許せば置 ${found.places} で` : ''}道がある${ignored}`, '許すか、別の行き先を')],
+      [{ permissions: true }, found => fail('dead_end', `許した手では道が無い。${found.digs.size ? `canDig に ${[...found.digs.keys()].slice(0, 3).join('・')} を許せば掘 ${[...found.digs.values()].reduce((a, b) => a + b, 0)} で` : ''}${found.places ? `canPlace を許せば置 ${found.places} で` : ''}道がある${ignored}`, found.digs.size ? digAdvice('許すか、別の行き先を') : '許すか、別の行き先を')],
     ];
     // The way with the rules as given was searched to its end and is shut (a search that ran out of time never comes here); a lifted search
     // that runs out only leaves the reason unnamed.
@@ -2457,6 +2484,12 @@ export async function goWalk(ctx: StepContext, args: GoArgs): Promise<StepOutcom
         }
       }
       const drawn = glanced && glanced.status === 'success' ? glanced : await plan(movements, legGoal, Math.min(searchCap, timeLeft()));
+      if (unloaded || !leg.final) {
+        // What the far walk drew this time (the kind of goal, whether the place is loaded, the height of the end of the way): counted from a run's record.
+        const tip = drawn.path.length ? drawn.path[drawn.path.length - 1] : null;
+        blackBoxOf(host)?.note('far_leg', { goal: legGoal.constructor?.name ?? '', unloaded, leg: leg.final ? 'final' : leg.rock ? 'rock' : 'ground', status: drawn.status,
+          fromY: Math.round(from.y), endY: tip ? nodeCell(tip).y : null, aimY: aim.y, startY: startPosition ? Math.round(startPosition.y) : null });
+      }
       // Run 47 (hold 6): the same search from the same place that ran out of its time once runs out again: it is not drawn a second time.
       if (drawn.status === 'timeout') {
         const here = feetCell(bot);
@@ -2478,7 +2511,7 @@ export async function goWalk(ctx: StepContext, args: GoArgs): Promise<StepOutcom
             if (exit === 'out') { state.redraws++; continue; }
             inside = exit ? `${exit}。` : '';
           }
-          return fail(over.code, `${over.code === 'limit_dig' ? holeNote : ''}${inside}${over.text}`, over.code === 'limit_dig' ? 'maxDig を増やすか、別の道を' : placeMore('maxPlace を増やすか、別の道を'));
+          return fail(over.code, `${over.code === 'limit_dig' ? holeNote : ''}${inside}${over.text}`, over.code === 'limit_dig' ? digAdvice('maxDig を増やすか、別の道を') : placeMore('maxPlace を増やすか、別の道を'));
         }
         out = await timed('walkMs', () => goWith(ctx, legGoal, timeLeft(), notes, { stuckMs: GO_STUCK_MS, busy, onRoute: watchRoute, onGround: true }));
       }
@@ -2513,8 +2546,19 @@ export async function goWalk(ctx: StepContext, args: GoArgs): Promise<StepOutcom
           if (netherOf(bot) && dipsBelowLine(from, aim, cell)) {
             return fail('not_loaded', `行き先 ${cellText(aim)} は読み込まれていない地図の外で、道の先 ${cellText(cell)} は行き先への線より ${LINE_DROP_MAX_M}m 以上低いので降りなかった（あと ${distanceTo(bot, aim).toFixed(0)}m）`, '高い所を通る中継点（今の高さに近い y）へ go を出し直すか、近くの読み込まれた所まで行ってから');
           }
+          // The same in the overworld, from the line the go began on: a way found under a place not loaded dives into a cave (the next search dives again, lower).
+          let walkTo = cell;
+          if (dropsFromLine(cell, aim)) {
+            const level = levelTip(drawn.path, aim);
+            blackBoxOf(host)?.note('far_leg_held', { endY: cell.y, startY: startPosition ? Math.round(startPosition.y) : null, level: level ? [level.x, level.y, level.z] : null });
+            if (!level) {
+              return fail('not_loaded', `行き先 ${cellText(aim)} は読み込まれていない地図の外で、道の先 ${cellText(cell)} は、この go を始めた高さ y=${Math.round(startPosition!.y)} と行き先を結ぶ線より ${OVERWORLD_LINE_DROP_MAX_M}m 以上低いので降りなかった（あと ${distanceTo(bot, aim).toFixed(0)}m）`,
+                '高い所を通る中継点（今の高さに近い y）へ。地下に入ったなら vertical up で地表へ上がってから');
+            }
+            walkTo = level;
+          }
           state.redraws++;
-          await timed('walkMs', () => goWith(ctx, new goals.GoalBlock(cell.x, cell.y, cell.z), timeLeft(), notes, { stuckMs: GO_STUCK_MS, busy, onRoute: watchRoute, onGround: true }));
+          await timed('walkMs', () => goWith(ctx, new goals.GoalBlock(walkTo.x, walkTo.y, walkTo.z), timeLeft(), notes, { stuckMs: GO_STUCK_MS, busy, onRoute: watchRoute, onGround: true }));
           letGo(bot);
           continue;
         }
@@ -2614,11 +2658,13 @@ export async function goWalk(ctx: StepContext, args: GoArgs): Promise<StepOutcom
         const over = tip ? budgetOf(countOf(found), found.places) : null;
         if (over && partialWalks < GO_PARTIAL_WALKS) {
           return fail(over.code, `道探しは ${(searchSlice / 1000).toFixed(searchSlice < 1000 ? 2 : searchSlice % 1000 ? 1 : 0)} 秒で終わらず、見つかった途中までの道（${cellText(nodeCell(tip!))} まで）でも${over.text.replace(/^この道は/u, '')}`,
-            over.code === 'limit_dig' ? 'maxDig を増やして出し直す（下りは 1 段に 2 前後掘る）' : placeMore('maxPlace を増やして出し直す'));
+            over.code === 'limit_dig' ? digAdvice('maxDig を増やして出し直す（下りは 1 段に 2 前後掘る）') : placeMore('maxPlace を増やして出し直す'));
         }
         if (tip && partialWalks < GO_PARTIAL_WALKS) {
-          const cell = nodeCell(tip);
-          const gain = distanceTo(bot, aim) - Math.hypot(cell.x - aim.x, cell.y - aim.y, cell.z - aim.z);
+          let cell = nodeCell(tip);
+          // A place not loaded: the end of the part found that dives below the go's line is not walked; the point of it that stays level is.
+          if (unloaded && dropsFromLine(cell, aim)) cell = levelTip(found.path, aim) ?? cell;
+          const gain = unloaded && dropsFromLine(cell, aim) ? 0 : distanceTo(bot, aim) - Math.hypot(cell.x - aim.x, cell.y - aim.y, cell.z - aim.z);
           if (gain >= 2) {
             partialWalks++; state.redraws++;
             await timed('walkMs', () => goWith(ctx, new goals.GoalBlock(cell.x, cell.y, cell.z), timeLeft(), notes, { stuckMs: GO_STUCK_MS, busy, onRoute: watchRoute, onGround: true }));
