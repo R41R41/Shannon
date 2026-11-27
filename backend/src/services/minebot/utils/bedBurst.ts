@@ -12,6 +12,9 @@ export type BedBurstEvidence = {
   placeToUseTicks?: number | null; detonationToBurstTicks?: number | null; classification?: ReturnType<typeof classifyBedBurst>;
 };
 
+/** Phase 2 (the approach flight) alone takes 13-21 s on the lab, and phase 3 another 7-10 s before the head is in the window: 20 s timed out 6 of 20 rows. */
+export const BED_BURST_MAX_SECONDS = 40;
+
 /** Closed public hand input; no placement/target policy is encoded here. */
 export function bedBurstProblem(hand: Record<string, any>): string | null {
   if (hand.rel === true) return 'bed_burst は絶対座標だけ（rel:true は使えない）';
@@ -21,7 +24,7 @@ export function bedBurstProblem(hand: Record<string, any>): string | null {
   if (foot.y !== head.y || Math.abs(foot.x - head.x) + Math.abs(foot.z - head.z) !== 1) return 'at は同じ高さで水平に隣接する foot,head';
   if (typeof hand.target !== 'string' || !/^#(?:0|[1-9][0-9]*)$/u.test(hand.target) || !Number.isSafeInteger(Number(hand.target.slice(1)))) return 'target は # と非負の safe integer ID';
   if (!Number.isInteger(hand.count) || hand.count < 1 || hand.count > 5) return 'count は1〜5の整数（同じ進入の上限）';
-  if (!Number.isFinite(hand.seconds) || hand.seconds < 1 || hand.seconds > 20) return 'seconds は1〜20';
+  if (!Number.isFinite(hand.seconds) || hand.seconds < 1 || hand.seconds > BED_BURST_MAX_SECONDS) return `seconds は1〜${BED_BURST_MAX_SECONDS}`;
   return null;
 }
 

@@ -2,7 +2,7 @@ import { Vec3 } from 'vec3';
 import { actionSignal, hasActiveSafetyLease, nativeActionHost } from '../../execution/ActionExecution.js';
 import { bedBurstOnOwnedMove, bedBurstWorld } from '../bedBurstRuntime.js';
 import { LANDING_BLAST_GAP_TICKS, bedBurstDue, bedBurstProblem } from '../bedBurst.js';
-import { bedBodyBox, bedDamage, bedExposureSearch, landingBedFireClear, landingBedRefusalSearch } from '../dragonBedGeometry.js';
+import { bedBodyBox, bedDamage, bedExposureSearch, landingBedBodyFireClear, landingBedRefusalSearch } from '../dragonBedGeometry.js';
 import { dragonLandingTarget, landingBurstDue, landingShotWindow, landingStandContacts, predictLandingPath } from '../dragonLandingPath.js';
 import { dragonHazards } from '../dragonDanger.js';
 import { dragonPhaseOf, fountainOf, isEnd } from '../dragonState.js';
@@ -19,8 +19,9 @@ export async function bedBurst(ctx: StepContext, args: BedBurstArgs): Promise<St
   const problem = bedBurstProblem(args); if (problem) return { ok: false, reason: 'invalid_input', text: `bed_burst: ${problem}` };
   const bot = ctx.bot, host: any = nativeActionHost(bot), id = Number(args.target.slice(1)), dragon = host.entities?.[id];
   const startPhase = dragonPhaseOf(host, dragon);
+  let changedBy: string | undefined;
   let diagnostic: (stage: string, code: string, extra?: () => Record<string, unknown>) => void = () => {};
-  const result = (done: number, code: string, unknown = false): StepOutcome => { diagnostic('finish', code, () => ({ done })); return { ok: true, ...(unknown ? { goal: 'unknown' as const } : {}), code,
+  const result = (done: number, code: string, unknown = false): StepOutcome => { diagnostic('finish', code, () => ({ done, changedBy })); return { ok: true, ...(unknown ? { goal: 'unknown' as const } : {}), code,
     text: `bed_burst 確認爆発${done}/${args.count}（${code}）`, at: args.at[1], progress: { unit: 'item', done, left: null } }; };
   if (!isEnd(host) || dragon?.name !== 'ender_dragon' || ![2, 3].includes(startPhase ?? -1)) return { ok: false, reason: 'not_this_landing', text: 'bed_burst: 指定の竜の現在の進入2/3ではない' };
   if (host.version !== '1.21.11') return { ok: false, reason: 'unsupported_bed_protocol', text: 'bed_burst: 1.21.11で検証された送信形式が必要' };
@@ -62,7 +63,7 @@ export async function bedBurst(ctx: StepContext, args: BedBurstArgs): Promise<St
     if (host.entities?.[id] !== dragon) return 'landing_target_changed';
     const d = world.dragon(id), phase = dragonPhaseOf(host, dragon);
     const currentSite = world.site(id, foot, head);
-    if (currentSite?.targetChanged || (currentSite && distance(currentSite.landingTarget, target) > 1e-6)) return 'landing_target_changed';
+    if (currentSite?.targetChanged || (currentSite && distance(currentSite.landingTarget, target) > 1e-6)) { changedBy = currentSite.changedBy; return 'landing_target_changed'; }
     if (!d || d.approach !== approach || (entered ? phase !== 3 : ![2, 3].includes(phase ?? -1))) return 'landing_window_ended';
     if (phase === 3) entered = true;
     return null;
@@ -70,7 +71,7 @@ export async function bedBurst(ctx: StepContext, args: BedBurstArgs): Promise<St
   const standRefusal = (): string | null => {
     if (hasActiveSafetyLease(host) || host.floorReflexes?.busy || host.floorReflexes?.retreat?.engaged || host.shieldBlock?.up) return 'reflex_or_shield_owns_body';
     if (distance(entity.position, stand) > 1) return 'landing_stand_changed';
-    if (!landingBedFireClear(read, entity.position)) return 'landing_fire_or_unloaded_neighbour';
+    if (!landingBedBodyFireClear(read, entity.position)) return 'landing_fire_or_unloaded_neighbour';
     if (dragonHazards(host, { along: [entity.position] }).length) return 'landing_hazard';
     const feet = { x: Math.floor(entity.position.x), y: Math.floor(entity.position.y), z: Math.floor(entity.position.z) };
     if (!['bedrock', 'obsidian'].includes(read({ ...feet, y: feet.y - 1 })?.name ?? '')) return 'landing_footing_not_durable';

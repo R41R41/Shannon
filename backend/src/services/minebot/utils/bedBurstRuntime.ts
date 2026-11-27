@@ -1,7 +1,7 @@
 import { Vec3 } from 'vec3';
 import { actionSignal, bindActionCallback, createBedBurstMotor } from '../execution/ActionExecution.js';
 import { bedHalves } from './bedRules.js';
-import { appendLandingObservation, type LandingObservation } from './dragonLandingPath.js';
+import { appendLandingObservation, dragonLandingTarget, type LandingObservation } from './dragonLandingPath.js';
 import { dragonPhaseOf } from './dragonState.js';
 import { bedBurstDue, bedBurstReach, classifyBedBurst, emptyBedBurst, LANDING_BLAST_GAP_TICKS, type BedBurstEvidence } from './bedBurst.js';
 import type { P3 } from './dragonParts.js';
@@ -21,7 +21,7 @@ function installBedBurstWorld(bot: any) {
   const state = { awaitingPosition: false, settledTick: 0, lastBlast: null as number | null,
     movement: null as { tick: number; position: P3 } | null };
   const dragons = new Map<number, DragonReceipt>();
-  const sites = new Map<string, { entity: any; approach: number; epoch: number; layout: LandingBedLayout; target: P3; targetChanged: boolean; readyAt: number | null }>();
+  const sites = new Map<string, { entity: any; approach: number; epoch: number; layout: LandingBedLayout; target: P3; targetChanged: boolean; changedBy?: string; readyAt: number | null }>();
   const siteKey = (foot: P3, head: P3) => [foot.x, foot.y, foot.z, head.x, head.y, head.z].join(',');
   const listeners: Array<[any, string, (...args: any[]) => void]> = [];
   const on = (emitter: any, name: string, fn: (...args: any[]) => void, prepend = false) => {
@@ -57,7 +57,16 @@ function installBedBurstWorld(bot: any) {
   on(bot, 'physicsTick', () => { tick++; for (const id of dragons.keys()) dragon(id); });
   on(bot, 'blockUpdate', (old, block) => {
     if (!block?.position || (old?.stateId === block.stateId && old?.name === block.name && old?.boundingBox === block.boundingBox)) return;
-    for (const s of sites.values()) if (block.position.x === Math.floor(s.target.x) && block.position.z === Math.floor(s.target.z)) s.targetChanged = true;
+    for (const s of sites.values()) {
+      if (s.targetChanged || block.position.x !== Math.floor(s.target.x) || block.position.z !== Math.floor(s.target.z)) continue;
+      // A bed's own fire, a torch or any non-solid block in the column does not move the landing height: read the column again
+      // and latch only when the height the dragon lands on is no longer the one the layout was built for.
+      const minY = bot.game?.minY ?? 0, maxY = minY + (bot.game?.height ?? 256) - 1;
+      const now = dragonLandingTarget(s.target, minY, maxY, (p: P3) => bot.blockAt(new Vec3(p.x, p.y, p.z)));
+      if (!now || Math.hypot(now.x - s.target.x, now.y - s.target.y, now.z - s.target.z) > 1e-6) {
+        s.targetChanged = true; s.changedBy = `${old?.name ?? '?'}->${block.name}@${block.position.y}`;
+      }
+    }
   });
   for (const event of ['death', 'respawn', 'spawn', 'game']) on(bot, event, () => { epoch++; dragons.clear(); sites.clear(); state.lastBlast = null; });
   on(client, 'position', (packet: any) => { pendingTeleport = packet.teleportId; acknowledged = false; state.awaitingPosition = true; }, true);
@@ -119,7 +128,7 @@ function installBedBurstWorld(bot: any) {
     site: (id: number, foot: P3, head: P3) => {
       const d = dragon(id), s = sites.get(siteKey(foot, head));
       return s && d && s.entity === d.entity && s.approach === d.approach && s.epoch === epoch
-        ? { ...structuredClone(s.layout), landingTarget: { ...s.target }, targetChanged: s.targetChanged, readyAt: s.readyAt } : null;
+        ? { ...structuredClone(s.layout), landingTarget: { ...s.target }, targetChanged: s.targetChanged, changedBy: s.changedBy, readyAt: s.readyAt } : null;
     },
     nextSequence: () => { if (sequence >= 0x7ffffffe) throw new Error('prediction_sequence_exhausted'); const next = sequence + 1; sequence += 2; return next; }, stop };
 }

@@ -247,6 +247,19 @@ export function landingBedFireClear(read: BedBlockReader, stand: P3): boolean {
   return true;
 }
 
+/** Once the row is under way: fire a burst has left in a cell the body does not occupy cannot burn the body (fire hurts what overlaps its cell,
+ * it spreads only to flammable blocks, and obsidian is not one) so it need not end the row. Unread neighbours and fire inside the body's own
+ * cells still refuse. landingBedFireClear stays the stricter test for choosing a layout and for readiness before the first burst. */
+export function landingBedBodyFireClear(read: BedBlockReader, stand: P3, width = 0.6, height = 1.8): boolean {
+  const body = bedBodyBox(stand, width, height);
+  for (let dx = -1; dx <= 1; dx++) for (let dz = -1; dz <= 1; dz++) for (let dy = -1; dy <= 2; dy++) {
+    const cell = { x: Math.floor(stand.x) + dx, y: Math.floor(stand.y) + dy, z: Math.floor(stand.z) + dz };
+    const b = read(cell);
+    if (!b || (bedIsFire(b) && boxesOverlap(body, cellBox(cell)))) return false;
+  }
+  return true;
+}
+
 export interface LandingBedLayout {
   head: P3; foot: P3; stand: P3; screen: P3[]; supports: P3[];
   headDistance: number; selfExposure: number; headDamage: number; score: number;
@@ -485,7 +498,7 @@ export function* landingBedRefusalSearch(layout: LandingBedLayout, feet: P3, pat
   const cell = { x: Math.floor(feet.x), y: Math.floor(feet.y), z: Math.floor(feet.z) };
   if (!air(read(cell)) || !air(read({ ...cell, y: cell.y + 1 }))) return 'landing_stand_not_open';
   if (!['bedrock', 'obsidian'].includes(read({ ...cell, y: cell.y - 1 })?.name ?? '')) return 'landing_footing_not_durable';
-  if (!landingBedFireClear(read, feet)) return 'landing_fire_or_unloaded_neighbour';
+  if (!landingBedBodyFireClear(read, feet, dimensions.width ?? 0.6, dimensions.height ?? 1.8)) return 'landing_fire_or_unloaded_neighbour';
   if ([...layout.supports, ...layout.screen].some(p => !['obsidian', 'bedrock'].includes(read(p)?.name ?? ''))) return 'landing_shield_missing';
   const body = bedBodyBox(feet, Math.max(0.6, dimensions.width ?? 0.6), Math.max(1.8, dimensions.height ?? 1.8));
   if (landingStandContacts(path, body, error).some(c => c.blocking)) return 'landing_stand_in_dragon';

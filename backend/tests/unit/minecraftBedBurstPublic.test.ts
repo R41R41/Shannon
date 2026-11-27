@@ -31,7 +31,7 @@ import { ACT_HANDS, runAct } from '../../src/services/minebot/instantSkills/act.
 import { takeActReport } from '../../src/services/minebot/utils/actReport.js';
 import { go } from '../../src/services/minebot/utils/primitives/go.js';
 import { bedExposureSearch, landingBedFireClear, landingBedRefusalSearch } from '../../src/services/minebot/utils/dragonBedGeometry.js';
-import { landingShotWindow } from '../../src/services/minebot/utils/dragonLandingPath.js';
+import { dragonLandingTarget, landingShotWindow } from '../../src/services/minebot/utils/dragonLandingPath.js';
 
 const foot = { x: 3, y: 65, z: 3 }, head = { x: 3, y: 65, z: 2 };
 const args = { at: [foot, head], target: '#17', count: 2, seconds: 20 };
@@ -80,7 +80,7 @@ describe('public bed_burst contract', () => {
     expect(handProblem({ do: 'bed_burst', ...args, item: 'red_bed' })).toMatch('使えない');
   });
   it.each([{ target: 17 }, { target: 'ender_dragon' }, { target: '#9007199254740992' }, { target: '#-1' }, { count: 0 }, { count: 6 }, { count: 1.1 },
-    { seconds: 0 }, { seconds: 21 }, { seconds: Infinity }, { rel: true }, { at: [foot] }, { at: [foot, foot] },
+    { seconds: 0 }, { seconds: 41 }, { seconds: Infinity }, { rel: true }, { at: [foot] }, { at: [foot, foot] },
     { at: [{ ...foot, x: 3.5 }, head] }, { at: [{ front: 1 }, { front: 2 }] }])('refuses malformed mechanical input %j', patch => {
     expect(bedBurstProblem({ ...args, ...patch })).not.toBe(null);
   });
@@ -165,10 +165,16 @@ describe('one approach, evidence and retreat through the public act dispatcher',
   });
   it('vetoes a changed central heightmap while waiting and a shield/reflex that still owns the hand', async () => {
     vi.useFakeTimers(); const f = fixture(2); const run = f.run(); await flush();
+    vi.mocked(dragonLandingTarget).mockReturnValueOnce({ x: .5, y: 65, z: .5 });
     f.bot.emit('blockUpdate', { name: 'air', boundingBox: 'empty' }, { name: 'obsidian', boundingBox: 'block', position: { x: 0, y: 65, z: 0 } });
     await f.tick(); expect(JSON.parse((await run).result).code).toBe('landing_target_changed'); expect(f.writes).toEqual([]); f.world.stop();
     const g = fixture(); g.bot.shieldBlock = { up: true }; const blocked = g.run(); await flush();
     expect(JSON.parse((await blocked).result).code).toBe('reflex_or_shield_owns_body'); expect(g.writes).toEqual([]); g.world.stop();
+  });
+  it('does not latch a changed target for a block that leaves the landing height as it was (fire, a torch)', async () => {
+    vi.useFakeTimers(); const f = fixture(2); const run = f.run(); await flush();
+    f.bot.emit('blockUpdate', { name: 'air', boundingBox: 'empty' }, { name: 'fire', boundingBox: 'empty', position: { x: 0, y: 65, z: 0 } });
+    expect(f.world.site(17, foot, head)?.targetChanged).toBe(false); f.world.stop(); void run.catch(() => {});
   });
   it('retains the runtime safety veto and never promotes a missing prediction to permission', async () => {
     vi.useFakeTimers(); const f = fixture(); vi.mocked(landingBedRefusalSearch).mockImplementationOnce(function* () { return 'landing_stand_in_dragon'; });
