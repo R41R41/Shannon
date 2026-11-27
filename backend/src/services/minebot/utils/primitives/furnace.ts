@@ -106,7 +106,7 @@ export async function furnaceWork(ctx: StepContext, args: FurnaceArgs): Promise<
   const secondsEach = block.name === 'furnace' ? 10 : 5;
   // A window that is still opening when the hand is stopped (or gives up waiting) opens on its own a moment later and nobody closes it: every later click of the pack goes to it in its numbering
   // (the 11/27 check: a tidy threw the stacks 6 slots off). Closed as it arrives.
-  const opening = Promise.resolve(bot.openFurnace(block));
+  const opening: Promise<any> = (async () => bot.openFurnace(block))();   // a synchronous throw is a rejection too, caught below
   const closeLate = () => { opening.then((late: any) => { try { if (late && bot.currentWindow === late) bot.closeWindow(late); else late?.close?.(); } catch { /* closed */ } }, () => { /* never opened */ }); };
   try {
     const opened = await guard(ctx, opening, 4000);
