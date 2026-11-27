@@ -1160,6 +1160,17 @@ describe("a blast's line of sight through blocks that are not whole cubes (indep
     expect(asCube.seen).toBeLessThan(slabs.seen);
     expect(slabs.raw).toBeGreaterThan(asCube.raw);
   });
+  it('is shut out by a connected wall of iron bars (the cage of a guarded crystal), by its arms; a lone bar leaves the lines beside its post open', () => {
+    // The boxes of an iron bar joined to its neighbours north and south: the post and an arm each way (2 px thick), as the game lists them.
+    const WALL = [[0.4375, 0, 0.4375, 0.5625, 1, 0.5625], [0.4375, 0, 0, 0.5625, 1, 0.4375], [0.4375, 0, 0.5625, 0.5625, 1, 1]];
+    const POST = [[0.4375, 0, 0.4375, 0.5625, 1, 0.5625]];
+    const wall = blastAt(wallOf([63, 64, 65, 66], 'iron_bars', WALL), centre, feet);
+    expect(wall.seen).toBeLessThan(0.1);
+    const post = blastAt(wallOf([63, 64, 65, 66], 'iron_bars', POST), centre, feet);
+    expect(post.seen).toBeGreaterThan(0.5); // a row of lone posts (a post each cell, no arms) still lets the lines between them through
+    // Without the boxes (not read) a bar is passed, the larger estimate, as before.
+    expect(blastAt(wallOf([63, 64, 65, 66], 'iron_bars'), centre, feet).seen).toBe(1);
+  });
   it('is partly shut out by a top slab: the lines under it pass, those through its half are stopped', () => {
     const seen = blastAt(wallOf([65], 'stone_slab', TOP_SLAB), centre, feet).seen;
     expect(seen).toBeGreaterThan(0);
