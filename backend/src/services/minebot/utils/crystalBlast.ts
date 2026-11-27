@@ -6,7 +6,10 @@ import type { P3 } from './dragonParts.js';
  * What an end crystal's blast would do to the body where it stands, by the game's own rule (Explosion.explode, power 6: it reaches 12 blocks;
  * an entity at distance d with a fraction `seen` of its box in the blast's sight takes ((i² + i) / 2) * 7 * 12 + 1 with i = (1 - d / 12) * seen,
  * as a whole number; then the difficulty, then the armour). An estimate: enchantments, the shield, resistance and absorption are not counted,
- * and a ray through iron bars is counted as passing (a bar is a thin post). So a blast is judged worse, not better, than it will be.
+ * and, where the boxes of an iron bar are not known, a ray through iron bars is counted as passing (a bar is a thin post). Where they are known (the body's own
+ * reading of the block) a bar shuts a ray out by its real boxes: the cage of a guarded crystal is a connected wall (arms joining post to post), and a body standing
+ * behind it takes none of the blast (2026-11-28 cage lab: 3 of 3 blows struck through intact bars cost 0 to 1 health, where this said 56). So a blast is judged
+ * worse, not better, than it will be, wherever the shapes are not known.
  */
 export const CRYSTAL_POWER = 6;
 export const CRYSTAL_REACH = CRYSTAL_POWER * 2;
@@ -82,7 +85,7 @@ function segmentHitsBox(a: P3, b: P3, min: P3, max: P3): boolean {
  * The fraction of the body's box that the blast's centre sees: the game's own sample grid (Explosion.getSeenPercent: steps of 1 / (2 w + 1) across, 1 / (2 h + 1) up,
  * 45 points for a body 0.6 wide and 1.8 tall) with a straight line from each point to the centre; a line is shut out by the collision boxes of the solid blocks it passes
  * through (a bottom slab shuts out what is under its top and leaves the line over it, a stair its steps, an open fence gate nothing; a block whose boxes are not known is no shield; iron bars are
- * passed: a bar is a thin post, so the estimate is the larger one). Independent review 2026-11-02: a slab taken as a whole cube judged a blast of 17 as none; round 5: an empty list of boxes (an open fence
+ * passed only when `shapesAt` is not given: with it they shut a line out by their real arms and posts). Independent review 2026-11-02: a slab taken as a whole cube judged a blast of 17 as none; round 5: an empty list of boxes (an open fence
  * gate) was taken for "not known" and then for a whole cube (5 judged for 32). Without `shapesAt` (no way to read the boxes) a solid block is a whole cube, as before.
  */
 export function seenFraction(read: BlockReader, centre: P3, feet: P3, ignore: P3[] = [], shapesAt?: ShapesAt): number {
@@ -105,7 +108,7 @@ export function seenFraction(read: BlockReader, centre: P3, feet: P3, ignore: P3
       if (skip.has(key) || tried.has(key)) continue;
       tried.add(key);
       const block = read(bx, by, bz);
-      if (!block || block.solid !== true || block.name === 'iron_bars') continue;
+      if (!block || block.solid !== true || (block.name === 'iron_bars' && !shapesAt)) continue;
       const boxes = shapesAt ? shapesAt(bx, by, bz) : WHOLE_CUBE;
       if (!boxes) continue;
       if (boxes.some(box => segmentHitsBox(centre, to, { x: bx + box[0], y: by + box[1], z: bz + box[2] }, { x: bx + box[3], y: by + box[4], z: bz + box[5] }))) blocked = true;
