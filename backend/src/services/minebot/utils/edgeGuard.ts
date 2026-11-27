@@ -9,7 +9,7 @@ const { Physics, PlayerState } = createRequire(import.meta.url)('prismarine-phys
 
 /** Half-width of the player hitbox: a player stays up while any part of it overlaps a block. */
 const HALF_WIDTH = 0.3;
-const SCAN_DEPTH = 64;
+const SCAN_DEPTH = 72;
 const HORIZONTAL_CONTROLS = ['forward', 'back', 'left', 'right', 'sprint'] as const;
 
 export interface EdgeGuardBlock { name: string; boundingBox: string }
@@ -87,11 +87,25 @@ export function edgeRisk(bot: Pick<EdgeGuardBot, 'blockAt'>, x: number, y: numbe
   const below = bot.blockAt(new Vec3(x, floorY, z));
   if (!below || below.boundingBox === 'block') return null;
   const { drop } = columnFall(bot, x, z, y, floorY);
-  return fallIsDangerous(drop, health, allowedDrop) ? drop : null;
+  if (fallIsDangerous(drop, health, allowedDrop)) return drop;
+  // A fall too deep for the plain rule is let past only where the ground round the step holds a landing too: at an island's rim the water would be poured over the void.
+  if (allowedDrop > BIG_ALLOWED_MIN && drop > ALLOWED_DROP_PLAIN) {
+    for (const [dx, dz] of [[BIG_DROP_DRIFT, 0], [-BIG_DROP_DRIFT, 0], [0, BIG_DROP_DRIFT], [0, -BIG_DROP_DRIFT]]) {
+      const around = columnFall(bot, x + dx!, z + dz!, y, floorY).drop;
+      if (!Number.isFinite(around)) return Infinity;
+    }
+  }
+  return null;
 }
+const ALLOWED_DROP_PLAIN = 10;
 
 /** What a drop the mover asked for (`allowedDrop`) must leave the body: a landing at fewer points than this is refused all the same. */
 export const ALLOWED_DROP_HEALTH_LEFT = 8;
+/** `allowedDrop` is the go's maxDrop + 1: above this a go asked more than the plain 10, which go lets through only for the End's water-bucket clutch (fallClutch `bigDropReadiness`). */
+const BIG_ALLOWED_MIN = 11;
+const BIG_DROP_HEALTH = 18;
+/** How far round the step the ground must also hold a landing for such a fall (the body's drift in the air, and the water's reach). */
+const BIG_DROP_DRIFT = 2;
 /**
  * Vanilla fall damage is one point per block beyond three. A drop no deeper than `allowedDrop` (a go given
  * maxDrop) is not dangerous while the landing leaves ALLOWED_DROP_HEALTH_LEFT points: end1109f22 (a go with maxDrop 8
@@ -100,6 +114,8 @@ export const ALLOWED_DROP_HEALTH_LEFT = 8;
  */
 export function fallIsDangerous(drop: number, health: number, allowedDrop = 0): boolean {
   if (!Number.isFinite(drop)) return drop > 0;
+  // A go that was given a drop above the plain ones (the End, with the water-bucket clutch ready: go's check at its start) is let fall what it asked at a health that the landing that fails leaves alive.
+  if (allowedDrop > BIG_ALLOWED_MIN && drop <= allowedDrop && health >= BIG_DROP_HEALTH) return false;
   const damage = Math.max(0, Math.ceil(drop - 3));
   if (drop <= allowedDrop && health - damage >= ALLOWED_DROP_HEALTH_LEFT) return false;
   return damage >= 3 || damage >= health;

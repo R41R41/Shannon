@@ -10,6 +10,8 @@ import { bodyReader, feetCell, type BlockReader, type Cell } from '../localMap.j
 import { chooseTool, canHarvest, nearlyBroken, handDigForWay } from '../toolChoice.js';
 import { installDoorRules, isDoorlike, isPortal, mapBlockOf, nodeCell, NO_ENTER, standable, standableBeside } from '../walkRules.js';
 import { clip } from '../actReport.js';
+import { BIG_DROP_MAX, BIG_DROP_PLAIN_MAX, bigDropReadiness } from '../fallClutch.js';
+import { dragonHazards } from '../dragonDanger.js';
 import { blockAt, cellText, fullPackWatch, inventoryCount, NETHERRACK_PACK_CAP, isAirLike, letGo, stopped, StepStopped, wait, waitUntil, type StepContext, type StepOutcome } from './common.js';
 import { atGoal, avoidPortalCells, goWith, type GoOutcome, type WayNotes } from './walk.js';
 import { dig } from './dig.js';
@@ -409,7 +411,7 @@ export function goProblem(hand: Record<string, unknown>, cellOk: (spec: unknown)
     if (!Array.isArray(value) || value.length < 1 || value.length > max) return `${key} は 1〜${max} 個（書かなければ「しない」）`;
     return value.every(name => typeof name === 'string' && /^[a-z][a-z0-9_]{0,39}$/u.test(name)) ? null : `${key} の名前は小文字のブロック id`;
   };
-  return num('range', 0, 4) ?? num('seconds', 5, 120) ?? num('maxDrop', 0, 10, true) ?? num('maxDig', 0, 200, true) ?? num('maxPlace', 0, 100, true)
+  return num('range', 0, 4) ?? num('seconds', 5, 120) ?? num('maxDrop', 0, BIG_DROP_MAX, true) ?? num('maxDig', 0, 200, true) ?? num('maxPlace', 0, 100, true)
     ?? names('canDig', 12) ?? names('canPlace', 6);
 }
 
@@ -1254,14 +1256,29 @@ function besidePortals(bot: any, args: GoArgs): { args: GoArgs; said: string } {
 export async function go(ctx: StepContext, args: GoArgs): Promise<StepOutcome> {
   const { args: moved, said } = besidePortals(ctx.bot, args);
   const startedAt = feetCell(ctx.bot);
+  // A drop above the plain ones (maxDrop over BIG_DROP_PLAIN_MAX) is for the End with the water-bucket clutch ready: when it is not, the go says what is missing and what else there is, and does not start.
+  const askedDrop = Math.floor(moved.maxDrop ?? GO_DEFAULTS.maxDrop);
+  const big = askedDrop > BIG_DROP_PLAIN_MAX;
+  const health = ctx.bot.health ?? 20;
+  if (big) {
+    const ready = bigDropReadiness(ctx.bot, () => dragonHazards(ctx.bot).length);
+    if (!ready.ok) {
+      return stopped(ctx.bot, 'drop_not_ready', `maxDrop ${askedDrop} で降りない。欠けた条件: ${ready.missing.join('・')}。降り方は 3 つ: 掘って降りる（canDig で縦に掘る）・足場を逆にたどる（来た道を戻る）・待つ（条件がそろうまで）。maxDrop ${BIG_DROP_PLAIN_MAX} 以下の go は今まで通り`, startedAt ?? undefined);
+    }
+  }
   const outcome = await goOnce(ctx, moved);
   if (outcome.ok) noteRouteStops(ctx.bot, startedAt, outcome);
-  return said ? { ...outcome, text: `${outcome.text}。${said}` } : outcome;
+  let text = said ? `${outcome.text}。${said}` : outcome.text;
+  if (big && outcome.ok) {
+    const landed = feetCell(ctx.bot);
+    if (startedAt && landed && startedAt.y - landed.y > BIG_DROP_PLAIN_MAX) text += `。着水で止まる見込みで降りた（落差 ${startedAt.y - landed.y}・体力 ${Math.round(health * 10) / 10}→${Math.round((ctx.bot.health ?? 0) * 10) / 10}）`;
+  }
+  return text === outcome.text ? outcome : { ...outcome, text };
 }
 
 async function goOnce(ctx: StepContext, args: GoArgs): Promise<StepOutcome> {
   const edge = (ctx.bot as { edgeGuard?: { allowedDrop?: number } }).edgeGuard;
-  const asked = Math.min(10, Math.max(0, Math.floor(args.maxDrop ?? GO_DEFAULTS.maxDrop)));
+  const asked = Math.min(BIG_DROP_MAX, Math.max(0, Math.floor(args.maxDrop ?? GO_DEFAULTS.maxDrop)));
   if (!edge || asked <= GO_DEFAULTS.maxDrop || strandedPack(ctx.bot, placeNamesOf(ctx.bot, args.canPlace).held)) return goPlanned(ctx, args);
   const was = edge.allowedDrop;
   edge.allowedDrop = asked + 1; // the route search drops maxDrop + 1 (goMovements)
