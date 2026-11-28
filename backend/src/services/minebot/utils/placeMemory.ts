@@ -649,8 +649,11 @@ export function readColumn(bot: MemoryBot, wanted: Wanted, entry: ColumnEntry, d
 export function installPlaceMemory(bot: MemoryBot, options: { file?: string } = {}): void {
   if (bot.placeMemory || typeof bot.on !== 'function') return;
   let file = options.file;
+  /** What the file looked like when this memory last read or wrote it (modified time and size): a different look at the next save means someone else wrote it since. */
+  let fileStamp = '';
+  const stampOf = (from: string): string => { try { const stat = fs.statSync(from); return `${stat.mtimeMs}:${stat.size}`; } catch { return ''; } };
   const load = (from: string): PlaceMemoryState => {
-    try { if (fs.existsSync(from)) return parsePlaceMemory(JSON.parse(fs.readFileSync(from, 'utf8'))); }
+    try { if (fs.existsSync(from)) { const read = parsePlaceMemory(JSON.parse(fs.readFileSync(from, 'utf8'))); if (from === file) fileStamp = stampOf(from); return read; } }
     catch (error) { log.warn(`場所の記憶を読めなかった（空から始める）: ${String(error)}`); }
     return emptyPlaceMemory();
   };
@@ -664,10 +667,22 @@ export function installPlaceMemory(bot: MemoryBot, options: { file?: string } = 
   const flush = () => {
     if (!file || !dirty) return;
     try {
+      // 24th run (11/28): a file restored and seeded with the spikes' state while this memory was alive was written over by this memory's own save when its bot ended
+      // (the seed never reached the next body). A file that changed since this memory read or wrote it is the newer: it is taken, and only the spikes seen destroyed here are added to it.
+      if (fileStamp && stampOf(file) !== fileStamp) {
+        const theirs = load(file);
+        const merged = [...new Set([...(theirs.spikesGone ?? []), ...(memory.state.spikesGone ?? [])])].sort((a, b) => a - b);
+        const added = merged.length !== (theirs.spikesGone ?? []).length;
+        if (merged.length) theirs.spikesGone = merged; else delete theirs.spikesGone;
+        memory.state = theirs;
+        log.info(`場所の記憶: ${path.basename(file)} が別の所で書き換えられていたので、ファイルの中身を採った（壊れた台座 ${merged.length} か所）`);
+        if (!added) { dirty = false; savedAt = Date.now(); return; }
+      }
       fs.mkdirSync(path.dirname(file), { recursive: true });
       const temporary = `${file}.${process.pid}.tmp`;
       fs.writeFileSync(temporary, JSON.stringify(memory.state), { mode: 0o600 });
       fs.renameSync(temporary, file);
+      fileStamp = stampOf(file);
       dirty = false; savedAt = Date.now();
     } catch (error) { log.warn(`場所の記憶を保存できなかった: ${String(error)}`); }
   };
@@ -753,13 +768,14 @@ export function installPlaceMemory(bot: MemoryBot, options: { file?: string } = 
       const before = memory.state;
       file = target;
       memory.state = load(target);
+      log.info(`places を読んだ：${path.basename(target)}・壊れた台座 ${(memory.state.spikesGone ?? []).length} か所`);
       const now = Date.now();
       for (const place of before.places) rememberPlace(memory.state, place, now);
       for (const death of before.deaths ?? []) recordDeath(memory.state, death);
       // What the file says is gone, less what this process has seen standing since (its crystal was there), and what this process saw destroyed.
       const kept = [...new Set([...(memory.state.spikesGone ?? []).filter(index => !spikesStanding.has(index)), ...(before.spikesGone ?? [])])].sort((a, b) => a - b);
       if (kept.length) memory.state.spikesGone = kept; else delete memory.state.spikesGone;
-      spikesStanding.clear();
+      // spikesStanding is kept: a body re-reads its file at every spawn, and the file may still say "gone" for a crystal this process has seen standing since.
       // A world whose stronghold is already found (a frame is known) takes no old lines.
       if (!memory.state.places.some(place => place.kind === 'end_portal_frame')) for (const one of before.eyeThrows ?? []) recordEyeThrow(memory.state, one);
       for (const [where, columns] of Object.entries(before.seen ?? {})) {
