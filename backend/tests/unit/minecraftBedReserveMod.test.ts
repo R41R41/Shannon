@@ -23,7 +23,7 @@ function fixture(server: (command: string, say: (text: string) => void) => void)
   const sent: string[] = [];
   const emitter = new EventEmitter();
   const dragon: any = { id: 43, name: 'ender_dragon', position: { x: 60, y: 90, z: 0.5 }, yaw: 0, metadata: [] as unknown[] };
-  dragon.metadata[16] = 0; dragon.metadata[9] = 200;
+  dragon.metadata[16] = 0; dragon.metadata[9] = 200; dragon.position.distanceTo = () => 60;
   const bot: any = Object.assign(emitter, {
     game: { dimension: 'the_end' }, entities: { 43: dragon }, health: 20,
     entity: { position: { x: 8.5, y: 63, z: -8.5, distanceTo: () => 10 }, onGround: true },
