@@ -25,8 +25,9 @@ import { entityHealth } from './mapMarks.js';
 import { eyeOf, probeSight } from './probeTools.js';
 import { boundedMeleeBarrier } from './meleeBarrier.js';
 import { bodyOverlap } from './placeFacts.js';
-import { cloudReaches, cloudZoneAtCell, dragonHazards, exitsFireballLine, hazardCentres, lyingCloudZones, type Hazard } from './dragonDanger.js';
-import { endDragonOf, isEnd } from './dragonState.js';
+import { cloudReaches, cloudZoneAtCell, dragonHazards, exitsFireballLine, hazardCentres, lyingCloudZones, noteDragon, type Hazard } from './dragonDanger.js';
+import { perchScanNeed, SCAN_NEAR_M, type ScanNeed } from './dragonStandoff.js';
+import { dragonPhaseOf, endDragonOf, isEnd } from './dragonState.js';
 import { blackBoxOf } from './blackbox.js';
 import { viewVector } from './gazeGuard.js';
 import { chooseSite, runWaterFort } from './waterFortRun.js';
@@ -281,6 +282,8 @@ export interface FloorState {
   /** The End: the dragon reflex's next look, and when it last said it found no way out. */
   dragonNextAt?: number;
   dragonNotedAt?: number;
+  /** The End: a walk back toward the perched dragon is under way (so that it goes on to the margin's inner line instead of stopping on the edge it started at). */
+  perchReturning?: boolean;
   /** The End: when the body put a block under itself to rise out of a cloud it could not walk out of, newest last. */
   dragonRises?: number[];
   /** The End: the highest y since the body last stood, when the water-bucket clutch last began, and the water it poured and has not yet taken up (utils/fallClutch). */
@@ -1262,6 +1265,8 @@ const DRAGON_RISE_GAP_MS = 1200;
 const DRAGON_RISE_MAX = 6;
 /** A cloud on a body at or below this health puts the retreat over the engagement's melee (a blow is not worth a cloud's four points a second). */
 const DRAGON_CLOUD_OVER_MELEE_HEALTH = 15;
+/** The holds that give way to the dragon's charge, landing and scan: the fight's, the flee's, the cover's and the eating (not the clutch of a fall, the lava or the wall's escape, which are no less urgent). */
+const LEASE_YIELDS_TO_DRAGON: ReadonlySet<string> = new Set(['floor-melee', 'floor-flee', 'floor-cover', 'floor-eat']);
 /** A place answers in 55-110 ms; the rise waits this long for it, then jumps again (a 1.5 s wait cost 1.2 s of a cloud's four points a second, run 24). */
 const RISE_PLACE_TIMEOUT_MS = 350;
 /** The time a step to a neighbouring cell, or the breaking of a placed roof, may take before the block is put under the feet (a cloud takes four points a second). */
@@ -1399,6 +1404,71 @@ export async function runDragonRetreat(bot: FloorBody, port: FloorBody, tickMs =
   if (ended === 'cap' && moved < DRAGON_AWAY_BLOCKS && inCloud()) ended = 'stuck';
   const left = ended !== 'stuck' && ended !== 'blocked' && ticks > 0;
   return { success: true, result: ended === 'blocked' ? '竜の危険から離れる安全な道が無かった' : ended === 'stuck' ? `離れられなかった: 周りが塞がれている（${moved.toFixed(1)}m しか動けず、竜の雲の中のまま）` : left ? '竜の危険から離れた' : '離れる必要がなくなった', moved, ended };
+}
+
+// ===== Back to the perch =====
+
+/** The seconds the walk back may take at most (the scan lasts 5 s; a longer walk is carried on by the next tick if the dragon still scans). */
+const PERCH_RETURN_TICKS = 160;
+/** The headings tried toward the dragon, nearest first (radians off straight). */
+const PERCH_TURNS = [0, Math.PI / 8, -Math.PI / 8, Math.PI / 4, -Math.PI / 4, 3 * Math.PI / 8, -3 * Math.PI / 8, Math.PI / 2, -Math.PI / 2];
+/** How far along a heading the dragon's hazards are read (a cloud or a line the walk would enter). */
+const PERCH_LOOK_M = 6;
+/**
+ * The heading of a walk toward `goal` that is safe to walk (the flee's look-ahead: no lava, no drop, no wall) and does not enter any of the dragon's hazards (clouds, fireball lines, the perched dragon's
+ * head and neck), nearest to straight first; the heading held from the last tick is kept while it is still safe and within an eighth of a turn of the best one (no shuffling between two).
+ */
+function perchReturnPlan(bot: FloorBody, goal: { x: number; z: number }, previous?: number): { yaw: number; jump: boolean } | null {
+  const at = bot.entity?.position; if (!at) return null;
+  const toward = Math.atan2(-(goal.x - at.x), -(goal.z - at.z));
+  const open = (yaw: number): { yaw: number; jump: boolean } | null => {
+    const scan = scanHeading(bot, at, yaw);
+    if (!scan.safe) return null;
+    const dx = -Math.sin(yaw), dz = -Math.cos(yaw), path: Vec3[] = [];
+    for (let d = 0.5; d <= PERCH_LOOK_M + 1e-9; d += 0.5) path.push(new Vec3(at.x + dx * d, at.y, at.z + dz * d));
+    const crossed = dragonHazards(bot, { along: [at.clone(), ...path] });
+    if (crossed.some(h => h.kind !== 'wing' && !(h.kind === 'fireball' && exitsFireballLine(h, path)))) return null;
+    return { yaw, jump: scan.jump };
+  };
+  let best: { yaw: number; jump: boolean } | null = null;
+  for (const turn of PERCH_TURNS) { best = open(toward + turn); if (best) break; }
+  if (best && previous !== undefined && angleBetween(previous, best.yaw) > 1e-6 && angleBetween(previous, toward) <= Math.PI / 4) {
+    const held = open(previous);
+    if (held && angleBetween(held.yaw, best.yaw) <= Math.PI / 8) return held;
+  }
+  return best;
+}
+/**
+ * The dragon scans from its perch (phase 6): with no player within 20 blocks of it (and 10 up or down) it charges at the 100th tick. The body walks back at a sprint toward it, over any hand of the
+ * planner's, until it is within the inner margin (`perchScanNeed`), the dragon is not scanning any more, a hazard reaches the body (the dragon's retreat takes it from there) or no safe heading is left.
+ */
+export async function runPerchReturn(bot: FloorBody, port: FloorBody, tickMs = 50): Promise<{ success: boolean; result: string; moved: number; from: number; to: number; ended: 'arrived' | 'phase' | 'blocked' | 'hazard' | 'cap' }> {
+  const origin = bot.entity!.position.clone();
+  const distance = () => { const dragon = endDragonOf(bot), at = bot.entity?.position; return dragon && at ? at.distanceTo(new Vec3(dragon.position.x, dragon.position.y, dragon.position.z)) : 0; };
+  const from = distance();
+  let ticks = 0, ended: 'arrived' | 'phase' | 'blocked' | 'hazard' | 'cap' = 'cap', heading: number | undefined;
+  try {
+    for (; ticks < PERCH_RETURN_TICKS; ticks++) {
+      const dragon = endDragonOf(bot);
+      if (!bot.entity || !dragon || dragonPhaseOf(bot, dragon) !== 6) { ended = 'phase'; break; }
+      const need = perchScanNeed(bot, true);
+      if (!need) { ended = 'arrived'; break; }
+      let hazards: Hazard[] = [];
+      try { hazards = dragonHazards(bot, { flight: true }); } catch { hazards = []; }
+      if (hazards.length) { ended = 'hazard'; break; }
+      const plan = perchReturnPlan(bot, need.goal, heading);
+      if (!plan) { ended = 'blocked'; break; }
+      heading = plan.yaw;
+      port.look?.(plan.yaw, 0, true);
+      port.setControlState('forward', true); port.setControlState('sprint', true); port.setControlState('jump', plan.jump);
+      await new Promise(resolve => setTimeout(resolve, tickMs));
+    }
+  } finally {
+    try { releaseKeys(port); } catch { /* ownership lost: the new owner holds the keys */ }
+  }
+  const moved = bot.entity ? bot.entity.position.distanceTo(origin) : 0;
+  const to = distance();
+  return { success: true, result: ended === 'blocked' ? '止まり木の竜へ近づく安全な道が無かった' : '止まり木の近くへ戻った', moved, from, to, ended };
 }
 
 /**
@@ -3685,6 +3755,36 @@ export function installFloorReflexes(bot: FloorBody, config: FloorConfig = floor
     return true;
   };
   /**
+   * The End, phase 6 (the dragon scans from its perch): the body is farther than the margin inside the 20 blocks the scan looks at, so the dragon would charge at the 100th tick (21st to 24th runs: bodies 30 to 54 m
+   * off, charged at). One walk back at a sprint toward it, over the planner's hand (a go that leads away is cut as a reflex), told in the ledger in plain words. True when it was started.
+   */
+  const perchReturn = (scan: ScanNeed, t: number): boolean => {
+    state.dragonNextAt = t + DRAGON_GAP_MS;
+    state.perchReturning = true;
+    state.busy = 'flee';
+    const said = `竜が止まり木で見回している（${SCAN_NEAR_M}m より外の人へは体当たりに来る）ので、体当たりされないよう止まり木の近くへ戻る（竜から約${Math.round(scan.distance)}m、歩いて約${scan.walkSeconds}秒）`;
+    log.warn(`🐉 ${said}`);
+    const handle = ledger.begin('retreat', said, DRAGON_DETAIL_MAX);
+    void take('floor-dragon', FLOOR_RETREAT_PRIORITY, PERCH_RETURN_TICKS * 50 + 1500, () => runPerchReturn(bot, createMotorPort(bot), options.fleeTickMs))
+      .then(result => {
+        const done = result as { success?: boolean; failureType?: string; ended?: string; from?: number; to?: number } | undefined;
+        if (done?.ended === 'blocked') {
+          state.perchReturning = false;
+          state.dragonNextAt = now() + DRAGON_BLOCKED_GAP_MS;
+          handle.detail = `止まり木の竜へ近づく安全な道が無かった（竜から約${Math.round(done.from ?? 0)}m）`.slice(0, DRAGON_DETAIL_MAX);
+          ledger.end(handle, 'failed');
+        } else {
+          handle.detail = (done?.ended === 'hazard' ? `止まり木の近くへ戻る途中で竜の危険が体に届いた（竜から約${Math.round(done.from ?? 0)}mから約${Math.round(done.to ?? 0)}m）`
+            : done?.ended === 'phase' ? `竜が見回しをやめた（竜から約${Math.round(done.from ?? 0)}mから約${Math.round(done.to ?? 0)}m）`
+            : `止まり木の近くへ戻った（竜から約${Math.round(done?.from ?? 0)}mから約${Math.round(done?.to ?? 0)}m）`).slice(0, DRAGON_DETAIL_MAX);
+          ledger.end(handle, done?.success ? 'done' : done?.failureType === 'interrupted' ? 'cut' : 'failed');
+        }
+      }, () => { ledger.end(handle, 'failed'); })
+      .catch(() => undefined)
+      .finally(() => { state.busy = null; state.dragonNextAt = Math.max(state.dragonNextAt ?? 0, now() + DRAGON_GAP_MS); });
+    return true;
+  };
+  /**
    * The End: the dragon's breath, a fireball's line or the boxes of its perch reach the body (`dragonHazards`): one run out of them
    * (`runDragonRetreat`), over the planner's act (it is cut as a reflex) and any lower lease, never over lava or breath. Told in the ledger as a
    * retreat with what reached the body. True when a run was started.
@@ -3697,13 +3797,22 @@ export function installFloorReflexes(bot: FloorBody, config: FloorConfig = floor
     if (bot.lavaReflex?.engaged === true || bot.breathingReflex?.engaged === true) return false;
     let hazards: ReturnType<typeof dragonHazards> = [];
     try { hazards = dragonHazards(bot, { now: t, flight: true }); } catch { return false; }
-    if (!hazards.length) return false;
-    // A safety lease holds the body: not cut, except the engagement's melee when a cloud lies on a body that is hurt (run 24: 13.5-20.6 s of blows in a cloud, two ticks of 4 points taken with the retreat waiting).
+    // The dragon scans from its perch and the body is out of its reach (more than 20 blocks, with a margin): back toward it before the 100th tick, or it charges. Only when nothing else reaches the body (the hazards' retreat first).
+    let scan: ScanNeed | null = null;
+    if (!hazards.length) { try { scan = perchScanNeed(bot, state.perchReturning === true); } catch { scan = null; } }
+    if (!scan) state.perchReturning = false;
+    if (!hazards.length && !scan) return false;
+    // A safety lease holds the body: not cut, except the engagement's melee when a cloud lies on a body that is hurt (run 24: 13.5-20.6 s of blows in a cloud, two ticks of 4 points taken with the retreat waiting),
+    // and the dragon's own charge, landing and scan (the 22nd and 24th runs: a fight's lease held the body while the dragon's charge and landing came; they are seconds that no hand of the fight is worth).
     // `take` puts the retreat over it (350 against 250).
     if (hasActiveSafetyLease(bot)) {
-      const meleeOnly = safetyLeaseCapabilities(bot).every(capability => capability === 'floor-melee');
-      if (!(meleeOnly && (bot.health ?? 20) <= DRAGON_CLOUD_OVER_MELEE_HEALTH && cloudsOnBody(bot, hazards).length)) return false;
+      const leases = safetyLeaseCapabilities(bot);
+      const meleeOnly = leases.every(capability => capability === 'floor-melee');
+      const cloudOverMelee = meleeOnly && (bot.health ?? 20) <= DRAGON_CLOUD_OVER_MELEE_HEALTH && cloudsOnBody(bot, hazards).length > 0;
+      const dragonComing = hazards.some(hazard => hazard.kind === 'charge' || hazard.kind === 'landing') || (!hazards.length && scan !== null);
+      if (!cloudOverMelee && !(dragonComing && leases.every(capability => LEASE_YIELDS_TO_DRAGON.has(capability)))) return false;
     }
+    if (!hazards.length && scan) return perchReturn(scan, t);
     const said = hazards.map(hazard => hazard.why).join('・');
     // No level, safe way out: nothing is started (a run that ends where it began would cut the planner's act for nothing, every time). Told once in a while, as a fact only.
     let way: ReturnType<typeof fleeHeadingPlan> = null;
@@ -3962,6 +4071,8 @@ export function installFloorReflexes(bot: FloorBody, config: FloorConfig = floor
   };
   bot.on('physicsTick', () => {
     try { angerWatch(); } catch { /* a report must not change what the reflex did */ }
+    // The End: the dragon is noted at every tick, whatever else holds the body (the charge's target is where the body stood when it began; the landing's soonest time is read from its approach).
+    if (config.retreat && isEnd(bot)) { try { noteDragon(bot, now()); } catch { /* a report must not change what the reflex did */ } }
     // r7: the health seen tick by tick (the cover goes on while it falls).
     const health = bot.health ?? 20, seen = state.healthSeen;
     if (!seen) state.healthSeen = { last: health, fellAt: -Infinity };

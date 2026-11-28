@@ -2,6 +2,8 @@ import { Vec3 } from 'vec3';
 import { bodyReader } from './localMap.js';
 import { BREATH_RADIUS_MIN, boxCentre, boxesOverlap, bodyBoxAt, flameCloudCentre, inflate, isPerched, partBox, shift, type Box, type P3 } from './dragonParts.js';
 import { breathCloudsOf, dragonPhaseOf, endDragonOf, fireballPath, fireballsOf, fountainOf, isEnd, phaseSeconds } from './dragonState.js';
+import { landingEtaSeconds, landingZone, landingZoneHit } from './dragonLandingZone.js';
+import { atPerch, flightYawDeg, LANDING_EXIT_MARGIN_S, readCharge, zoneExitDistance, zoneExitSeconds, type ChargeFlight } from './dragonStandoff.js';
 
 /**
  * What in the End can hurt the body where it stands, and the zones it has: the dragon's breath lying about (an area effect cloud, treated as
@@ -12,7 +14,7 @@ import { breathCloudsOf, dragonPhaseOf, endDragonOf, fireballPath, fireballsOf, 
  * these; the planner is told the same zones in the observation. The zones are the dragon's server rules, read from what the client sees; the
  * parts of a dragon in flight are not aimed at, so the boxes are only drawn for the perched one.
  */
-export type HazardKind = 'breath' | 'flame' | 'fireball' | 'head' | 'neck' | 'wing' | 'charge';
+export type HazardKind = 'breath' | 'flame' | 'fireball' | 'head' | 'neck' | 'wing' | 'charge' | 'landing';
 export interface Hazard { kind: HazardKind; centre: P3; /** The radius of a round zone (0 for a box). */ radius: number; box?: Box; /** The actual fireball polyline, distinct from its repulsion centre. */ line?: readonly P3[]; why: string; /** A cloud a fireball gone from sight has just laid, not yet among the client's entities (it is laid in the tick the ball goes, its harm comes 20 ticks after): a rise now clears it, a rise before the ball came does not. */ pending?: true }
 
 export { BREATH_RADIUS_MIN };
@@ -115,6 +117,8 @@ const CHARGE_STEP_S = 0.05;
 const CHARGE_MAX_SPAN_S = 0.8;
 const CHARGE_MIN_SPAN_S = 0.12;
 const CHARGE_PHASES: ReadonlySet<number> = new Set([0, 1, 8]);
+/** The charge (8) is read by simulating the dragon's flight at a target fixed when it began (dragonStandoff), not by a straight line. */
+const CHARGING_PHASE = 8;
 /**
  * The landing (2 approach, 3 landing) is read the same way (the 21st run, 11/28: the dragon came down on the perch and the body, on the rim at feet 66, took a wing's blow of 5 raw damage
  * at 18:08:44.13 and 44.23 with no zone drawn: the perch block above is only phases 5 to 7). It stops at the perch: its feet came to rest at y 69.78 over (0.87, 0.94), the perch top (69) and
@@ -140,49 +144,129 @@ function dragonVelocity(bot: object, dragon: { id: number; position: P3 }, now: 
   return { x: (here.x - from.p.x) / span, y: (here.y - from.p.y) / span, z: (here.z - from.p.z) / span };
 }
 
+/**
+ * What the client has watched of the dragon, noted at each look (the floor reflex looks every tick, and each hazard check notes it again; a second note in the same tick only replaces the first):
+ * the charge it is making (the target is the body's place when the charge began, as in the game: it does not follow the body), and the positions of the landing approach for its soonest time.
+ */
+const charges = new WeakMap<object, { id: number; target: P3; lastSeen: number }>();
+const approaches = new WeakMap<object, { id: number; samples: Array<{ tick: number; position: P3 }> }>();
+const exits = new WeakMap<object, { id: number }>();
+/** A charge not looked at for this long is a new one (the phase left and came back). */
+const CHARGE_EPISODE_GAP_MS = 1500;
+const MS_PER_TICK = 50;
+
+/** Notes the dragon at this look: its flight (velocity), the charge's fixed target, the landing approach. Called by the floor reflex at the start of each tick, and by every hazard check. */
+export function noteDragon(bot: any, now: number = Date.now()): void {
+  if (!isEnd(bot) || !bot.entity?.position) return;
+  const dragon = endDragonOf(bot);
+  if (!dragon) return;
+  const phase = dragonPhaseOf(bot, dragon), feet = bot.entity.position as P3;
+  if (phase !== null && !isPerched(phase)) dragonVelocity(bot, dragon, now);
+  const held = charges.get(bot);
+  if (phase === CHARGING_PHASE) {
+    if (!held || held.id !== dragon.id || now < held.lastSeen || now - held.lastSeen > CHARGE_EPISODE_GAP_MS) charges.set(bot, { id: dragon.id, target: { x: feet.x, y: feet.y, z: feet.z }, lastSeen: now });
+    else held.lastSeen = now;
+  } else if (held) charges.delete(bot);
+  if (phase === 2 || phase === 3) {
+    let trail = approaches.get(bot);
+    if (!trail || trail.id !== dragon.id) { trail = { id: dragon.id, samples: [] }; approaches.set(bot, trail); }
+    const tick = Math.round(now / MS_PER_TICK), last = trail.samples[trail.samples.length - 1];
+    if (last && tick < last.tick) trail.samples.length = 0; // a clock that went back
+    const here = { x: dragon.position.x, y: dragon.position.y, z: dragon.position.z };
+    const again = trail.samples[trail.samples.length - 1];
+    if (again && tick === again.tick) again.position = here; else trail.samples.push({ tick, position: here });
+    if (trail.samples.length > 40) trail.samples.shift();
+  } else approaches.delete(bot);
+  if (phase !== 2) exits.delete(bot);
+}
+
+/** Where the charge in progress is going: the place the body stood in when the charge began (null when none is being noted). */
+export const chargeTargetOf = (bot: object): P3 | null => charges.get(bot)?.target ?? null;
+
+/**
+ * The dragon's landing as a time (phase 2), not a line: the body is inside the box the landed dragon would hurt it in (`landingZone`), and the soonest the dragon can be down (landingEtaSeconds) is no more than the
+ * walk out of the box plus a second away. Told from the first moment that holds until the body is out (the walk out gets shorter faster than the dragon's soonest time does, so without the hold it would stop in the box).
+ * A hazard of its own kind ('landing'): the flee leaves the perch's middle.
+ */
+function landingExitHazard(bot: any, dragon: any, feet: P3, clearance: number): Hazard | null {
+  if (dragonPhaseOf(bot, dragon) !== 2) return null;
+  const perch = fountainOf(bot);
+  if (!perch) return null;
+  const zone = landingZone(perch, Math.max(0.2, clearance));
+  const inside = landingZoneHit(zone, feet);
+  if (!inside) return null;
+  const held = exits.get(bot);
+  let eta: { seconds: number; above: number; away: number } | null = null;
+  const trail = approaches.get(bot);
+  if (trail && trail.id === dragon.id) eta = landingEtaSeconds(trail.samples, perch);
+  const exit = zoneExitDistance(zone, feet);
+  const walk = zoneExitSeconds(exit ?? 8);
+  const due = eta !== null && eta.seconds <= walk + LANDING_EXIT_MARGIN_S;
+  const holding = !!held && held.id === dragon.id;
+  if (!due && !holding) return null;
+  if (!holding) exits.set(bot, { id: dragon.id });
+  const centre = { x: perch.x, y: feet.y, z: perch.z };
+  const part = inside === 'wing' ? '翼' : inside === 'head' ? '頭' : '首';
+  return { kind: 'landing', centre, radius: 0, why: `竜が止まり木へ降りてくる（早ければ約${eta ? round1(eta.seconds) : '?'}秒後）ので、着地した竜の${part}が届く箱の中から出る（出るのに約${round1(walk)}秒）` };
+}
+
 function flightHazard(bot: any, dragon: any, positions: readonly P3[], clearance: number, now: number): Hazard | null {
   const phase = dragonPhaseOf(bot, dragon);
   const v = dragonVelocity(bot, dragon, now);
   const landing = phase !== null && LANDING_PHASES.has(phase);
-  if (phase === null || !(CHARGE_PHASES.has(phase) || landing) || !v) return null;
-  const run = Math.hypot(v.x, v.z);
-  if (run < 0.4) return null; // hovering about: no line to move the boxes along
-  const yaw = Math.atan2(v.x, v.z), hx = v.x / run, hz = v.z / run;
-  const start = dragon.position as P3;
-  // The moment the line reaches the perch's point or its resting height (whichever is first), where a landing dragon stops.
-  let stopAt = Infinity, restY = -Infinity;
-  const perch = landing ? fountainOf(bot) : null;
-  if (perch) {
-    restY = perch.y + LANDING_REST_Y;
-    const ahead = (perch.x - start.x) * hx + (perch.z - start.z) * hz;
-    if (ahead > 0) stopAt = ahead / run;
-    if (v.y < 0) stopAt = Math.min(stopAt, Math.max(0, (restY - start.y) / v.y));
-  }
-  const bodies = positions.map(bodyBoxAt);
-  const grow = BOX_MARGIN + clearance;
+  if (phase === null || !(CHARGE_PHASES.has(phase) || landing)) return null;
+  const start = dragon.position as P3, feet = positions[0], bodies = positions.map(bodyBoxAt), grow = BOX_MARGIN + clearance;
   const path: P3[] = [];
-  let eta: number | null = null, by: 'wing' | 'head' | 'neck' = 'wing';
-  for (let t = 0; t <= CHARGE_LOOKAHEAD_S + 1e-9; t += CHARGE_STEP_S) {
-    const along = Math.min(t, stopAt);
-    const placed = { position: { x: start.x + v.x * along, y: Math.max(restY, start.y + v.y * along), z: start.z + v.z * along }, yaw };
-    path.push(placed.position);
-    if (eta !== null) continue;
-    const zones: Array<['wing' | 'head' | 'neck', Box]> = [
-      ['head', inflate(partBox(placed, 'head'), CONTACT + grow)], ['neck', inflate(partBox(placed, 'neck'), CONTACT + grow)],
-      ...(['wing1', 'wing2'] as const).map(part => ['wing', shift(inflate(partBox(placed, part), 4 + grow, 2 + grow, 4 + grow), 0, -2, 0)] as ['wing', Box]),
-    ];
-    const hit = zones.find(([, zone]) => bodies.some(me => boxesOverlap(zone, me)));
-    if (hit) { eta = t; by = hit[0]; }
+  let eta: number | null = null, by: 'wing' | 'head' | 'neck' = 'wing', hx = 0, hz = 0, speed = 0;
+  if (phase === CHARGING_PHASE) {
+    // The charge is flown at the place the body stood when it began. A dragon seen only at the perch is at rest there; one seen elsewhere with no speed read yet cannot be told from a dragon on any other course.
+    const target = charges.get(bot)?.target ?? { x: feet.x, y: feet.y, z: feet.z };
+    const moving = !!v && Math.hypot(v.x, v.z) >= 0.4;
+    if (!v && !atPerch(bot, start)) return null;
+    const flight: ChargeFlight = {
+      position: { x: start.x, y: start.y, z: start.z },
+      velocity: v ? { x: v.x / 20, y: v.y / 20, z: v.z / 20 } : { x: 0, y: 0, z: 0 },
+      yawDeg: flightYawDeg(moving ? Math.atan2(v!.x, v!.z) : Number(dragon.yaw ?? 0)),
+    };
+    const read = readCharge(flight, target, bodies, grow);
+    path.push(...read.path); eta = read.eta; by = read.by; hx = read.heading.x; hz = read.heading.z;
+    speed = v ? Math.hypot(v.x, v.y, v.z) : 0;
+  } else {
+    if (!v) return null;
+    const run = Math.hypot(v.x, v.z);
+    if (run < 0.4) return null; // hovering about: no line to move the boxes along
+    const yaw = Math.atan2(v.x, v.z);
+    hx = v.x / run; hz = v.z / run; speed = Math.hypot(v.x, v.y, v.z);
+    // The moment the line reaches the perch's point or its resting height (whichever is first), where a landing dragon stops.
+    let stopAt = Infinity, restY = -Infinity;
+    const perch = landing ? fountainOf(bot) : null;
+    if (perch) {
+      restY = perch.y + LANDING_REST_Y;
+      const ahead = (perch.x - start.x) * hx + (perch.z - start.z) * hz;
+      if (ahead > 0) stopAt = ahead / run;
+      if (v.y < 0) stopAt = Math.min(stopAt, Math.max(0, (restY - start.y) / v.y));
+    }
+    for (let t = 0; t <= CHARGE_LOOKAHEAD_S + 1e-9; t += CHARGE_STEP_S) {
+      const along = Math.min(t, stopAt);
+      const placed = { position: { x: start.x + v.x * along, y: Math.max(restY, start.y + v.y * along), z: start.z + v.z * along }, yaw };
+      path.push(placed.position);
+      if (eta !== null) continue;
+      const zones: Array<['wing' | 'head' | 'neck', Box]> = [
+        ['head', inflate(partBox(placed, 'head'), CONTACT + grow)], ['neck', inflate(partBox(placed, 'neck'), CONTACT + grow)],
+        ...(['wing1', 'wing2'] as const).map(part => ['wing', shift(inflate(partBox(placed, part), 4 + grow, 2 + grow, 4 + grow), 0, -2, 0)] as ['wing', Box]),
+      ];
+      const hit = zones.find(([, zone]) => bodies.some(me => boxesOverlap(zone, me)));
+      if (hit) { eta = t; by = hit[0]; }
+    }
   }
   if (eta === null) return null;
-  const feet = positions[0];
   const near = nearestOnPath(path, { x: feet.x, y: feet.y + 0.9, z: feet.z });
   // The push is from the other side of the line: a sidestep across the dragon's way (the way along it is the way it comes).
   const nx = -hz, nz = hx;
   const side = near && ((feet.x - near.at.x) * nx + (feet.z - near.at.z) * nz) < 0 ? -1 : 1;
   const centre = { x: feet.x - side * nx * FIREBALL_REACH, y: feet.y, z: feet.z - side * nz * FIREBALL_REACH };
   const what = by === 'wing' ? '翼' : by === 'head' ? '頭' : '首';
-  return { kind: 'charge', centre, radius: FIREBALL_REACH, line: path, why: `${landing ? '着地する竜' : '飛んでくる竜'}（phase ${phase}、秒速${round1(Math.hypot(v.x, v.y, v.z))}m、自分から${round1(Math.hypot(start.x - feet.x, start.z - feet.z))}m）の${what}の箱が約${round1(eta)}秒後に体へ届く（竜の足元は体より${round1(start.y - feet.y)}m上）` };
+  return { kind: 'charge', centre, radius: FIREBALL_REACH, line: path, why: `${landing ? '着地する竜' : '飛んでくる竜'}（phase ${phase}、秒速${round1(speed)}m、自分から${round1(Math.hypot(start.x - feet.x, start.z - feet.z))}m）の${what}の箱が約${round1(eta)}秒後に体へ届く（竜の足元は体より${round1(start.y - feet.y)}m上）` };
 }
 
 /**
@@ -205,6 +289,7 @@ export function dragonHazards(bot: any, options: { clearance?: number; now?: num
   // 2. the dragon on its perch: the flame to come, and its own reach
   const dragon = endDragonOf(bot);
   if (dragon) {
+    noteDragon(bot, now);
     const phase = dragonPhaseOf(bot, dragon);
     if (isPerched(phase)) {
       const placed = { position: dragon.position as P3, yaw: Number(dragon.yaw ?? 0) };
@@ -229,6 +314,8 @@ export function dragonHazards(bot: any, options: { clearance?: number; now?: num
     } else if (options.flight) {
       const coming = flightHazard(bot, dragon, positions, clearance, now);
       if (coming) out.push(coming);
+      const leaving = landingExitHazard(bot, dragon, feet, clearance);
+      if (leaving) out.push(leaving);
     }
   }
   // 3. a fireball's line, 40 ticks ahead; and the breath that a fireball gone from sight is laying where it came down
