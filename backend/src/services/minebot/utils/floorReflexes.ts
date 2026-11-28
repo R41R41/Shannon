@@ -3774,9 +3774,11 @@ export function installFloorReflexes(bot: FloorBody, config: FloorConfig = floor
           handle.detail = `止まり木の竜へ近づく安全な道が無かった（竜から約${Math.round(done.from ?? 0)}m）`.slice(0, DRAGON_DETAIL_MAX);
           ledger.end(handle, 'failed');
         } else {
-          handle.detail = (done?.ended === 'hazard' ? `止まり木の近くへ戻る途中で竜の危険が体に届いた（竜から約${Math.round(done.from ?? 0)}mから約${Math.round(done.to ?? 0)}m）`
-            : done?.ended === 'phase' ? `竜が見回しをやめた（竜から約${Math.round(done.from ?? 0)}mから約${Math.round(done.to ?? 0)}m）`
-            : `止まり木の近くへ戻った（竜から約${Math.round(done?.from ?? 0)}mから約${Math.round(done?.to ?? 0)}m）`).slice(0, DRAGON_DETAIL_MAX);
+          const span = `竜から約${Math.round(done?.from ?? 0)}mから約${Math.round(done?.to ?? 0)}m`;
+          handle.detail = (done?.ended === 'hazard' ? `竜が止まり木で見回しているので、止まり木の近くへ戻る途中で、竜の危険が体に届いた（${span}）`
+            : done?.ended === 'phase' ? `竜が止まり木で見回しているので止まり木の近くへ戻っていたが、竜が見回しをやめた（${span}）`
+            : done?.ended === 'cap' ? `竜が止まり木で見回しているので、体当たりされないよう止まり木の近くへ戻る途中で時間切れになった（${span}）`
+            : `竜が止まり木で見回しているので、体当たりされないよう止まり木の近くへ戻った（${span}）`).slice(0, DRAGON_DETAIL_MAX);
           ledger.end(handle, done?.success ? 'done' : done?.failureType === 'interrupted' ? 'cut' : 'failed');
         }
       }, () => { ledger.end(handle, 'failed'); })

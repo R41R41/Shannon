@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { dragonHazards, noteDragon } from '../../src/services/minebot/utils/dragonDanger.js';
 import { installFloorReflexes } from '../../src/services/minebot/utils/floorReflexes.js';
 import { floorConfig } from '../../src/services/minebot/utils/floorConfig.js';
-import { executeAction } from '../../src/services/minebot/execution/ActionExecution.js';
+import { actionSignal, executeAction } from '../../src/services/minebot/execution/ActionExecution.js';
 import { landingZone, landingZoneHit } from '../../src/services/minebot/utils/dragonLandingZone.js';
 import { flightYawDeg, perchScanNeed, readCharge, scanNeedOf, simulateCharge, zoneExitDistance } from '../../src/services/minebot/utils/dragonStandoff.js';
 import { bodyBoxAt } from '../../src/services/minebot/utils/dragonParts.js';
@@ -36,6 +36,11 @@ function fixture(phase: number, options: { at?: Vec3; shelf?: boolean } = {}) {
   });
   return { bot, dragon, walked };
 }
+/** A hold that gives the body up when it is cut, as a real one does (it ends by itself after 3 s). */
+const cuttable = (bot: any) => new Promise(resolve => {
+  const timer = setTimeout(() => resolve({ success: true, result: 'x' }), 3000);
+  actionSignal(bot)?.addEventListener('abort', () => { clearTimeout(timer); resolve({ success: false, failureType: 'interrupted', result: 'cut' }); });
+});
 const retreats = (bot: any): string[] => bot.reflexLedger.entriesSince(0).filter((entry: any) => entry.kind === 'retreat').map((entry: any) => String(entry.detail));
 const waitFor = async (until: () => boolean, ms = 2500) => { const end = Date.now() + ms; while (!until() && Date.now() < end) await new Promise(resolve => setTimeout(resolve, 5)); };
 
@@ -74,7 +79,7 @@ describe('3. a charge is read by flying the dragon at the place the body stood w
     dragonHazards(f.bot, { now: 10_000, flight: true });
     f.bot.entity.position = new Vec3(30.5, 64, 25.5);
     let any = false;
-    for (let k = 3; k <= 120; k += 3) {
+    for (let k = 3; k <= 60; k += 3) {
       f.dragon.position = new Vec3(flight[k].position.x, flight[k].position.y, flight[k].position.z);
       if (dragonHazards(f.bot, { now: 10_000 + k * 50, flight: true }).some(h => h.kind === 'charge')) any = true;
     }
@@ -132,7 +137,7 @@ describe('1. the perch scan: the body stays within 20 blocks of the dragon while
     for (const [capability, walks] of [['floor-melee', true], ['floor-clutch', false]] as const) {
       const f = fixture(6, { at: new Vec3(30.5, 64, 0.5) });
       installFloorReflexes(f.bot, floorConfig({ MINEBOT_FCA_REFLEXES: 'default' }), { fleeTickMs: 1 });
-      const lease = executeAction(f.bot, capability, 1500, (() => new Promise(resolve => setTimeout(() => resolve({ success: true, result: 'x' }), 700))) as never,
+      const lease = executeAction(f.bot, capability, 1500, (() => cuttable(f.bot)) as never,
         { priority: capability === 'floor-clutch' ? 380 : 250, safetyLease: true, waitForQuiescence: false, legacyExecutingSkill: true });
       await new Promise(resolve => setTimeout(resolve, 20));
       f.bot.emit('physicsTick');
@@ -144,12 +149,12 @@ describe('1. the perch scan: the body stays within 20 blocks of the dragon while
 });
 
 describe('2. the landing approach (phase 2): out of the landing box before the dragon is down', () => {
-  /** The dragon comes in along +z toward the perch at 12 blocks a second from 40 blocks out, 12 up, and the test steps its clock; returns the first second the body is told to leave. */
-  const approach = (f: ReturnType<typeof fixture>, until = 4.0) => {
+  /** The dragon comes in along -z toward the perch at 12 blocks a second from 70 blocks out, 12 up, and the test steps its clock; returns the first second the body is told to leave. */
+  const approach = (f: ReturnType<typeof fixture>, until = 6.0) => {
     let told: number | null = null, eta = NaN;
     for (let k = 0; k <= until * 20; k += 3) {
       const t = k / 20;
-      f.dragon.position = new Vec3(0.87, 80 - Math.min(12, 4 * t), 40.5 - 12 * t);
+      f.dragon.position = new Vec3(0.87, 80 - Math.min(12, 4 * t), 70.5 - 12 * t);
       const hazard = dragonHazards(f.bot, { now: 20_000 + k * 50, flight: true }).find(h => h.kind === 'landing');
       if (hazard && told === null) { told = t; eta = Number(/早ければ約([0-9.]+)秒後/u.exec(hazard.why)![1]); }
     }
@@ -188,9 +193,9 @@ describe('2. the landing approach (phase 2): out of the landing box before the d
   it('(d) once told it stays told until the body is out of the box (the walk out shortens faster than the dragon\'s soonest time)', () => {
     const f = fixture(2, { at: new Vec3(6.5, 66, 0.5), shelf: true });
     let told = false, lost = false;
-    for (let k = 0; k <= 80; k += 3) {
+    for (let k = 0; k <= 130; k += 3) {
       const t = k / 20;
-      f.dragon.position = new Vec3(0.87, 80 - Math.min(12, 4 * t), 40.5 - 12 * t);
+      f.dragon.position = new Vec3(0.87, 80 - Math.min(12, 4 * t), 70.5 - 12 * t);
       const on = dragonHazards(f.bot, { now: 20_000 + k * 50, flight: true }).some(h => h.kind === 'landing');
       if (on) told = true; else if (told) lost = true;
     }
@@ -202,13 +207,13 @@ describe('2. the landing approach (phase 2): out of the landing box before the d
     for (const lease of [false, true]) {
       const f = fixture(2, { at: new Vec3(6.5, 66, 0.5), shelf: true });
       installFloorReflexes(f.bot, floorConfig({ MINEBOT_FCA_REFLEXES: 'default' }), { fleeTickMs: 1 });
-      const held = lease ? executeAction(f.bot, 'floor-melee', 4000, (() => new Promise(resolve => setTimeout(() => resolve({ success: true, result: 'x' }), 1500))) as never,
+      const held = lease ? executeAction(f.bot, 'floor-melee', 4000, (() => cuttable(f.bot)) as never,
         { priority: 250, safetyLease: true, waitForQuiescence: false, legacyExecutingSkill: true }) : null;
       await new Promise(resolve => setTimeout(resolve, 20));
       const zone = landingZone({ x: 0.5, y: 68, z: 0.5 });
-      for (let k = 0; k <= 70 && f.walked.length < 3; k += 3) {
+      for (let k = 0; k <= 130 && f.walked.length < 3; k += 3) {
         const t = k / 20;
-        f.dragon.position = new Vec3(0.87, 80 - Math.min(12, 4 * t), 40.5 - 12 * t);
+        f.dragon.position = new Vec3(0.87, 80 - Math.min(12, 4 * t), 70.5 - 12 * t);
         f.bot.emit('physicsTick');
         await new Promise(resolve => setTimeout(resolve, 8));
       }

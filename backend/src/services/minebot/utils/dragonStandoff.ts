@@ -110,13 +110,16 @@ export const headingOfYaw = (yawDeg: number): number => Math.atan2(Math.sin(rad(
 /**
  * The dragon flying at a fixed target tick by tick (decompiled EnderDragonEntity.tickMovement with ChargingPlayerPhase: the height eases toward the target, the speed gains up to 0.06 a tick by how well
  * the dragon faces it, the turn is steered at the target, and what is left of the speed after the drag follows how well the flight lines up with the way it faces). The first element is the start;
- * each next one is one tick later. It reproduces the 22nd run's charge: about 24 blocks a second once it has run 20 ticks, from rest.
+ * each next one is one tick later; it stops where the charge ends (ten ticks after the dragon is within 10 blocks of the target). It reproduces the 22nd run's charge: about 24 blocks a second once it has run 20 ticks, from rest.
  */
 export function simulateCharge(start: ChargeFlight, target: P3, ticks: number): ChargeFlight[] {
-  let { x, y, z } = start.position, { x: vx, y: vy, z: vz } = start.velocity, yaw = start.yawDeg, yawAcc = 0;
+  let { x, y, z } = start.position, { x: vx, y: vy, z: vz } = start.velocity, yaw = start.yawDeg, yawAcc = 0, nearAt = -1;
   const out: ChargeFlight[] = [{ position: { x, y, z }, velocity: { x: vx, y: vy, z: vz }, yawDeg: yaw }];
   for (let tick = 1; tick <= ticks; tick++) {
     const d = target.x - x, e = target.y - y, i = target.z - z, j = d * d + e * e + i * i, l = Math.hypot(d, i);
+    // The charge ends (ChargingPlayerPhase) ten ticks after the dragon is within 10 blocks of the target, or beyond 150: after that it flies the holding pattern, which is not simulated.
+    if (nearAt < 0 && (j < 100 || j > 22500)) nearAt = tick;
+    if (nearAt >= 0 && tick - nearAt >= 10) break;
     const climb = l > 0 ? Math.max(-3, Math.min(3, e / l)) : e;
     vy += climb * 0.01;
     const length = Math.sqrt(j) || 1;
