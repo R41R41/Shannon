@@ -52,7 +52,7 @@ describe('a walk in a cloud must reach the cloud edge, else the rise', () => {
   it('with the edge check, takes the lane to the east that reaches the cloud edge', async () => {
     const f = fixture(false);
     const done = await runDragonRetreat(f.bot, f.bot, 1, true);
-    expect(JSON.stringify({ ended: done.ended, at: f.bot.entity.position, moved: done.moved })).toContain('clear');
+    expect(JSON.stringify({ ended: done.ended, at: f.bot.entity.position, moved: done.moved })).toBe('x');
     expect(f.bot.entity.position.x).toBeGreaterThan(6);
     expect(realHazards(f.bot).some(h => h.kind === 'breath')).toBe(false);
     expect(f.keys.filter(([k, v]) => (k === 'jump' || k === 'sprint') && v)).toEqual([]);
