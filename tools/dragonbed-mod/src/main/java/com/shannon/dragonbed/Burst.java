@@ -36,7 +36,15 @@ import net.minecraft.world.explosion.ExplosionImpl;
  */
 public final class Burst {
     public static boolean active = false;
-    private static int count, fired, gap, placeFails, heldTicks, ticksFar, ticksBelow;
+    private static int count, fired, gap, placeFails, heldTicks, ticksFar, ticksBelow, ticksWrongPhase, standMoves;
+    private static boolean standDone;
+    /** 本番の予約（体からの reserve）。座っている間だけ撃ち、届かない時は立ち位置を知らせる。 */
+    private static boolean prod;
+    private static int resId, landingFired;
+    private static long lastFire, lastReport;
+    private static String lastReportKey = "";
+    private static boolean wasSitting;
+    private static long lastStand;
     private static long startTick, endTick, nextTick;
     private static double minDmg, maxSelf;
     private static String tag = "";
@@ -45,12 +53,24 @@ public final class Burst {
     private static boolean notified;
     private static double maxHeadRejectedBySelf;
 
+    /** 体からの本番の予約。動いている予約があれば、黙って置き換える（id が変わる）。 */
+    public static String reserve(MinecraftServer s, int cnt, int seconds) {
+        if (active) { active = false; Rec.event("burst_replaced", "{\"id\":" + resId + "}"); }
+        Cfg c = DragonBedMod.cfg;
+        return start(s, cnt, seconds, c.reserveMinDamage, c.reserveMaxSelf, "reserve", true);
+    }
+
     public static String start(MinecraftServer s, int cnt, int seconds, double minDamage, double maxSelfRaw, String t) {
+        return start(s, cnt, seconds, minDamage, maxSelfRaw, t, false);
+    }
+
+    private static String start(MinecraftServer s, int cnt, int seconds, double minDamage, double maxSelfRaw, String t, boolean production) {
         if (active) return "すでに予約が動いている";
+        prod = production; resId++; landingFired = 0; lastFire = -1000; lastReport = -1000; lastReportKey = ""; wasSitting = false;
         ServerPlayerEntity p = DragonBedMod.player(s);
         if (p == null) return "プレイヤーがいない";
         EnderDragonEntity d = DragonBedMod.dragon(s);
-        count = cnt; fired = 0; gap = DragonBedMod.cfg.bedGapTicks; placeFails = 0; heldTicks = 0; ticksFar = 0; ticksBelow = 0; maxHeadRejectedBySelf = 0;
+        count = cnt; fired = 0; gap = DragonBedMod.cfg.bedGapTicks; placeFails = 0; heldTicks = 0; ticksFar = 0; ticksBelow = 0; ticksWrongPhase = 0; standMoves = 0; standDone = false; lastStand = 0; maxHeadRejectedBySelf = 0;
         startTick = s.getTicks(); endTick = startTick + seconds * 20L; nextTick = startTick;
         minDmg = minDamage; maxSelf = maxSelfRaw; tag = t == null ? "" : t;
         results = new JsonArray();
@@ -60,8 +80,9 @@ public final class Burst {
         o.addProperty("count", cnt); o.addProperty("seconds", seconds); o.addProperty("minDamage", minDamage);
         o.addProperty("maxSelf", maxSelfRaw); o.addProperty("tag", tag);
         o.addProperty("reach", p.getBlockInteractionRange());
+        o.addProperty("prod", prod);
         Rec.event("burst_start", o);
-        say(p, "burst_start", o);
+        say(p, prod ? "reserved" : "burst_start", o);
         return "ok";
     }
 
@@ -71,6 +92,7 @@ public final class Burst {
         try {
             JsonObject m = new JsonObject();
             m.addProperty("ev", ev);
+            m.addProperty("id", resId);
             m.add("d", o);
             if (p != null) p.sendMessage(Text.literal("[dragonbed] " + m), false);
         } catch (Throwable ignored) { }
@@ -87,6 +109,8 @@ public final class Burst {
         o.addProperty("ticks", s.getTicks() - startTick);
         o.addProperty("ticksFar", ticksFar);
         o.addProperty("ticksBelow", ticksBelow);
+        o.addProperty("ticksWrongPhase", ticksWrongPhase);
+        o.addProperty("standMoves", standMoves);
         o.addProperty("maxHeadRejectedBySelf", Rec.r(maxHeadRejectedBySelf));
         o.addProperty("dragonHp0", Rec.r(dragonHp0));
         o.addProperty("dragonHp1", d == null ? -1 : Rec.r(d.getHealth()));
@@ -95,7 +119,20 @@ public final class Burst {
         o.addProperty("playerDead", p == null || p.isDead());
         o.add("results", results);
         Rec.event("burst_end", o);
-        say(p, "burst_end", o);
+        if (prod) {
+            JsonObject b = new JsonObject();
+            for (String k : new String[]{"reason", "fired", "count", "ticks", "dragonHp0", "dragonHp1", "playerHp0", "playerHp1", "playerDead"}) b.add(k, o.get(k));
+            JsonArray rs = new JsonArray();
+            for (var e : results) {
+                JsonObject q = e.getAsJsonObject();
+                if (!q.has("dragonDamage")) continue;
+                JsonObject x = new JsonObject();
+                x.add("phase", q.get("phase")); x.add("dragonDamage", q.get("dragonDamage")); x.add("playerDamage", q.get("playerDamage"));
+                rs.add(x);
+            }
+            b.add("shots", rs);
+            say(p, "burst_end", b);
+        } else say(p, "burst_end", o);
         Auto.onBurstEnd(s, reason, o);
     }
 
@@ -147,6 +184,21 @@ public final class Burst {
         EnderDragonPart head = d.getBodyParts()[0];
         Vec3d eye = p.getEyePos();
         Vec3d headC = head.getBoundingBox().getCenter();
+        int phNow = d.getPhaseManager().getCurrent().getType().getTypeId();
+        if (prod) { tickProd(s, w, p, d, eye, headC, head, phNow, now); return; }
+        String bp = DragonBedMod.cfg.burstPhases;
+        if (bp != null && !bp.isEmpty()) {
+            boolean ok = false;
+            for (String t : bp.split(",")) if (!t.isBlank() && Integer.parseInt(t.trim()) == phNow) ok = true;
+            if (!ok) { ticksWrongPhase++; standDone = false; return; }
+        }
+        boolean sittingNow = phNow >= 5 && phNow <= 7;
+        if (DragonBedMod.cfg.autoStand && sittingNow && (!standDone || now - lastStand > 40)) {
+            // 座っている間：今の立ち位置で足りなければ、頭に届く立ち位置を探して動く
+            Cand cur = chooseBest(w, p, d);
+            if (cur == null || cur.eHead < minDmg) { lastStand = now; standDone = true; moveToStand(w, p, d, headC); eye = p.getEyePos(); }
+            else standDone = true;
+        }
         if (eye.distanceTo(headC) > 12.0) { ticksFar++; return; }
 
         Cand best = chooseBest(w, p, d);
@@ -162,6 +214,101 @@ public final class Burst {
         }
         heldTicks = 0;
         fire(s, w, p, d, best, now);
+    }
+
+    private static long lastSitting = -1000, lastSent = -1000;
+
+    /** 本番の予約の 1 tick。座っている間（と、飛び立ち始めの直後の追い撃ち）だけ撃つ。届かない時は立ち位置を知らせる。 */
+    private static void tickProd(MinecraftServer s, ServerWorld w, ServerPlayerEntity p, EnderDragonEntity d, Vec3d eye, Vec3d headC, EnderDragonPart head, int phNow, long now) {
+        boolean sitting = phNow >= 5 && phNow <= 7;
+        boolean follow = phNow == 4 && landingFired > 0 && now - lastFire <= 40;
+        if (!sitting && !follow) { ticksWrongPhase++; return; }
+        if (sitting) {
+            if (now - lastSitting > 100) {
+                landingFired = 0; lastReportKey = ""; lastReport = -1000;
+                JsonObject o = new JsonObject();
+                o.addProperty("phase", phNow);
+                o.add("head", Rec.arr(headC.x, headC.y, headC.z));
+                o.addProperty("dragonHp", Rec.r(d.getHealth()));
+                Rec.event("seated", o);
+                say(p, "seated", o);
+            }
+            lastSitting = now;
+        }
+        Cand best = chooseBest(w, p, d);
+        boolean ok = best != null && best.eHead >= minDmg && eye.distanceTo(headC) <= 12.0;
+        if (!ok) {
+            ticksBelow++; heldTicks = 0;
+            if (sitting) reportStand(w, p, d, headC, phNow, now);
+            return;
+        }
+        if (sitting && endTick - now > 12 && heldTicks < 30) {
+            Sim.Step[] sim = Sim.run(w, d, 3);
+            double aNow = blast(head.getEntityPos().distanceTo(best.c), 1.0);
+            double aMax = aNow;
+            for (int k = 1; k <= 3; k++) aMax = Math.max(aMax, blast(sim[k].headFeet.distanceTo(best.c), 1.0));
+            if (aMax > aNow + 1.5) { heldTicks++; return; }
+        }
+        heldTicks = 0;
+        fire(s, w, p, d, best, now);
+    }
+
+    private static final class Stand { double x, y, z, walk; Cand c; }
+
+    /** 頭に届く立ち位置を探す（動かさない）。今いる所から近いほど良い。 */
+    private static Stand findStand(ServerWorld w, ServerPlayerEntity p, EnderDragonEntity d, Vec3d headC, int R) {
+        Vec3d orig = p.getEntityPos();
+        Stand best = null; double bs = -1e9;
+        BlockPos.Mutable m = new BlockPos.Mutable();
+        try {
+            for (int dx = -R; dx <= R; dx++) for (int dz = -R; dz <= R; dz++) {
+                int x = (int) Math.floor(headC.x) + dx, z = (int) Math.floor(headC.z) + dz;
+                int top = (int) Math.floor(headC.y) + 3;
+                for (int y = top; y >= top - 8; y--) {
+                    m.set(x, y, z);
+                    if (!w.getBlockState(m).isSideSolidFullSquare(w, m, Direction.UP)) continue;
+                    if (!w.getBlockState(m.up()).isReplaceable() || !w.getBlockState(m.up(2)).isReplaceable()) break;
+                    p.setPosition(x + 0.5, y + 1.0, z + 0.5);
+                    Cand c = chooseBest(w, p, d);
+                    if (c != null && c.eHead >= minDmg) {
+                        double walk = Math.hypot(x + 0.5 - orig.x, z + 0.5 - orig.z) + Math.abs(y + 1.0 - orig.y);
+                        double sc = c.score() - 0.3 * walk;
+                        if (sc > bs) { bs = sc; best = new Stand(); best.x = x + 0.5; best.y = y + 1.0; best.z = z + 0.5; best.walk = walk; best.c = c; }
+                    }
+                    break;
+                }
+            }
+        } finally {
+            p.setPosition(orig.x, orig.y, orig.z);
+        }
+        return best;
+    }
+
+    private static void reportStand(ServerWorld w, ServerPlayerEntity p, EnderDragonEntity d, Vec3d headC, int phNow, long now) {
+        if (now - lastReport < DragonBedMod.cfg.standReportTicks) return;
+        lastReport = now;
+        Stand st = findStand(w, p, d, headC, DragonBedMod.cfg.reserveStandSearch);
+        JsonObject o = new JsonObject();
+        o.addProperty("phase", phNow);
+        o.add("head", Rec.arr(headC.x, headC.y, headC.z));
+        String key;
+        String ev;
+        if (st == null) {
+            ev = "skip"; key = "none";
+            o.addProperty("reason", "nowhere_reaches");
+        } else {
+            ev = "stand";
+            key = Math.round(st.x) + "," + Math.round(st.y) + "," + Math.round(st.z);
+            o.addProperty("x", st.x); o.addProperty("y", st.y); o.addProperty("z", st.z);
+            o.addProperty("walk", Rec.r(st.walk));
+            o.addProperty("expectedHead", Rec.r(st.c.eHead));
+            o.addProperty("expectedDragon", Rec.r(st.c.eDragon));
+            o.addProperty("expectedSelf", Rec.r(st.c.eSelf));
+        }
+        if (key.equals(lastReportKey) && now - lastSent < 100) return;
+        lastReportKey = key; lastSent = now;
+        Rec.event("burst_" + ev, o);
+        say(p, ev, o);
     }
 
     private static Cand chooseBest(ServerWorld w, ServerPlayerEntity p, EnderDragonEntity d) {
@@ -227,6 +374,38 @@ public final class Burst {
             if (best == null || c.score() > best.score()) best = c;
         }
         return best;
+    }
+
+    private static void moveToStand(ServerWorld w, ServerPlayerEntity p, EnderDragonEntity d, Vec3d headC) {
+        int R = DragonBedMod.cfg.standSearch;
+        Vec3d orig = p.getEntityPos();
+        double bx = orig.x, by = orig.y, bz = orig.z, bs = -1e9;
+        BlockPos.Mutable m = new BlockPos.Mutable();
+        for (int dx = -R; dx <= R; dx++) for (int dz = -R; dz <= R; dz++) {
+            int x = (int) Math.floor(headC.x) + dx, z = (int) Math.floor(headC.z) + dz;
+            int top = (int) Math.floor(headC.y) + 3;
+            for (int y = top; y >= top - 8; y--) {
+                m.set(x, y, z);
+                if (!w.getBlockState(m).isSideSolidFullSquare(w, m, Direction.UP)) continue;
+                if (!w.getBlockState(m.up()).isReplaceable() || !w.getBlockState(m.up(2)).isReplaceable()) break;
+                p.refreshPositionAndAngles(x + 0.5, y + 1.0, z + 0.5, p.getYaw(), 0f);
+                Cand c = chooseBest(w, p, d);
+                if (c != null && c.eHead >= minDmg) {
+                    double sc = c.score();
+                    if (sc > bs) { bs = sc; bx = x + 0.5; by = y + 1.0; bz = z + 0.5; }
+                }
+                break;
+            }
+        }
+        if (DragonBedMod.useFake) p.refreshPositionAndAngles(bx, by, bz, p.getYaw(), 0f);
+        else p.teleport(w, bx, by, bz, java.util.Set.of(), p.getYaw(), 0f, true);
+        standMoves++;
+        JsonObject o = new JsonObject();
+        o.add("from", Rec.arr(orig.x, orig.y, orig.z));
+        o.add("to", Rec.arr(bx, by, bz));
+        o.addProperty("score", bs < -1e8 ? -1 : Rec.r(bs));
+        o.add("head", Rec.arr(headC.x, headC.y, headC.z));
+        Rec.event("stand_move", o);
     }
 
     private static int findBed(PlayerInventory inv) {
@@ -296,6 +475,7 @@ public final class Burst {
         }
 
         // 2) ベッドを使う（足側を触っても BedBlock#onUse が頭側の中心で爆発させる）
+        if (DragonBedMod.cfg.healBeforeFire && !p.isDead()) { r.addProperty("playerHpBeforeHeal", Rec.r(p.getHealth())); p.setHealth(p.getMaxHealth()); }
         double dHp0 = d.getHealth();
         float pHp0 = p.getHealth() + p.getAbsorptionAmount();
         Vec3d before = d.getEntityPos();
@@ -325,7 +505,7 @@ public final class Burst {
         r.add("headBoxAtBlast", Rec.arr(hb.minX, hb.minY, hb.minZ, hb.maxX, hb.maxY, hb.maxZ));
         r.add("dragonPos", Rec.arr(before.x, before.y, before.z));
         r.addProperty("exploded", !(w.getBlockState(c.f).getBlock() instanceof BedBlock));
-        fired++;
+        fired++; landingFired++; lastFire = now;
         results.add(r);
         Rec.event("bed_fired", r);
         JsonObject brief = new JsonObject();
@@ -334,6 +514,10 @@ public final class Burst {
         brief.addProperty("playerDamage", r.get("playerDamage").getAsDouble());
         brief.addProperty("expectedHead", Rec.r(c.eHead));
         brief.addProperty("playerDead", p.isDead());
+        brief.addProperty("phase", r.get("phase").getAsInt());
+        brief.addProperty("count", count);
+        brief.addProperty("dragonHp", Rec.r(d.getHealth()));
+        brief.addProperty("playerHp", Rec.r(p.getHealth()));
         say(p, "bed", brief);
         nextTick = now + gap;
     }

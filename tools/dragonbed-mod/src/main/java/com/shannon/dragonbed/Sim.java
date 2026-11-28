@@ -50,7 +50,14 @@ public final class Sim {
         Vec3d perch = null;
         boolean approx = false;
 
+        // phase 6（座って探す）はプレイヤーの方へ向きを変える。動かす相手は設定のプレイヤー（無ければ竜に一番近い人）
+        net.minecraft.entity.player.PlayerEntity target6 = null;
+        if (phase == PhaseType.SITTING_SCANNING.getTypeId()) {
+            target6 = DragonBedMod.server == null ? null : DragonBedMod.player(DragonBedMod.server);
+            if (target6 == null || target6.isDead() || target6.getEntityWorld() != w) target6 = w.getClosestPlayer(x, y, z, 150.0, false);
+        }
         out[0] = step(x, y, z, yaw, yawAcc, fy, fr, phase, false);
+        Vec3d headNow = out[0].headFeet;
         for (int k = 1; k <= n; k++) {
             // frameTracker.tick(getY(), getYaw())
             for (int a = 39; a > 0; a--) { fy[a] = fy[a - 1]; fr[a] = fr[a - 1]; }
@@ -69,6 +76,23 @@ public final class Sim {
             }
             boolean sitting = phase == PhaseType.SITTING_FLAMING.getTypeId() || phase == PhaseType.SITTING_SCANNING.getTypeId()
                 || phase == PhaseType.SITTING_ATTACKING.getTypeId() || phase == PhaseType.HOVER.getTypeId();
+            if (phase == PhaseType.SITTING_SCANNING.getTypeId() && target6 != null) {
+                // SittingScanningPhase#serverTick の向きの式（記録 217 tick で 0 に一致）
+                double px = target6.getX(), pz = target6.getZ();
+                Vec3d to = new Vec3d(px - x, 0.0, pz - z).normalize();
+                Vec3d fw = new Vec3d(MathHelper.sin(yaw * DEG), 0.0, -MathHelper.cos(yaw * DEG)).normalize();
+                float cosA = (float) fw.dotProduct(to);
+                float g = (float) (Math.acos(cosA) * 57.2957763671875) + 0.5F;
+                if (g < 0.0F || g > 10.0F) {
+                    double ddx = px - headNow.x, ddz = pz - headNow.z;
+                    double hh = MathHelper.clamp(MathHelper.wrapDegrees(180.0 - MathHelper.atan2(ddx, ddz) * 57.2957763671875 - (double) yaw), -100.0, 100.0);
+                    yawAcc *= 0.8F;
+                    float ii = (float) Math.sqrt(ddx * ddx + ddz * ddz) + 1.0F;
+                    float jj = Math.min(ii, 40.0F);
+                    yawAcc = yawAcc + (float) hh * (0.7F / ii / jj);
+                    yaw = yaw + yawAcc;
+                }
+            }
             if (target != null && !sitting) {
                 double dx = target.x - x, dy = target.y - y, dz = target.z - z;
                 double j = dx * dx + dy * dy + dz * dz;
@@ -99,6 +123,7 @@ public final class Sim {
                 vx *= p; vy *= 0.91F; vz *= p;
             }
             out[k] = step(x, y, z, yaw, yawAcc, fy, fr, phase, approx);
+            headNow = out[k].headFeet;
         }
         return out;
     }

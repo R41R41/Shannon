@@ -163,7 +163,10 @@ public final class Reset {
         } else changed = restoreTerrain(s);
         out.addProperty("terrainRestored", changed);
 
-        // 3) 竜
+        // 3) 竜（死の演出中の古い竜は消す）
+        java.util.List<EnderDragonEntity> oldDragons = new ArrayList<>();
+        for (Entity e : end.iterateEntities()) if (e instanceof EnderDragonEntity od && (od.getHealth() <= 0 || od.ticksSinceDeath > 0)) oldDragons.add(od);
+        for (EnderDragonEntity od : oldDragons) od.discard();
         EnderDragonEntity d = DragonBedMod.dragon(s);
         boolean respawned = false;
         if (d == null || d.isRemoved() || d.getHealth() <= 0 || d.ticksSinceDeath > 0) {

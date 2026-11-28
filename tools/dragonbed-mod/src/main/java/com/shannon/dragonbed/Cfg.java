@@ -29,6 +29,19 @@ public final class Cfg {
     public double dragonHealFloor = 40;
     /** ベッドの間隔（tick）。竜の無敵時間に合わせて 11。 */
     public int bedGapTicks = 11;
+    /** 起爆してよい phase（"" なら全部）。例 "5,6,7"。 */
+    public String burstPhases = "";
+    /** 実験用：撃つ直前にプレイヤーの体力を満タンにする（死なずに何発も測るため。撃った時の減りは別に測る）。 */
+    public boolean healBeforeFire = false;
+    /** 実験用：毎 tick プレイヤーの体力を満タンにする（竜の息で死なない）。 */
+    public boolean keepAlive = false;
+    /** 実験用：座っている間、頭に届く立ち位置へプレイヤーを動かす（本物の体は自分で歩く代わり）。 */
+    public boolean autoStand = false;
+    public int standSearch = 7;
+    /** 本番の予約（/dragonbed reserve）：1 発の最小の見込み（頭への生のダメージ）と、自分への生のダメージの上限。 */
+    public double reserveMinDamage = 22, reserveMaxSelf = 19;
+    /** 本番の予約で、届かない時に立ち位置を知らせる間隔（tick）と、探す範囲（頭の周り何ブロック）。 */
+    public int standReportTicks = 20, reserveStandSearch = 8;
     /** 頭の予測を何 tick 先まで記録するか。 */
     public int predictMax = 20;
 

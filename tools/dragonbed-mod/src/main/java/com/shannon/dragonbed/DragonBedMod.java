@@ -47,7 +47,10 @@ public class DragonBedMod implements ModInitializer {
         EnderDragonEntity found = null;
         for (Entity e : end.iterateEntities()) {
             if (e instanceof EnderDragonEntity d) {
-                if (found == null || (!d.isRemoved() && found.isRemoved())) found = d;
+                // 死にかけ（体力 0 以下・死の演出中）の古い竜より、生きている竜を優先する
+                boolean good = !d.isRemoved() && d.getHealth() > 0 && d.ticksSinceDeath == 0;
+                boolean foundGood = found != null && !found.isRemoved() && found.getHealth() > 0 && found.ticksSinceDeath == 0;
+                if (found == null || (good && !foundGood) || (!foundGood && !good && !d.isRemoved() && found.isRemoved())) found = d;
             }
         }
         return found;
@@ -80,6 +83,12 @@ public class DragonBedMod implements ModInitializer {
         return p != null && p.getGameProfile().name().equals(cfg.player);
     }
 
+    private static int reply(com.mojang.brigadier.context.CommandContext<ServerCommandSource> c, String ev, String dJson) {
+        String msg = "[dragonbed] {\"ev\":\"" + ev + "\",\"d\":" + dJson + "}";
+        c.getSource().sendFeedback(() -> Text.literal(msg), false);
+        return 1;
+    }
+
     private static int fb(com.mojang.brigadier.context.CommandContext<ServerCommandSource> c, String msg) {
         c.getSource().sendFeedback(() -> Text.literal(msg), false);
         return 1;
@@ -99,6 +108,7 @@ public class DragonBedMod implements ModInitializer {
             server = s;
             if (fake != null && !fake.isRemoved()) fake.softTick();
             try { tickRecord(s); } catch (Throwable t) { LOGGER.error("tickRecord", t); }
+            if (cfg.keepAlive) { ServerPlayerEntity kp = player(s); if (kp != null && !kp.isDead() && kp.getHealth() < kp.getMaxHealth()) kp.setHealth(kp.getMaxHealth()); }
             Burst.tick(s);
             Auto.tick(s);
         });
@@ -256,6 +266,20 @@ public class DragonBedMod implements ModInitializer {
                         .executes(c -> bed(c, DoubleArgumentType.getDouble(c, "minDamage"), 19))
                         .then(CommandManager.argument("maxSelf", DoubleArgumentType.doubleArg(0))
                             .executes(c -> bed(c, DoubleArgumentType.getDouble(c, "minDamage"), DoubleArgumentType.getDouble(c, "maxSelf"))))))));
+        // 本番の口（体 I_am_Shannon と op だけ。allowed）。返事は「[dragonbed] {JSON}」の 1 行。
+        root.then(CommandManager.literal("hello").executes(c -> reply(c, "hello", "{\"v\":1}")));
+        root.then(CommandManager.literal("reserve")
+            .then(CommandManager.argument("count", IntegerArgumentType.integer(1, 20))
+                .then(CommandManager.argument("seconds", IntegerArgumentType.integer(1, 900)).executes(c -> {
+                    String r = Burst.reserve(c.getSource().getServer(), IntegerArgumentType.getInteger(c, "count"), IntegerArgumentType.getInteger(c, "seconds"));
+                    // 受け付けた時の返事は Burst が「reserved」で送る。断る時だけここで返す
+                    return r.equals("ok") ? 1 : reply(c, "reserve_refused", "{\"reason\":\"" + r.replace("\"", "'") + "\"}");
+                }))));
+        root.then(CommandManager.literal("cancel").executes(c -> {
+            boolean was = Burst.active;
+            Burst.stop(c.getSource().getServer(), "cancelled");
+            return was ? 1 : reply(c, "cancel_none", "{}");
+        }));
         root.then(CommandManager.literal("auto")
             .then(CommandManager.literal("stop").executes(c -> { Auto.stop(c.getSource().getServer(), "stopped"); return fb(c, "自動を止めた"); }))
             .then(CommandManager.argument("trials", IntegerArgumentType.integer(1, 1000))
