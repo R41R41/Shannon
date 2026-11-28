@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events';
 import { Vec3 } from 'vec3';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as danger from '../../src/services/minebot/utils/dragonDanger.js';
 import { dragonCloudEscapePlan, fleeHeadingPlan, fleeHeadingSafe, installFloorReflexes, runDragonRetreat } from '../../src/services/minebot/utils/floorReflexes.js';
 import { floorConfig } from '../../src/services/minebot/utils/floorConfig.js';
@@ -8,6 +8,8 @@ import { pillarUp } from '../../src/services/minebot/utils/primitives/pillarUp.j
 
 vi.mock('../../src/services/minebot/utils/primitives/pillarUp.js', () => ({ pillarUp: vi.fn() }));
 afterEach(() => { vi.restoreAllMocks(); });
+// A real pillarUp answers { ok, text }; a bare mock answered nothing, and the rise read `.ok` of undefined (a TypeError told as the rise's own result).
+beforeEach(() => { vi.mocked(pillarUp).mockReset(); vi.mocked(pillarUp).mockResolvedValue({ ok: true, text: '1 段積んだ' } as never); });
 
 /** Endra 19: the body stood at (-11.45, 66, 0.45) with cobblestone at the four sides of its cell, level with its feet, and a dragon's cloud on it. */
 const START = new Vec3(-11.45, 66, 0.45);
@@ -154,4 +156,93 @@ describe('a cloud harm is not counted by the cover as shots', () => {
     expect(f.bot.floorReflexes.shots).toHaveLength(2);
   });
 });
-void fleeHeadingPlan;
+
+/** The rise out of a cloud: what pillarUp is told (`n: 1` and the block), and what is said of it. pillarUp is a mock; a real one answers { ok, text }. */
+const risen = (bot: any) => (bot.reflexLedger.entriesSince(0) as any[]).find(entry => entry.kind === 'retreat' && /足元に積んだ|足元に積んで/.test(entry.detail) && entry.outcome);
+describe('the rise out of a cloud, after a run that did not get away', () => {
+  it('a body shut in by blocks: the stuck run goes on to one block under the feet (pillarUp n 1, obsidian), told as done', async () => {
+    const f = pinned(); // a way is found and the walk gets nowhere: the run ends as stuck, then the rise
+    installFloorReflexes(f.bot, floorConfig({ MINEBOT_FCA_REFLEXES: 'default' }), { fleeTickMs: 1 });
+    f.bot.emit('physicsTick');
+    await until(() => !!risen(f.bot));
+    const entries = f.bot.reflexLedger.entriesSince(0) as any[];
+    expect(entries.some(entry => entry.kind === 'retreat' && entry.outcome === 'failed' && /離れられなかった/.test(entry.detail))).toBe(true);
+    expect(pillarUp).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(pillarUp).mock.calls[0][1]).toEqual({ n: 1, block: 'obsidian' });
+    expect(risen(f.bot).outcome).toBe('done');
+    expect(risen(f.bot).detail).toContain('obsidian');
+  });
+
+  it('a body with no way out at all (the four sides blocked): the same one block, with no walk started first', async () => {
+    const f = fixture();
+    installFloorReflexes(f.bot, floorConfig({ MINEBOT_FCA_REFLEXES: 'default' }), { fleeTickMs: 1 });
+    f.bot.emit('physicsTick');
+    await until(() => !!risen(f.bot));
+    expect(f.keys.filter(([k, v]) => k === 'forward' && v)).toEqual([]);
+    expect(vi.mocked(pillarUp).mock.calls[0][1]).toEqual({ n: 1, block: 'obsidian' });
+    expect(risen(f.bot).outcome).toBe('done');
+  });
+
+  it('with nothing to put under the feet: no block is put, the reason is told as a fact, and the next look is 1.5 s on (not at the next tick)', async () => {
+    const f = fixture();
+    f.bot.inventory = { items: () => [], slots: [] };
+    const t = 1_000_000;
+    installFloorReflexes(f.bot, floorConfig({ MINEBOT_FCA_REFLEXES: 'default' }), { fleeTickMs: 1, now: () => t });
+    f.bot.emit('physicsTick');
+    expect(pillarUp).not.toHaveBeenCalled();
+    expect(f.bot.floorReflexes.dragonNextAt).toBe(t + 1500);
+    const note = (f.bot.reflexLedger.entriesSince(0) as any[]).find(entry => entry.kind === 'cover_none');
+    expect(note?.detail).toContain('足元に積めるブロックが無い');
+    f.bot.emit('physicsTick'); // inside the 1.5 s: nothing again
+    expect(pillarUp).not.toHaveBeenCalled();
+    expect(f.bot.floorReflexes.dragonNextAt).toBe(t + 1500);
+  });
+
+  it('a run that got stuck with nothing to put: the next look is 1.5 s after the run, and no block is put', async () => {
+    const f = pinned();
+    f.bot.inventory = { items: () => [], slots: [] };
+    const t = 2_000_000;
+    installFloorReflexes(f.bot, floorConfig({ MINEBOT_FCA_REFLEXES: 'default' }), { fleeTickMs: 1, now: () => t });
+    f.bot.emit('physicsTick');
+    await until(() => (f.bot.reflexLedger.entriesSince(0) as any[]).some(entry => entry.kind === 'retreat' && /離れられなかった/.test(entry.detail)) && f.bot.floorReflexes.busy === null);
+    expect(pillarUp).not.toHaveBeenCalled();
+    expect(f.bot.floorReflexes.dragonNextAt).toBe(t + 1500);
+  });
+});
+
+/** The cover (a line cut, a wall) is for a shooter. With only the flee reflexes on (the dragon reflex off), what it does is the cover's alone. */
+describe('the cover while a cloud lies on the body', () => {
+  const coverConfig = () => floorConfig({ MINEBOT_FCA_REFLEXES: 'default', MINEBOT_FCA_REFLEX_OFF: 'retreat' });
+  const shotsBy = (f: ReturnType<typeof fixture>) => {
+    f.bot._client = new EventEmitter();
+    f.bot.entities[30] = { id: 30, name: 'skeleton', type: 'hostile', position: new Vec3(9.5, 66, 0.5), height: 1.99, width: 0.6, metadata: [] };
+    f.bot.entities[31] = { id: 31, name: 'arrow', position: new Vec3(5.5, 67, 0.5), metadata: [] };
+    installFloorReflexes(f.bot, coverConfig(), { fleeTickMs: 1 });
+    // real arrows: the skeleton (entity 30, id 31 on the wire) is the cause, the arrow (31, id 32) is the direct entity
+    for (let i = 0; i < 3; i++) f.bot._client.emit('damage_event', { entityId: 1, sourceCauseId: 31, sourceDirectId: 32 });
+  };
+  const coverEntries = (bot: any) => (bot.reflexLedger.entriesSince(0) as any[]).filter(entry => entry.kind === 'cover' || entry.kind === 'cover_none');
+
+  it('does not move while a cloud lies on the body, even with real arrows landing (the walk out or the rise is the dragon reflex alone)', async () => {
+    const f = fixture(new Set());
+    f.bot.entity.metadata = [1]; // burning
+    shotsBy(f);
+    expect(f.bot.floorReflexes.shots).toHaveLength(3); // real arrows are shots (they are not the cloud's harm) ...
+    for (let i = 0; i < 5; i++) { f.bot.emit('physicsTick'); await new Promise(resolve => setTimeout(resolve, 5)); }
+    expect(coverEntries(f.bot)).toEqual([]); // ... but the cover takes no hand
+    expect(f.bot.floorReflexes.busy).toBeNull();
+    expect(f.keys).toEqual([]);
+    expect(f.bot.look).not.toHaveBeenCalled();
+  });
+
+  it('with no cloud on the body, the same real arrows move it as before (the cover starts)', async () => {
+    const f = fixture(new Set());
+    delete f.bot.entities[20];
+    f.bot.entity.metadata = [1];
+    shotsBy(f);
+    expect(f.bot.floorReflexes.shots).toHaveLength(3);
+    f.bot.emit('physicsTick');
+    await until(() => coverEntries(f.bot).some(entry => entry.kind === 'cover'));
+    expect(coverEntries(f.bot).some(entry => entry.kind === 'cover')).toBe(true);
+  });
+});
