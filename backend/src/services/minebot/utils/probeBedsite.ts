@@ -59,7 +59,8 @@ export async function probeBedsite(given: any, target: unknown) {
           }
           world.rememberSite(id, { ...layout, screen: [...physical.values()] }, landingTarget);
         }
-        return { ...base, text: `bedsite 新設黒曜石${newObsidian}/${Math.min(12, available)}、配置${options.length}。施工・移動・起爆は頭が別々に頼む。起爆は stand から 1m 以内（go range=0.5）が要る`, ready: true,
+        const standAt = `(${Math.round(site.stand.x * 10) / 10}, ${Math.round(site.stand.y * 10) / 10}, ${Math.round(site.stand.z * 10) / 10})`;
+        return { ...base, text: `ベッドの置き場所を読めた。配置の候補は ${options.length} 通り。手持ちの黒曜石は ${available} 個で、遮蔽のために新しく置くのは多くて ${newObsidian} 個なので足りている。立ち位置は ${standAt}で、爆破はそこから 1 マス以内に立って撃つ（go は range=0.5 で寄る）。体にまかせるなら bed_reserve の手で予約できる。ここまでは読んだだけで、施工・移動・爆破はまだしていない`, ready: true,
           phase2Ticks: receipt.history.at(-1)!.tick - receipt.history[0].tick,
           target: `#${id}`, approach, observedTick: world.tick(), landingTarget, stand: site.stand, staging: site.staging,
           footing: site.footing, screen: site.screen, newObsidian, availableObsidian: available,

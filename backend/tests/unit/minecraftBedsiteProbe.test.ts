@@ -37,7 +37,7 @@ describe('public read-only bedsite probe with real compact geometry', () => {
     const pending = runProbe(f.bot, { kind: 'bedsite', target: '#17' }); await f.tick(29);
     const reply = await pending, report = JSON.parse(reply.result);
     expect(report).toMatchObject({ kind: 'bedsite', ready: true, availableObsidian: 12 });
-    expect(report.phase2Ticks).toBeGreaterThanOrEqual(11); expect(report.text).toContain('range=0.5');
+    expect(report.phase2Ticks).toBeGreaterThanOrEqual(11); expect(report.text).toContain('range=0.5'); expect(report.text).toMatch(/手持ちの黒曜石は 12 個で、遮蔽のために新しく置くのは多くて \d+ 個なので足りている/u); expect(report.text).not.toMatch(/\d+\/\d+/u);
     expect(report.newObsidian).toBeLessThanOrEqual(12);
     expect(report.options[0].head.y).toBe(target.y - 1);
     expect(report.options[0].foot.z).toBe(report.options[0].head.z);

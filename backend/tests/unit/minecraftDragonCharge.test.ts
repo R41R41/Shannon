@@ -65,11 +65,34 @@ describe('a dragon in flight that comes at the body is a hazard (19th and 20th r
     expect(seen(wide.bot, wide.dragon, new Vec3(-40, 66.5, 0.5)).length).toBe(0);
   });
 
-  it('(d) the sit, the landing and the take-off keep their own rules: no charge line there', () => {
-    for (const phase of [2, 3, 4, 5, 6, 7, 10]) {
+  it('(d) the sit, the take-off and the hover keep their own rules: no charge line there', () => {
+    for (const phase of [4, 5, 6, 7, 10]) {
       const f = fixture(phase);
       expect(seen(f.bot, f.dragon, new Vec3(-40, 66.5, 0.5)).some(h => h.kind === 'charge')).toBe(false);
     }
+  });
+
+  it('(d2) the landing (2 approach, 3 landing) is read like the flight, and told as a landing (the 21st run, 11/28: a wing blow at the perch with no zone drawn)', () => {
+    for (const phase of [2, 3]) {
+      const f = fixture(phase);
+      const charge = seen(f.bot, f.dragon, new Vec3(-40, 66.5, 0.5)).find(h => h.kind === 'charge');
+      expect(charge, `phase ${phase}`).toBeTruthy();
+      expect(charge!.why).toMatch(/着地する竜/u);
+    }
+  });
+
+  it('(d3) a landing dragon stops at the perch: its boxes are not drawn past it (without a perch in sight the line goes on)', () => {
+    const run = (perch: boolean) => {
+      const f = fixture(3);
+      f.bot.blockAt = (p: Vec3) => block(p.y < 64 ? 'end_stone' : perch && p.x === 0 && p.z === 0 && p.y === 68 ? 'bedrock' : 'air', p);
+      f.dragon.position = new Vec3(-10, 70.5, 0.5); dragonHazards(f.bot, { now: 10_000, flight: true });
+      f.dragon.position = new Vec3(-5.4, 70.5, 0.5);
+      // a body 45 blocks past the perch along the line, at the height of the wings: a line that went on would meet it
+      f.bot.entity.position = new Vec3(40.5, 69, 0.5);
+      return dragonHazards(f.bot, { now: 10_200, flight: true }).some(h => h.kind === 'charge');
+    };
+    expect(run(false)).toBe(true);
+    expect(run(true)).toBe(false);
   });
 
   it('(e) dragonTick walks across the dragon\'s line (not along it) and tells it as a retreat', async () => {

@@ -4,7 +4,7 @@
  * `note`, `onFail`, are always allowed). The act's schema is the widest of any hand; this is where a kind's own ranges are kept. A hand not
  * in the table (the older ones) has no check here: the schema and its own part answer for it.
  */
-import { bedBurstProblem } from './bedBurst.js';
+import { BED_RESERVE_COUNT_MAX, BED_RESERVE_SECONDS, bedBurstProblem } from './bedBurst.js';
 interface HandRule { needs: readonly (readonly string[])[]; may: readonly string[]; check(hand: Record<string, any>): string | null }
 
 const BLOCK_NAME = /^[a-z][a-z0-9_]{0,39}$/u;
@@ -47,6 +47,11 @@ const verticalCheck = (hand: Record<string, any>): string | null => verticalProb
 
 export const HAND_RULES: Readonly<Record<string, HandRule>> = {
   bed_burst: { needs: [['at'], ['target'], ['count'], ['seconds']], may: [], check: bedBurstProblem },
+  // 2026-11-28: the bed burst handed to the body (utils/primitives/bedReserve). The head gives how many explosions and for how long; on=false takes the booking back.
+  bed_reserve: { needs: [], may: ['count', 'seconds', 'on'],
+    check: hand => hand.on === false ? (hand.count !== undefined || hand.seconds !== undefined ? 'on=false（取り消し）に count・seconds は付けない' : null)
+      : hand.on === true ? 'on は false（取り消し）だけ書く。予約するには on を書かない'
+        : seconds(hand, BED_RESERVE_SECONDS.least, BED_RESERVE_SECONDS.most) ?? count(hand, BED_RESERVE_COUNT_MAX) },
   mine: { needs: [['block'], ['at']], may: ['count', 'tool', 'collect', 'seconds', 'canDig', 'maxDig', 'exposeOk'],
     check: hand => seconds(hand, 5, 120) ?? count(hand, 64) ?? (hand.at.length > 4 ? 'at は鉱脈のマス 4 つまで（つながった同じ種類を体がたどる）' : null)
       ?? (BLOCK_NAME.test(hand.block) ? null : 'block はブロックの id（例 iron_ore）') ?? names(hand) },

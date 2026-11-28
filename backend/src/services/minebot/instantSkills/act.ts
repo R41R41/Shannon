@@ -46,6 +46,8 @@ import { smelt } from '../utils/primitives/smelt.js';
 import { tidy } from '../utils/primitives/tidy.js';
 import { fireSleepDue, sleep } from '../utils/primitives/sleep.js';
 import { bedBurst } from '../utils/primitives/bedBurst.js';
+import { BED_RESERVE_DEFAULTS } from '../utils/bedBurst.js';
+import { bedReserve, cancelBedReserve } from '../utils/primitives/bedReserve.js';
 import { steadyBeforeHand } from '../utils/primitives/footing.js';
 import { furnacesDueByNow } from '../utils/furnaceDone.js';
 import { handProblem } from '../utils/actHandRules.js';
@@ -75,7 +77,7 @@ const Pos = z.object({ x: z.number().optional(), y: z.number().optional(), z: z.
   front: z.number().optional(), right: z.number().optional(), up: z.number().optional() }).strict();
 const ItemCount = z.object({ item: z.string(), count: z.number().optional() }).strict();
 export const HAND_KINDS = ['walk', 'go', 'dig', 'place', 'pillarUp', 'use', 'look', 'jump', 'sneak', 'equip', 'craft', 'furnace', 'chest',
-  'attack', 'shoot', 'eat', 'drop', 'pickup', 'wait', 'obsidian', 'portal', 'fight', 'mine', 'make', 'smelt', 'vertical', 'fill', 'bed_burst', 'sleep', 'hunt', 'tidy'] as const;
+  'attack', 'shoot', 'eat', 'drop', 'pickup', 'wait', 'obsidian', 'portal', 'fight', 'mine', 'make', 'smelt', 'vertical', 'fill', 'bed_burst', 'bed_reserve', 'sleep', 'hunt', 'tidy'] as const;
 const Face = z.enum(['up', 'down', 'north', 'south', 'east', 'west']);
 /** One hand: every field of the head's ActHand (the body takes whatever the head's schema takes), and a few more it can read. */
 const Hand = z.object({
@@ -191,6 +193,7 @@ const DESCRIPTION = '体に小さな手を最大12個まとめて頼む。体は
   + '手ごとの1行（止まりは閉じた語・場所・そのマスの今の中身）と新しい地図を JSON で返す。体は回り道・置き場所・道具作り・片づけ・夜の睡眠・戦うかどうかを決めない。'
   + '手: walk / go / dig / place / pillarUp / use / look / jump / sneak / equip / craft / furnace / chest / attack / shoot / eat / drop / pickup / wait / obsidian / portal / fight / mine / make / smelt / vertical / sleep / hunt / tidy。'
   + 'bed_burst(at:[foot,head],target:#id,count:1〜5,seconds:1〜60) は頭が施工し選んだ配置で、今のphase2→3進入またはphase3内に短く設置起爆し、竜が座った直後（phase5〜7、頭が向きを変え終えるまでの数秒）も同じ立場から続ける。次の着地は待たず、配置・移動・退避・剣切替は別の手。rel:true・repeat併用不可。爆発確認数を返し、使用だけで討伐としない。'
+  + 'bed_reserve(count:1〜10 省略5,seconds:10〜150 省略120) はベッド爆破の予約。頭は座標を渡さず、使うと決めて任せる。体は予約の間ずっと竜の降りる進入（phase2）を見張り、降り始めたら自分で配置を読み、立ち位置まで間に合うか・着地した竜の翼や首が届く所を通らないかを数え、行けるなら歩いて黒曜石の遮蔽を置きベッドを撃ち、待っていた所へ戻る。間に合わない降下は見送って次を待つ。撃った回数・見送った理由・竜の体力の減りを返す。on:false で予約を取り消す。repeat併用不可。'
   + 'vertical: 縦に長く下る・上る。dir(down/up)・shape(stairs=階段 toward 必須 / shaft=真下の縦穴 down だけ / pillar=足の下に置いて真上 up だけ)・toY(足の y)・canDig(必須)・maxDig・canPlace・maxPlace・liquid(stop/seal/seal_water)・range・seconds。体は道探しをせず一段ずつ掘る・置く・歩くだけで、止まる時は「vertical 止まった <code>」の行と進んだ段数を返す。'
   + 'go: 行き先（to か goals）へ体が道を引いて着くまで行く。canDig の物だけ掘り・canPlace の物（持っている物）だけ置き、溶岩・火・マグマ・サボテンは避ける。canDig で石を掘るとツルハシがすり減る（木 59・石 131 回で壊れる）ので、行き先の無い go に canDig stone を付けない。掘った go の行はツルハシの残りを返す。止まる時は「go 止まった <code>」の行で理由を返す。'
   + 'obsidian: 挙げた溶岩の源（at、1〜24）を水で固めて掘り、水を汲み戻す。同じ高さでつながった溜まりは一括注水し、固まった面から続けて掘る。下が溶岩なら水で覆う（count 省略は重複を除いた at の数、seconds 5〜300・既定90、canPlace・maxPlace）。'
@@ -362,6 +365,7 @@ async function runHand(ctx: StepContext, hand: ActHand, earlier: readonly ActHan
     }
     case 'use': return use(ctx, { item: hand.item, at: one, against: hand.face, entity: target !== undefined ? String(target) : undefined, count: hand.count });
     case 'bed_burst': return bedBurst(ctx, { at: cells, target: String(hand.target), count: hand.count!, seconds: hand.seconds! });
+    case 'bed_reserve': return hand.on === false ? cancelBedReserve(bot) : bedReserve(ctx, { count: hand.count ?? BED_RESERVE_DEFAULTS.count, seconds: hand.seconds ?? BED_RESERVE_DEFAULTS.seconds });
     case 'look': {
       const to = hand.to ? cellOf(ctx, hand, hand.to) : null;
       // The contract's pitch is the game's (-90 up, 90 down); look takes it up positive.
@@ -528,8 +532,8 @@ function climbSupportsBody(bot: any): boolean {
 export async function runAct(bot: any, hands: ActHand[], stopIf?: ActStopIf, facingName?: string,
   options: { maxMs?: number; tickMs?: number; accept?: string[]; repeat?: number; done?: ActCondition } = {}) {
   const startedAt = Date.now();
-  const shape = options.repeat !== undefined && hands.some(hand => hand.do === 'bed_burst')
-    ? 'bed_burst は repeat と併用できない（今の1進入だけ）' : dependsProblem(hands);
+  const shape = options.repeat !== undefined && hands.some(hand => hand.do === 'bed_burst' || hand.do === 'bed_reserve')
+    ? 'bed_burst・bed_reserve は repeat と併用できない（bed_burst は今の1進入だけ、bed_reserve は自分で何度も待つ）' : dependsProblem(hands);
   if (shape) {
     const lines: HandLine[] = hands.map((hand, index) => ({ i: index + 1, do: hand.do, status: 'skipped', line: `未実行: ${shape}`, goal: 'not_started', end: 'not_run', code: 'invalid_input' }));
     const bad: ActReport = { startedAt, lines, ok: false, done: 0, of: hands.length, stoppedBy: 'failure', stoppedWhy: shape, failureType: 'invalid_input',

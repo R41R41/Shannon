@@ -1,0 +1,186 @@
+import { Vec3 } from 'vec3';
+import { bedBurstStopWords } from '../bedBurst.js';
+import { nativeActionHost } from '../../execution/ActionExecution.js';
+import { bedBurstWorld } from '../bedBurstRuntime.js';
+import { landingEtaSeconds, landingZone, landingZoneHit, PART_WORDS, routeThroughZone, windowVerdict } from '../dragonLandingZone.js';
+import { dragonPhaseOf, endDragonOf, isEnd } from '../dragonState.js';
+import { feetCell } from '../localMap.js';
+import { entityHealth } from '../mapMarks.js';
+import { probeBedsite } from '../probeBedsite.js';
+import { planFromBody } from '../routeBudget.js';
+import type { P3 } from '../dragonParts.js';
+import { bedBurst } from './bedBurst.js';
+import { go } from './go.js';
+import { place } from './place.js';
+import { inventoryCount, StepStopped, wait, type StepContext, type StepOutcome } from './common.js';
+
+/**
+ * bed_reserve: the head hands the bed burst to the body (the 21st run, 11/28: the dragon's descent leaves about five seconds, the head's turn took eleven, and the body walked to the
+ * burst's place just as the dragon landed). The head decides once that the bed is to be used, how many explosions it wants and for how long; the rest is the body's, through every
+ * descent in that time: it watches the dragon's phase, and when the dragon starts down it reads the bedsite itself, counts whether the walk to the place is done in time and keeps out of
+ * where the landed dragon's wings, neck and head reach, goes to the place, lays the shield of obsidian, fires the beds (bed_burst, with all its own checks) and walks back. A descent
+ * it cannot make is let go with the reason said, and the next one is waited for. Nothing here chooses a new fight: the placing, the checks and the firing are the existing parts.
+ */
+export interface BedReserveArgs { count: number; seconds: number }
+const PER_APPROACH_MAX = 5;
+
+interface Window { n: number; result: 'fired' | 'skipped' | 'failed'; text: string }
+interface Reservation { count: number; fired: number; windows: Window[]; cancelled: boolean; startedAt: number }
+const reservations = new WeakMap<object, Reservation>();
+
+const round1 = (value: number) => Math.round(value * 10) / 10;
+const cellKey = (p: P3) => `${p.x},${p.y},${p.z}`;
+const durable = (read: (p: P3) => any, p: P3) => ['obsidian', 'bedrock'].includes(read(p)?.name ?? '');
+const countOf = (bot: any, pattern: RegExp) => (bot.inventory?.items?.() ?? []).filter((item: any) => pattern.test(item.name)).reduce((sum: number, item: any) => sum + (item.count ?? 0), 0);
+
+/** Why the bedsite could not be read, in plain words. */
+function bedsiteWhy(code: string, text: string): string {
+  switch (code) {
+    case 'packet_history_pending': return '竜の動きをまだ十分に見られなかった';
+    case 'current_phase2_required': return '読もうとした時には、竜はもう降りる途中ではなかった';
+    case 'landing_target_unread': return '止まり木の中央の列がまだ読み込まれていない';
+    case 'no_layout_within_twelve': return `今の黒曜石の数では、ベッドを置ける配置を組めなかった（${text.replace(/^bedsite no_layout_within_twelve（?/u, '').replace(/）$/u, '')}）`;
+    case 'materials_changed': return '読んでいる間に黒曜石の数が減り、配置が組めなくなった';
+    case 'approach_changed': return '読んでいる間に竜が降りる進入が変わった';
+    case 'computation_budget': return '配置の計算が時間内に終わらなかった';
+    default: return `ベッドの置き場所を読めなかった（${code}）`;
+  }
+}
+
+/** Cancels the reservation of this body, if one is running (the hand `bed_reserve` with `on: false`): its loop ends at its next look. */
+export function cancelBedReserve(bot: any): StepOutcome {
+  const held = reservations.get(nativeActionHost(bot) as object);
+  if (!held) return { ok: true, goal: 'already', text: 'ベッド爆破の予約は動いていなかった（取り消すものは無かった）' };
+  held.cancelled = true;
+  return { ok: true, text: `ベッド爆破の予約を取り消した（ここまでに撃った回数 ${held.fired}）` };
+}
+
+export async function bedReserve(ctx: StepContext, args: BedReserveArgs): Promise<StepOutcome> {
+  const bot = ctx.bot, host: any = nativeActionHost(bot);
+  const count = Math.floor(args.count), seconds = args.seconds;
+  if (!isEnd(host)) return { ok: false, reason: 'not_in_end', text: 'ベッド爆破の予約: エンドでしか使えない' };
+  if (reservations.has(host)) return { ok: false, reason: 'already_reserved', text: 'ベッド爆破の予約は、すでに動いている（取り消してから出し直す）' };
+  const beds = countOf(host, /_bed$/u);
+  if (beds < 1) return { ok: false, reason: 'missing_item', text: 'ベッド爆破の予約: ベッドを 1 個も持っていない' };
+  const obsidian = inventoryCount(host, 'obsidian');
+  const state: Reservation = { count, fired: 0, windows: [], cancelled: false, startedAt: Date.now() };
+  reservations.set(host, state);
+  const until = Math.min(ctx.deadline - 3000, Date.now() + seconds * 1000);
+  const home = feetCell(host);
+  const handled = new Set<string>();
+  bedBurstWorld(host); // the world that watches the dragon's packets is put in now, so that a descent that starts later has its history from the first of it
+  const dragonAtStart = endDragonOf(host);
+  const healthAtStart = dragonAtStart ? entityHealth(host, dragonAtStart) : null;
+  let lastHealth = healthAtStart;
+  ctx.progress?.(`ベッド爆破を予約した。竜が降りて来たら体が自分で撃つ（ベッド ${beds} 個、黒曜石 ${obsidian} 個）`);
+
+  const summary = (ending: string): string => {
+    const lines = [`ベッド爆破の予約は${ending}。撃った回数 ${state.fired}（予約は ${count} 回まで）`];
+    if (healthAtStart !== null && lastHealth !== null) lines.push(`竜の体力は ${healthAtStart} から ${lastHealth} になった（${round1(healthAtStart - lastHealth)} 減った）`);
+    const fired = state.windows.filter(w => w.result === 'fired').length, skipped = state.windows.filter(w => w.result !== 'fired');
+    if (fired) lines.push(`撃った降下 ${fired} 回: ${state.windows.filter(w => w.result === 'fired').map(w => w.text).join('。')}`);
+    if (skipped.length) lines.push(`見送った・うまくいかなかった降下 ${skipped.length} 回: ${skipped.map(w => `${w.n} 回目は、${w.text}`).join('。')}`);
+    if (!state.windows.length) lines.push('予約の間に、竜が降りて来る場面は無かった');
+    lines.push(`手持ちは今、ベッド ${countOf(host, /_bed$/u)} 個、黒曜石 ${inventoryCount(host, 'obsidian')} 個`);
+    return lines.join('。');
+  };
+  const progress = () => ({ unit: 'item' as const, done: state.fired, left: Math.max(0, count - state.fired) });
+  const outcome = (ending: string, ok: boolean, code: string): StepOutcome => ({ ok, code, ...(ok ? {} : { reason: code }), text: summary(ending), progress: progress() });
+  const record = (result: Window['result'], text: string) => { state.windows.push({ n: state.windows.length + 1, result, text }); ctx.progress?.(`ベッド爆破 ${state.windows.length} 回目の降下: ${text}`); };
+
+  try {
+    while (Date.now() < until) {
+      if (state.cancelled) return outcome('取り消された', true, 'reserve_cancelled');
+      if (state.fired >= count) return outcome('済んだ', true, 'reserve_done');
+      const dragon = endDragonOf(host);
+      if (!dragon) { await wait(ctx, 200); continue; }
+      const phase = dragonPhaseOf(host, dragon);
+      const health = entityHealth(host, dragon);
+      if (health !== null) lastHealth = health;
+      if (phase === 9 || (health !== null && health <= 0)) return outcome('竜が倒れたので終わった', true, 'reserve_dragon_down');
+      const world = bedBurstWorld(host), receipt = world.dragon(dragon.id);
+      const key = receipt ? `${dragon.id}:${receipt.approach}` : '';
+      if (phase !== 2 || !receipt || handled.has(key)) { await wait(ctx, 100); continue; }
+      handled.add(key);
+      const window = await oneApproach(ctx, host, dragon.id, Math.min(PER_APPROACH_MAX, count - state.fired), until, home, state);
+      record(window.result, window.text);
+      state.fired += window.fired;
+      if (window.fired > 0 || window.result === 'failed') { const after = endDragonOf(host); if (after) { const h = entityHealth(host, after); if (h !== null) lastHealth = h; } }
+    }
+    return outcome(state.fired > 0 ? '時間が来て終わった' : '時間が来たが、一度も撃てなかった', state.fired >= count, 'reserve_time_limit');
+  } catch (error) {
+    if (error instanceof StepStopped) throw Object.assign(error, { progress: progress() });
+    throw error;
+  } finally { reservations.delete(host); }
+}
+
+/** One descent of the dragon: read, count, walk, lay, fire, walk back. Returns what came of it, in words. */
+async function oneApproach(ctx: StepContext, host: any, id: number, want: number, until: number, home: { x: number; y: number; z: number } | null, state: Reservation):
+  Promise<{ result: Window['result']; text: string; fired: number }> {
+  const target = `#${id}`;
+  const skip = (why: string) => ({ result: 'skipped' as const, text: why, fired: 0 });
+  const world = bedBurstWorld(host);
+  // 1. the bedsite, read again while the dragon's packets are still too few
+  let site: any = null;
+  const readUntil = Date.now() + 3000;
+  for (;;) {
+    if (state.cancelled) return skip('取り消された');
+    if (dragonPhaseOf(host, endDragonOf(host)) !== 2) return skip('読む前に竜が降りる進入を終えた');
+    site = await probeBedsite(host, target);
+    if (site?.ready) break;
+    if (site?.code !== 'packet_history_pending' || Date.now() >= readUntil) return skip(bedsiteWhy(String(site?.code ?? ''), String(site?.text ?? '')));
+    await wait(ctx, 100);
+  }
+  // 2. the layout to use, the cells to lay, and the way to the stand
+  const read = (p: P3) => host.blockAt(new Vec3(p.x, p.y, p.z));
+  const option = site.options?.[0];
+  if (!option) return skip('読んだ配置が 1 つも無かった');
+  const cells: P3[] = [...new Map([...(site.footing ?? []), ...(site.screen ?? []), ...(option.supports ?? [])].map((p: P3) => [cellKey(p), p])).values()]
+    .filter((p: P3) => !durable(read, p)).sort((a, b) => a.y - b.y);
+  const obsidian = inventoryCount(host, 'obsidian');
+  if (cells.length > obsidian) return skip(`遮蔽に黒曜石が ${cells.length} 個要るが、${obsidian} 個しか持っていない`);
+  const stand = { x: Math.floor(site.stand.x), y: Math.floor(site.stand.y), z: Math.floor(site.stand.z) };
+  const feet = feetCell(host);
+  if (!feet) return skip('今いるマスが読めなかった');
+  const dragon = host.entities?.[id], receipt = world.dragon(id);
+  const landing = site.landingTarget as P3;
+  const zone = landingZone(landing);
+  const standPart = landingZoneHit(zone, { x: stand.x + 0.5, y: stand.y, z: stand.z + 0.5 });
+  const plan = planFromBody(host, [stand]);
+  const eta = receipt ? landingEtaSeconds(receipt.history, landing) : null;
+  const through = plan && plan.status === 'success' ? routeThroughZone(feet, plan.steps, zone) : null;
+  const first = through?.cells[0];
+  const verdict = windowVerdict({
+    eta: eta?.seconds ?? null, walkSeconds: plan?.totals.seconds ?? 0, workSeconds: round1(cells.length * 0.5 + 0.5), zoneClearAt: through?.clearAt ?? 0,
+    zoneWhere: first ? `${PART_WORDS[first.part]}` : undefined, digs: plan?.totals.dig, lays: plan?.totals.place,
+    blocked: standPart ? `立ち位置 (${stand.x},${stand.y},${stand.z}) そのものが、着地した竜の${PART_WORDS[standPart]}の届く高さにある`
+      : !plan || plan.status !== 'success' ? `立ち位置 (${stand.x},${stand.y},${stand.z}) までの歩く道が組めなかった（${plan?.why ?? plan?.status ?? '計画なし'}）` : null,
+  });
+  if (!verdict.go) return skip(verdict.why);
+  ctx.progress?.(`ベッド爆破: 立ち位置 (${stand.x},${stand.y},${stand.z}) へ行く（${verdict.why}）`);
+  // 3. the walk, the shield, the burst
+  const walked = await go(ctx, { goals: [stand], range: 0.5, seconds: Math.max(8, Math.min(30, Math.ceil((plan!.totals.seconds) * 2 + 4))), sprint: 'auto' });
+  if (!walked.ok) return { result: 'failed', text: `立ち位置へ歩く途中で止まった（${walked.text}）`, fired: 0 };
+  if (cells.length) {
+    const laid = await place(ctx, { block: 'obsidian', at: cells });
+    if (!laid.ok) return { result: 'failed', text: `遮蔽の黒曜石を置く途中で止まった（${laid.text}）`, fired: 0 };
+  }
+  const at = [option.foot, option.head].map((p: P3) => ({ x: p.x, y: p.y, z: p.z }));
+  const burst = await bedBurst(ctx, { at, target, count: want, seconds: Math.max(1, Math.min(50, Math.floor((until - Date.now()) / 1000))) });
+  const done = typeof burst.progress?.done === 'number' ? burst.progress.done : 0;
+  const health = dragon ? entityHealth(host, dragon) : null;
+  const heldBy = burst.ok ? '' : `（${burst.text}）`;
+  // 4. back to where the body waited, unless the dragon's own reach is there (go keeps clear of it and says so)
+  let back = '';
+  if (home && !ctx.stop.aborted) {
+    const here = feetCell(host);
+    if (here && Math.hypot(here.x - home.x, here.z - home.z) > 3) {
+      const returned = await go(ctx, { goals: [home], range: 2, seconds: 25, sprint: 'auto' }).catch(() => null);
+      back = returned?.ok ? '。撃ち終えて、待っていた所へ戻った' : '。撃ち終えたが、待っていた所へは戻れなかった';
+    }
+  }
+  const why = bedBurstStopWords(String(burst.code ?? burst.reason ?? 'unknown'));
+  const aftermath = `ベッド ${done} 個が爆発${health !== null ? `、竜の体力は ${health}` : ''}。撃つのを止めた理由は、${why}`;
+  if (done > 0) return { result: 'fired', text: `${aftermath}${back}`, fired: done };
+  return { result: 'failed', text: `ベッドは 1 個も爆発しなかった${heldBy}${back}`, fired: 0 };
+}

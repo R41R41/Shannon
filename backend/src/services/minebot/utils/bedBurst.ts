@@ -28,6 +28,47 @@ export function bedBurstProblem(hand: Record<string, any>): string | null {
   return null;
 }
 
+/** The hand `bed_reserve` (utils/primitives/bedReserve): how many explosions it may be asked for (the default is 5), and for how long (seconds, the default is 120). */
+export const BED_RESERVE_DEFAULTS = { count: 5, seconds: 120 } as const;
+export const BED_RESERVE_SECONDS = { least: 10, most: 150 } as const;
+export const BED_RESERVE_COUNT_MAX = 10;
+
+/**
+ * Why a bed_burst stopped, in plain words for the head (11/28: the head read "新設黒曜石6/12" as "no obsidian" and let a chance go; words that carry their meaning only as a fraction,
+ * an arrow or an internal name are not told to it). The closed word stays in the result's `code`.
+ */
+const STOP_WORDS: Readonly<Record<string, string>> = {
+  landing_train_finished: '頼まれた数を撃ち終えた',
+  landing_time_limit: '決められた秒数が来た',
+  landing_window_ended: '竜が降りる場面が終わった（飛び立った、または進入が変わった）',
+  landing_five_bed_limit: '1 回の降下で撃てる 5 個に達した',
+  beds_exhausted: '持っているベッドを使い切った',
+  landing_not_prepared_in_phase2: '竜が降りてくる間に、この配置を読んでいなかった',
+  landing_target_changed: '竜の降りる先の地面が変わった',
+  landing_layout_unobserved: 'この降下で読んだ配置と、頼まれた配置が合わなかった',
+  landing_stand_changed: '立ち位置から動いてしまった',
+  landing_hazard: '竜の息や火の玉などが体に届く状態だった',
+  landing_stand_under_wings: '降りてくる竜の翼が立ち位置にかかる',
+  landing_stand_in_dragon: '竜の頭や首が立ち位置にかかる',
+  landing_footing_not_durable: '足元が黒曜石か岩盤ではなかった',
+  landing_fire_or_unloaded_neighbour: '足元の近くに火があるか、まだ読み込まれていないマスがあった',
+  reflex_or_shield_owns_body: '体の反射か盾が体を動かしていた',
+  bed_not_in_hand: 'ベッドを手に持てなかった',
+  landing_previous_blast_unconfirmed: '前の爆発が確かめられなかった',
+  landing_previous_health_unconfirmed: '前の爆発で竜の体力が減ったことを確かめられなかった',
+  landing_burst_unconfirmed: '爆発が確かめられなかった',
+  landing_use_not_sent: 'ベッドを使う操作を送れなかった',
+  landing_health_unobserved: '竜の体力が読めなかった',
+  landing_computation_budget: '安全の計算が時間内に終わらなかった',
+  landing_prediction_missing: '竜の動きの予測が足りなかった',
+  life_or_world_changed: '死亡や世界の切り替えがあった',
+  cancelled: '取り消された',
+  not_this_landing: '指定の竜が降りる進入ではなかった',
+};
+export function bedBurstStopWords(code: string): string {
+  return STOP_WORDS[code] ?? (code.startsWith('packet_write_failed') ? '通信の書き込みに失敗した' : `理由の語 ${code}`);
+}
+
 export function emptyBedBurst(previousDetonationTick: number | null): BedBurstEvidence {
   return { sent: [], blockUpdates: [], samples: [], useTick: null, detonationTick: null, previousDetonationTick,
     placeSeen: false, orientationMatches: null, orientationMismatch: false, awaitingPosition: false, reach: null, dragonOverlap: null };

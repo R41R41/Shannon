@@ -12,6 +12,7 @@ import { installDoorRules, isDoorlike, isPortal, mapBlockOf, nodeCell, NO_ENTER,
 import { clip } from '../actReport.js';
 import { BIG_DROP_MAX, BIG_DROP_PLAIN_MAX, bigDropReadiness } from '../fallClutch.js';
 import { dragonHazards } from '../dragonDanger.js';
+import { landingClearance } from '../dragonLandingZone.js';
 import { blockAt, cellText, fullPackWatch, inventoryCount, NETHERRACK_PACK_CAP, isAirLike, letGo, stopped, StepStopped, wait, waitUntil, type StepContext, type StepOutcome } from './common.js';
 import { atGoal, avoidPortalCells, goWith, type GoOutcome, type WayNotes } from './walk.js';
 import { dig } from './dig.js';
@@ -857,6 +858,9 @@ export function goMovements(bot: any, args: Required<Pick<GoArgs, 'maxDrop' | 'w
   let clearPerch = !relax.hazards && !relax.dragon && perched && isPerched(dragonPhaseOf(bot, perched)) ? perchClearance(bot, perched, 0, false) : null;
   // Preserve the existing way OUT when already inside a danger; the floor reflex keeps ownership of urgent retreat.
   if (clearPerch && bot.entity?.position && !clearPerch(bot.entity.position)) clearPerch = null;
+  // The dragon that is landing (the last seconds of the approach, and the landing itself): where it will rest its wings and neck reach is not walked into (the 21st run, 11/28: a walk over the rim at feet 66 met the landing).
+  let clearLanding = relax.hazards || relax.dragon ? null : landingClearance(bot);
+  if (clearLanding && bot.entity?.position && !clearLanding(bot.entity.position)) clearLanding = null;
   // Moves that end in a hazard (beside lava, on magma...), or in water when it is not allowed, are not moves.
   if (relax.upstream) (movements as { __upstream?: boolean }).__upstream = true;
   const getNeighbors = movements.getNeighbors.bind(movements);
@@ -878,6 +882,7 @@ export function goMovements(bot: any, args: Required<Pick<GoArgs, 'maxDrop' | 'w
       if (!relax.hazards && hazardAtFeetWith(read, move.x, move.y, move.z)) return false;
       if (clouds.length && cloudZoneAtCell(clouds, move.x, move.y, move.z)) return false;
       if (clearPerch && !clearPerch({ x: move.x + 0.5, y: move.y, z: move.z + 0.5 })) return false;
+      if (clearLanding && !clearLanding({ x: move.x + 0.5, y: move.y, z: move.z + 0.5 })) return false;
       if (!args.waterOk && !inWater && (isWaterName(read(move.x, move.y, move.z)) || isWaterName(read(move.x, move.y + 1, move.z)))) return false;
       return true;
     });
@@ -2220,7 +2225,7 @@ export async function goWalk(ctx: StepContext, args: GoArgs): Promise<StepOutcom
     const shown = (map: Map<string, number>) => [...map.entries()].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([name, count]) => `${name}×${count}`).join('・');
     const ignored = rule.ignored.length ? `（無視した canDig: ${rule.ignored.slice(0, 3).join('・')}）` : '';
     const lifts: Array<[Relax, (found: Plan) => StepOutcome | Promise<StepOutcome | null>]> = [
-      ...(lyingCloudZones(bot).length || (endDragonOf(bot) && isPerched(dragonPhaseOf(bot, endDragonOf(bot)))) ? [[{ dragon: true }, () => fail('dead_end', '道の先が竜の息の雲・止まり木の接触か息の予告の中で、避けると道が無い', '現在の phase・dragonBreath・approach を見て別の行き先か、別の側から')] as [Relax, (found: Plan) => StepOutcome]] : []),
+      ...(lyingCloudZones(bot).length || landingClearance(bot) || (endDragonOf(bot) && isPerched(dragonPhaseOf(bot, endDragonOf(bot)))) ? [[{ dragon: true }, () => fail('dead_end', '道の先が竜の息の雲・止まり木の接触か息の予告・降りてくる竜の翼や首が届く所の中で、避けると道が無い', '現在の phase・dragonBreath・approach を見て別の行き先か、別の側から')] as [Relax, (found: Plan) => StepOutcome]] : []),
       ...(stranded && requestedDrop > limits.maxDrop ? [[{ drops: true }, () => fail('no_return', `ツルハシもブロックも無いので、登って戻れない降り（${STRANDED_MAX_DROP + 1} 段以上）は取らない。この道は降りると戻れない`,
         '来た道で戻るか、ブロック（丸石・ネザーラック）かツルハシを手に入れてから')] as [Relax, (found: Plan) => StepOutcome]] : []),
       [{ hazards: true }, douseWay],

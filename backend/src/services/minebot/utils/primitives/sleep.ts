@@ -47,7 +47,7 @@ const DUE_MISSES = 3;
 const DUE_MAX_MS = 25 * 60_000;
 /** The booking lies down only with this much of the act's time left (placing, lying, waking and the pick-up take about 15 s; the hand after it keeps the rest), and never ahead of these hands. */
 const DUE_MIN_LEFT_MS = 25_000;
-const URGENT_HANDS: ReadonlySet<string> = new Set(['eat', 'fight', 'attack', 'shoot', 'hunt', 'bed_burst', 'portal']);
+const URGENT_HANDS: ReadonlySet<string> = new Set(['eat', 'fight', 'attack', 'shoot', 'hunt', 'bed_burst', 'bed_reserve', 'portal']);
 /** A hostile this near (a skeleton's range) or health this low: the hand ahead is the body's first (the booking waits, no miss is counted). */
 const DUE_THREAT_M = 20;
 const DUE_LOW_HEALTH = 10;

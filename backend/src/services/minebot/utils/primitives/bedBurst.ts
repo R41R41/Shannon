@@ -1,7 +1,7 @@
 import { Vec3 } from 'vec3';
 import { actionSignal, hasActiveSafetyLease, nativeActionHost } from '../../execution/ActionExecution.js';
 import { bedBurstOnOwnedMove, bedBurstWorld } from '../bedBurstRuntime.js';
-import { LANDING_BLAST_GAP_TICKS, bedBurstDue, bedBurstProblem } from '../bedBurst.js';
+import { LANDING_BLAST_GAP_TICKS, bedBurstDue, bedBurstProblem, bedBurstStopWords } from '../bedBurst.js';
 import { bedBodyBox, bedCentre, bedDamage, bedExposureSearch, landingBedBodyFireClear, landingBedRefusalSearch } from '../dragonBedGeometry.js';
 import { LANDING_FLIGHT_MIN_DAMAGE, dragonLandingTarget, landingBurstDue, landingShotWindow, landingStandContacts, predictLandingPath, type LandingPoint } from '../dragonLandingPath.js';
 import { dragonHeadVanilla } from '../dragonHeadVanilla.js';
@@ -41,7 +41,7 @@ export async function bedBurst(ctx: StepContext, args: BedBurstArgs): Promise<St
   let lastHazard: string | undefined;
   let diagnostic: (stage: string, code: string, extra?: () => Record<string, unknown>) => void = () => {};
   const result = (done: number, code: string, unknown = false): StepOutcome => { diagnostic('finish', code, () => ({ done, changedBy, refusal: lastHazard, seatedWhy: { ...seatedWhy } })); return { ok: true, ...(unknown ? { goal: 'unknown' as const } : {}), code,
-    text: `bed_burst 確認爆発${done}/${args.count}（${code}）`, at: args.at[1], progress: { unit: 'item', done, left: null } }; };
+    text: `ベッド爆破: 爆発を確かめられたのは ${done} 回（頼まれたのは最大 ${args.count} 回）。止まった理由: ${bedBurstStopWords(code)}`, at: args.at[1], progress: { unit: 'item', done, left: null } }; };
   if (!isEnd(host) || dragon?.name !== 'ender_dragon' || ![2, 3].includes(startPhase ?? -1)) return { ok: false, reason: 'not_this_landing', text: 'bed_burst: 指定の竜の現在の進入2/3ではない' };
   if (host.version !== '1.21.11') return { ok: false, reason: 'unsupported_bed_protocol', text: 'bed_burst: 1.21.11で検証された送信形式が必要' };
   const world = bedBurstWorld(host), receipt = world.dragon(id)!;
@@ -56,7 +56,7 @@ export async function bedBurst(ctx: StepContext, args: BedBurstArgs): Promise<St
   const layout = world.site(id, foot, head);
   if (!layout) return { ok: false, reason: 'landing_layout_unobserved', text: 'bed_burst: この進入のbedsiteで読んだ配置が無い（at が bedsite の options と違う、または別の進入）' };
   const away = distance(layout.stand, stand);
-  if (away > 1) return { ok: false, reason: 'landing_layout_unobserved', text: `bed_burst: 立っている所が bedsite の stand (${layout.stand.x},${layout.stand.y},${layout.stand.z}) から ${(Math.round(away * 10) / 10)}m 離れている（1m 以内が要る）。stand へ go range=0.5 で寄ってからやり直す` };
+  if (away > 1) return { ok: false, reason: 'landing_layout_unobserved', text: `bed_burst: 立っている所が、読んだ立ち位置 (${layout.stand.x},${layout.stand.y},${layout.stand.z}) から ${(Math.round(away * 10) / 10)}m 離れている（1m 以内が要る）。その立ち位置へ go range=0.5 で寄ってからやり直す` };
   if (!layout.landingTarget || distance(layout.landingTarget, target) > 1e-6) return result(0, 'landing_target_changed');
   let traceTick = -1; const traceKeys = new Set<string>();
   let lastSelf: (NonNullable<Parameters<typeof landingBedRefusalSearch>[7]>['self'] & { tick: number; actor: P3 }) | null = null;
@@ -260,7 +260,7 @@ export async function bedBurst(ctx: StepContext, args: BedBurstArgs): Promise<St
       || (evidence.failure === 'landing_stand_in_dragon' && isSeated(dragonPhaseOf(host, dragon))))) { diagnostic('wait', 'hold_stand_contact'); await wait(ctx, 25); continue; }
     if (evidence.useTick === null) return result(done, evidence.failure ?? 'landing_use_not_sent');
     if (evidence.detonationTick === null || evidence.orientationMismatch || evidence.observationInterrupted || evidence.failure) return result(done, evidence.failure ?? 'landing_burst_unconfirmed', true);
-    done++; ctx.progress?.(`bed_burst 確認爆発${done}/${args.count}`);
+    done++; ctx.progress?.(`ベッド爆破: 爆発を確かめた回数 ${done}（最大 ${args.count} 回）`);
     if (done >= args.count) return result(done, 'landing_train_finished');
   }
   return result(done, 'landing_time_limit');
