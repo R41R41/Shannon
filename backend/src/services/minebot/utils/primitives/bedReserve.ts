@@ -73,7 +73,11 @@ function stopWords(why: string): string {
     case 'cancelled': return '命令が取り消された';
     case 'died': return '体が死んだ';
     case 'dimension_changed': return '次元が変わった';
-    default: return '外から止められた';
+    case 'fell': return '体が落ちた';
+    case 'timeout': return '命令の時間が尽きた';
+    case 'disconnected': return 'サーバーとの接続が切れた';
+    case 'inventory_full': return '持ち物がいっぱいになった';
+    default: return '命令にある別の止める条件が働いた';
   }
 }
 
