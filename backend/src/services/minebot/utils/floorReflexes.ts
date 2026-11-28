@@ -1326,7 +1326,7 @@ export async function runDragonRetreat(bot: FloorBody, port: FloorBody, tickMs =
   try {
     for (; ticks < DRAGON_RETREAT_TICKS; ticks++) {
       const body = bot.entity;
-      const hazards = body && bot.lavaReflex?.engaged !== true && bot.breathingReflex?.engaged !== true ? dragonHazards(bot, { clearance: ticks === 0 ? 0 : DRAGON_CLEARANCE }) : [];
+      const hazards = body && bot.lavaReflex?.engaged !== true && bot.breathingReflex?.engaged !== true ? dragonHazards(bot, { clearance: ticks === 0 ? 0 : DRAGON_CLEARANCE, flight: true }) : [];
       if (!hazards.length) { ended = 'clear'; break; }
       if (body!.position.distanceTo(origin) >= DRAGON_RETREAT_BLOCKS) break;
       if (ticks >= DRAGON_STUCK_TICKS && body!.position.distanceTo(origin) < DRAGON_STUCK_BLOCKS && inCloud()) { ended = 'stuck'; break; }
@@ -3639,7 +3639,7 @@ export function installFloorReflexes(bot: FloorBody, config: FloorConfig = floor
     if (!isEnd(bot) || (bot.health ?? 20) <= 0) return false;
     if (hasActiveSafetyLease(bot) || bot.lavaReflex?.engaged === true || bot.breathingReflex?.engaged === true) return false;
     let hazards: ReturnType<typeof dragonHazards> = [];
-    try { hazards = dragonHazards(bot, { now: t }); } catch { return false; }
+    try { hazards = dragonHazards(bot, { now: t, flight: true }); } catch { return false; }
     if (!hazards.length) return false;
     const said = hazards.map(hazard => hazard.why).join('・');
     // No level, safe way out: nothing is started (a run that ends where it began would cut the planner's act for nothing, every time). Told once in a while, as a fact only.

@@ -12,7 +12,7 @@ import { breathCloudsOf, dragonPhaseOf, endDragonOf, fireballPath, fireballsOf, 
  * these; the planner is told the same zones in the observation. The zones are the dragon's server rules, read from what the client sees; the
  * parts of a dragon in flight are not aimed at, so the boxes are only drawn for the perched one.
  */
-export type HazardKind = 'breath' | 'flame' | 'fireball' | 'head' | 'neck' | 'wing';
+export type HazardKind = 'breath' | 'flame' | 'fireball' | 'head' | 'neck' | 'wing' | 'charge';
 export interface Hazard { kind: HazardKind; centre: P3; /** The radius of a round zone (0 for a box). */ radius: number; box?: Box; /** The actual fireball polyline, distinct from its repulsion centre. */ line?: readonly P3[]; why: string; /** A cloud a fireball gone from sight has just laid, not yet among the client's entities (it is laid in the tick the ball goes, its harm comes 20 ticks after): a rise now clears it, a rise before the ball came does not. */ pending?: true }
 
 export { BREATH_RADIUS_MIN };
@@ -102,10 +102,76 @@ function landedFireballs(bot: object, flying: Array<{ id: number; impact: P3 | n
 }
 
 /**
+ * The dragon in flight, as a line and a width (the 19th and 20th runs, 11/28: a dragon that flies at the body in phase 8 knocked it 14 to 38 blocks up, and nothing here saw it coming).
+ * Read from the vanilla 1.21.11 source (decompiled EnderDragon): while the dragon is not sitting or hovering, its head and neck hurt what is within a block of their boxes, and its wings push
+ * what is in a box (x and z within 6 of the wing's centre, 4.5 out to each side; from 2 under the dragon's feet to 4 over them). The dragon flies along the line it is going, so the boxes are
+ * moved along the line the client has watched it take (its position a moment ago and now), for CHARGE_LOOKAHEAD_S, and the body is a hazard when they would meet it. Only in the phases that
+ * were seen to hit the body (0 circling, 1 strafing, 8 charging): landing, take-off and the sit are the perch's own rules above. Asked for by the floor reflex only (`flight`), not by the
+ * routes that test where to stand.
+ */
+const CHARGE_LOOKAHEAD_S = 2;
+const CHARGE_STEP_S = 0.05;
+/** Samples older than this tell nothing of where the dragon goes now; a sample younger than CHARGE_MIN_SPAN_S is too close to the position to give a speed. */
+const CHARGE_MAX_SPAN_S = 0.8;
+const CHARGE_MIN_SPAN_S = 0.12;
+const CHARGE_PHASES: ReadonlySet<number> = new Set([0, 1, 8]);
+const trails = new WeakMap<object, { id: number; samples: Array<{ at: number; p: P3 }> }>();
+
+/** Where the dragon was a moment ago, noted at each look, and the speed it gives in blocks a second (null at the first looks). */
+function dragonVelocity(bot: object, dragon: { id: number; position: P3 }, now: number): P3 | null {
+  let trail = trails.get(bot);
+  if (!trail || trail.id !== dragon.id) { trail = { id: dragon.id, samples: [] }; trails.set(bot, trail); }
+  const last = trail.samples[trail.samples.length - 1];
+  const here = { x: dragon.position.x, y: dragon.position.y, z: dragon.position.z };
+  if (last && now < last.at) trail.samples.length = 0; // a clock that went back
+  if (!last || now - last.at >= 40) trail.samples.push({ at: now, p: here });
+  else last.p = here;
+  trail.samples = trail.samples.filter(sample => now - sample.at <= CHARGE_MAX_SPAN_S * 1000);
+  const from = trail.samples.find(sample => (now - sample.at) / 1000 >= CHARGE_MIN_SPAN_S);
+  if (!from) return null;
+  const span = (now - from.at) / 1000;
+  return { x: (here.x - from.p.x) / span, y: (here.y - from.p.y) / span, z: (here.z - from.p.z) / span };
+}
+
+function flightHazard(bot: any, dragon: any, positions: readonly P3[], clearance: number, now: number): Hazard | null {
+  const phase = dragonPhaseOf(bot, dragon);
+  const v = dragonVelocity(bot, dragon, now);
+  if (phase === null || !CHARGE_PHASES.has(phase) || !v) return null;
+  const run = Math.hypot(v.x, v.z);
+  if (run < 0.4) return null; // hovering about: no line to move the boxes along
+  const yaw = Math.atan2(v.x, v.z), hx = v.x / run, hz = v.z / run;
+  const start = dragon.position as P3;
+  const bodies = positions.map(bodyBoxAt);
+  const grow = BOX_MARGIN + clearance;
+  const path: P3[] = [];
+  let eta: number | null = null, by: 'wing' | 'head' | 'neck' = 'wing';
+  for (let t = 0; t <= CHARGE_LOOKAHEAD_S + 1e-9; t += CHARGE_STEP_S) {
+    const placed = { position: { x: start.x + v.x * t, y: start.y + v.y * t, z: start.z + v.z * t }, yaw };
+    path.push(placed.position);
+    if (eta !== null) continue;
+    const zones: Array<['wing' | 'head' | 'neck', Box]> = [
+      ['head', inflate(partBox(placed, 'head'), CONTACT + grow)], ['neck', inflate(partBox(placed, 'neck'), CONTACT + grow)],
+      ...(['wing1', 'wing2'] as const).map(part => ['wing', shift(inflate(partBox(placed, part), 4 + grow, 2 + grow, 4 + grow), 0, -2, 0)] as ['wing', Box]),
+    ];
+    const hit = zones.find(([, zone]) => bodies.some(me => boxesOverlap(zone, me)));
+    if (hit) { eta = t; by = hit[0]; }
+  }
+  if (eta === null) return null;
+  const feet = positions[0];
+  const near = nearestOnPath(path, { x: feet.x, y: feet.y + 0.9, z: feet.z });
+  // The push is from the other side of the line: a sidestep across the dragon's way (the way along it is the way it comes).
+  const nx = -hz, nz = hx;
+  const side = near && ((feet.x - near.at.x) * nx + (feet.z - near.at.z) * nz) < 0 ? -1 : 1;
+  const centre = { x: feet.x - side * nx * FIREBALL_REACH, y: feet.y, z: feet.z - side * nz * FIREBALL_REACH };
+  const what = by === 'wing' ? '翼' : by === 'head' ? '頭' : '首';
+  return { kind: 'charge', centre, radius: FIREBALL_REACH, line: path, why: `飛んでくる竜（phase ${phase}、秒速${round1(Math.hypot(v.x, v.y, v.z))}m、自分から${round1(Math.hypot(start.x - feet.x, start.z - feet.z))}m）の${what}の箱が約${round1(eta)}秒後に体へ届く（竜の足元は体より${round1(start.y - feet.y)}m上）` };
+}
+
+/**
  * The hazards that reach the body now. `clearance` widens every zone (the reflex starts at 0 and runs on until the body is `clearance` clear of
  * them, so that it does not stop on the edge and start again at the next tick).
  */
-export function dragonHazards(bot: any, options: { clearance?: number; now?: number; /** Also test a walking route, including zones that do not reach the body yet. */ along?: readonly P3[] } = {}): Hazard[] {
+export function dragonHazards(bot: any, options: { clearance?: number; now?: number; /** Also test a walking route, including zones that do not reach the body yet. */ along?: readonly P3[]; /** Also the dragon in flight (circling, strafing, charging): the floor reflex asks, the routes that choose where to stand do not. */ flight?: boolean } = {}): Hazard[] {
   if (!isEnd(bot) || !bot.entity?.position) return [];
   const clearance = options.clearance ?? 0, now = options.now ?? Date.now();
   const feet = bot.entity.position as P3;
@@ -142,6 +208,9 @@ export function dragonHazards(bot: any, options: { clearance?: number; now?: num
       }
       // The wings (a push within (4, 2, 4)) are not a danger while the dragon sits: lab r105, r108, r109 and the basin runs took the push 20+ times at the perch with no damage, and the body stood in the zone
       // to strike (the sit is where the sword reaches). In flight, landing and take-off the wings are not looked at here either way (the perch block is only phases 5 to 7), so only the sitting case is changed.
+    } else if (options.flight) {
+      const coming = flightHazard(bot, dragon, positions, clearance, now);
+      if (coming) out.push(coming);
     }
   }
   // 3. a fireball's line, 40 ticks ahead; and the breath that a fireball gone from sight is laying where it came down
