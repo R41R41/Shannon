@@ -396,6 +396,23 @@ describe('spikes written to the places file while a body lives reach the next bo
       expect(endObservation(body, 5_000_100)!.crystals).toMatchObject({ gone: 9, remaining: 1 });
     });
   });
+  it('keeps what the body remembered itself when it saves over a file someone else wrote', () => {
+    withTempFile(file => {
+      const body = inTheEnd();
+      installPlaceMemory(body);
+      body.placeMemory.persistTo(file);
+      body.placeMemory.remember('crafting_table', new Vec3(10, 64, 10));
+      body.placeMemory.flush();
+      const seeded = JSON.parse(fs.readFileSync(file, 'utf8'));
+      seeded.spikesGone = [0, 1, 2];
+      fs.writeFileSync(file, JSON.stringify(seeded));
+      body.placeMemory.remember('furnace', new Vec3(20, 64, 20));
+      body.placeMemory.flush();
+      const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+      expect(saved.spikesGone).toEqual([0, 1, 2]);
+      expect(saved.places.map((place: any) => place.kind).sort()).toEqual(['crafting_table', 'furnace']);
+    });
+  });
   it('holds the ten spikes of a seeded file once it has read it', () => {
     withTempFile(file => {
       fs.writeFileSync(file, JSON.stringify({ version: 1, places: [], spikesGone: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9] }));
