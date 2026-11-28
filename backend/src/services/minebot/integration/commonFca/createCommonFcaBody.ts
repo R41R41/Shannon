@@ -32,7 +32,9 @@ export function createCommonFcaBody(bot: any, settings: { url: string; serverId:
     if (!worldId || typeof bot.placeMemory?.persistTo !== 'function') return;
     bot.placeMemory.persistTo(path.resolve('saves/minecraft/places', placesFile(world?.serverId ?? settings.serverId, worldId)));
   };
-  if (bot.entity && (bot.health ?? 0) > 0) persistPlaces(); else bot.once('spawn', persistPlaces);
+  // Read from the file at every spawn (a login, a respawn, a new dimension), not once: what was written to it meanwhile (a restored world's seeded spikes) is taken.
+  if (bot.entity && (bot.health ?? 0) > 0) persistPlaces();
+  if (typeof bot.on === 'function') bot.on('spawn', persistPlaces);
   const loop = new CommonFcaControlLoop({ baseUrl: settings.url, token, serverId: settings.serverId, actuator, observer });
   // Idle work (the idle pickup) asks this before it starts: a body with a command, an owner or a hold is not idle.
   bot.fcaLeaseHeld = () => loop.leaseHeld;

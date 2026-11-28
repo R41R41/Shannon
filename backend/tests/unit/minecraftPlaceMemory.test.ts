@@ -8,6 +8,7 @@ import {
   describeSeenReach, emptyPlaceMemory, forgetPlaces, markSeen, MAX_PLACES, parsePlaceMemory, placesDigest, recallPlaces, rememberPlace, seenReach,
 } from '../../src/modules/minecraftLearning/places.js';
 import { installPlaceMemory, placeMemoryPlugin } from '../../src/services/minebot/utils/placeMemory.js';
+import { endObservation } from '../../src/services/minebot/utils/dragonState.js';
 
 const overworld = 'overworld';
 
@@ -343,5 +344,65 @@ describe('a warped forest is noted where a body can stand (round 12: not at the 
     installPlaceMemory(bare);
     ticks(bare, 3);
     expect(bare.placeMemory.recall('warped_forest')).toEqual([]);
+  });
+});
+
+describe('spikes written to the places file while a body lives reach the next body (24th run: the seeded ten never arrived)', () => {
+  const inTheEnd = () => {
+    const made = world({});
+    made.bot.game = { dimension: 'minecraft:the_end', serverViewDistance: 10 };
+    made.bot.entity = { position: new Vec3(-12, 66, 4) };
+    made.bot.entities = {};
+    return made.bot;
+  };
+  const withTempFile = (run: (file: string) => void) => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'places-'));
+    try { run(path.join(directory, 'world.json')); } finally { fs.rmSync(directory, { recursive: true, force: true }); }
+  };
+  it('keeps what was written to the file after the old body read it when the old body saves at its end, and the new body counts ten gone and none unseen', () => {
+    withTempFile(file => {
+      const old = inTheEnd();
+      installPlaceMemory(old);
+      old.placeMemory.persistTo(file);
+      for (const index of [2, 3, 4, 5, 6, 7]) old.placeMemory.noteSpike(index, true);
+      old.placeMemory.flush();
+      // the restore and the seed: the file is written by someone else while the old body is still alive
+      const seeded = JSON.parse(fs.readFileSync(file, 'utf8'));
+      seeded.spikesGone = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
+      fs.writeFileSync(file, JSON.stringify(seeded));
+      old.placeMemory.noteSpike(2, false); old.placeMemory.noteSpike(2, true); // the old body is still dirty when its bot ends
+      old.emit('end');
+      expect(JSON.parse(fs.readFileSync(file, 'utf8')).spikesGone).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+      const next = inTheEnd();
+      installPlaceMemory(next);
+      next.placeMemory.persistTo(file);
+      const crystals = endObservation(next, 5_000_000)!.crystals;
+      expect(crystals).toMatchObject({ gone: 10, remaining: 0, unseen: [] });
+    });
+  });
+  it('takes the file again at every spawn: ten written after the first read are counted, and a crystal seen standing since stays standing', () => {
+    withTempFile(file => {
+      const body = inTheEnd();
+      installPlaceMemory(body);
+      body.placeMemory.persistTo(file);
+      body.placeMemory.noteSpike(1, true); body.placeMemory.flush();
+      expect(endObservation(body, 5_000_000)!.crystals).toMatchObject({ gone: 1, remaining: 9 });
+      const seeded = JSON.parse(fs.readFileSync(file, 'utf8'));
+      seeded.spikesGone = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
+      fs.writeFileSync(file, JSON.stringify(seeded));
+      body.placeMemory.noteSpike(4, false); // a crystal seen on spike 4 (the file still says gone)
+      body.placeMemory.persistTo(file);
+      expect(body.placeMemory.spikesGone()).toEqual([0, 1, 2, 3, 5, 6, 7, 8, 9]);
+      expect(endObservation(body, 5_000_100)!.crystals).toMatchObject({ gone: 9, remaining: 1 });
+    });
+  });
+  it('holds the ten spikes of a seeded file once it has read it', () => {
+    withTempFile(file => {
+      fs.writeFileSync(file, JSON.stringify({ version: 1, places: [], spikesGone: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9] }));
+      const body = inTheEnd();
+      installPlaceMemory(body);
+      body.placeMemory.persistTo(file);
+      expect(body.placeMemory.spikesGone()).toHaveLength(10);
+    });
   });
 });
