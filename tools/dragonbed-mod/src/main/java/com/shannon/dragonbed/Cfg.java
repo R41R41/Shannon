@@ -25,8 +25,8 @@ public final class Cfg {
     public int snapRadius = 16, snapDown = 8, snapUp = 22;
     /** 試行の準備（竜を置いてから着地を起こすまで）と、試行の間の待ち（tick）。 */
     public int settleTicks = 30, cooldownTicks = 30;
-    /** 竜の体力がこれ未満になったら満タンに戻す（竜を死なせない）。0 なら何もしない。 */
-    public double dragonHealFloor = 40;
+    /** 実験用：竜の体力がこれ未満になったら満タンに戻す（竜を死なせない）。0 なら何もしない。本番と撮影は 0（27 回目は 40 が残っていて竜が 7 から全快した）。 */
+    public double dragonHealFloor = 0;
     /** ベッドの間隔（tick）。竜の無敵時間に合わせて 11。 */
     public int bedGapTicks = 11;
     /** 起爆してよい phase（"" なら全部）。例 "5,6,7"。 */
