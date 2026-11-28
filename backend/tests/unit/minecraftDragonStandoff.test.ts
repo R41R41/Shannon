@@ -60,7 +60,7 @@ describe('3. a charge is read by flying the dragon at the place the body stood w
     const truth = readCharge(start, target, [bodyBoxAt(target)], 0.1, 10).eta!;
     const flight = simulateCharge(start, target, 200);
     let warned: number | null = null, told = NaN;
-    for (let k = 0; k <= 160 && warned === null; k += 3) {
+    for (let k = 0; k <= 160 && flight[k] && warned === null; k += 3) {
       f.dragon.position = new Vec3(flight[k].position.x, flight[k].position.y, flight[k].position.z);
       const charge = dragonHazards(f.bot, { now: 10_000 + k * 50, flight: true }).find(h => h.kind === 'charge');
       if (charge) { warned = k / 20; told = Number(/約([0-9.]+)秒後/u.exec(charge.why)![1]); }
@@ -79,7 +79,7 @@ describe('3. a charge is read by flying the dragon at the place the body stood w
     dragonHazards(f.bot, { now: 10_000, flight: true });
     f.bot.entity.position = new Vec3(30.5, 64, 25.5);
     let any = false;
-    for (let k = 3; k <= 60; k += 3) {
+    for (let k = 3; k <= 60 && flight[k]; k += 3) {
       f.dragon.position = new Vec3(flight[k].position.x, flight[k].position.y, flight[k].position.z);
       if (dragonHazards(f.bot, { now: 10_000 + k * 50, flight: true }).some(h => h.kind === 'charge')) any = true;
     }
