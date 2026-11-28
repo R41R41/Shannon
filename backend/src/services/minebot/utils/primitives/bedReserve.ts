@@ -13,7 +13,8 @@ import { bedBurst } from './bedBurst.js';
 import { HandCut } from './fight.js';
 import { go } from './go.js';
 import { place } from './place.js';
-import { inventoryCount, StepStopped, wait, type StepContext, type StepOutcome } from './common.js';
+import { inventoryCount, StepStopped, wait, waitUntil, type StepContext, type StepOutcome } from './common.js';
+import { modEndWords, modMayBePresent, modShotWords, ModSession, noteModMissing, noteModPresent } from '../dragonBedMod.js';
 
 /**
  * bed_reserve: the head hands the bed burst to the body (the 21st run, 11/28: the dragon's descent leaves about five seconds, the head's turn took eleven, and the body walked to the
@@ -21,6 +22,10 @@ import { inventoryCount, StepStopped, wait, type StepContext, type StepOutcome }
  * descent in that time: it watches the dragon's phase, and when the dragon starts down it reads the bedsite itself, counts whether the walk to the place is done in time and keeps out of
  * where the landed dragon's wings, neck and head reach, goes to the place, lays the shield of obsidian, fires the beds (bed_burst, with all its own checks) and walks back. A descent
  * it cannot make is let go with the reason said, and the next one is waited for. Nothing here chooses a new fight: the placing, the checks and the firing are the existing parts.
+ *
+ * With the server-side MOD (dragonbed, 11/29) the booking is handed to it instead (see the "mod" parts below): the MOD predicts the real head from the server's own values and lays and
+ * wakes the beds as the body's own action within the body's reach, only while the dragon sits; the body walks to the stand the MOD names when the head is out of reach. The MOD is found by
+ * asking (the booking command is its own proof); where it is not there, everything above works as it did.
  */
 export interface BedReserveArgs { count: number; seconds: number }
 const PER_APPROACH_MAX = 5;
@@ -40,10 +45,39 @@ interface Reservation {
   count: number; fired: number; windows: Window[]; cancelled: boolean; startedAt: number; until: number;
   handled: Set<string>; attempts: Map<string, number>; home: { x: number; y: number; z: number } | null;
   healthAtStart: number | null; lastHealth: number | null; suspended: boolean; resumeBy: number; resumes: number;
+  /** The booking at the MOD (null: the body's own way). `modBase`: the fired count when the MOD booking began (its `n` counts from there). */
+  mod: ModSession | null; modBase: number; modEnded: boolean; modWalks: number; modSkips: number;
 }
 const reservations = new WeakMap<object, Reservation>();
 /** The stops that mean a reflex has the body (the act's own codes for it): the booking waits for it. Every other stop (the head's cancel, the time, stopIf, a hit) ends the booking. */
 const isReflexStop = (why: unknown) => why === 'interrupted_by_reflex' || why === 'reflex';
+
+/** Tells the MOD to stop (when it is still booked) and stops listening. */
+function releaseMod(bot: any, state: Reservation): void {
+  const mod = state.mod;
+  if (!mod) return;
+  if (!state.modEnded && !mod.disposed) { try { bot.chat?.('/dragonbed cancel'); } catch { /* the server may be gone */ } }
+  mod.dispose();
+  state.mod = null;
+}
+
+/** Books the burst at the MOD. Returns the session when the MOD said it has the booking; null (with why) when it is not there or cannot serve. */
+async function bookWithMod(ctx: StepContext, host: any, count: number, seconds: number): Promise<{ session: ModSession | null; why: string }> {
+  const session = new ModSession(host);
+  try {
+    host.chat?.(`/dragonbed reserve ${Math.max(1, Math.min(20, count))} ${Math.max(1, Math.min(900, seconds))}`);
+    await waitUntil(ctx, () => session.unknown || session.has('reserved') || session.has('reserve_refused'), 2500, 50);
+    if (session.has('reserved')) {
+      session.take();
+      noteModPresent(host);
+      return { session, why: '' };
+    }
+    noteModMissing(host);
+    const why = session.has('reserve_refused') ? `サーバー側の仕掛けが予約を断った（${String(session.refusal())}）` : 'サーバー側の仕掛けは入っていない（コマンドの返事が無かった）';
+    session.dispose();
+    return { session: null, why };
+  } catch (error) { session.dispose(); throw error; }
+}
 
 const round1 = (value: number) => Math.round(value * 10) / 10;
 const cellKey = (p: P3) => `${p.x},${p.y},${p.z}`;
@@ -98,7 +132,7 @@ export function cancelBedReserve(bot: any): StepOutcome {
   if (!held) return { ok: true, goal: 'already', text: 'ベッド爆破の予約は動いていなかった（取り消すものは無かった）' };
   held.cancelled = true;
   // A booking a reflex had cut and that waits to start again has no loop to see the mark: it is let go here.
-  if (held.suspended) reservations.delete(host);
+  if (held.suspended) { releaseMod(host, held); reservations.delete(host); }
   return { ok: true, text: `ベッド爆破の予約を取り消した（ここまでに撃った回数 ${held.fired}）` };
 }
 
@@ -122,7 +156,8 @@ export function resumeBedReserve(bot: any): boolean {
 /** The body will not start the booking again (no time, the command was cancelled): it is forgotten. */
 export function dropBedReserve(bot: any): void {
   const host = nativeActionHost(bot) as object;
-  if (reservations.get(host)?.suspended) reservations.delete(host);
+  const held = reservations.get(host);
+  if (held?.suspended) { releaseMod(host, held); reservations.delete(host); }
 }
 
 export async function bedReserve(ctx: StepContext, args: BedReserveArgs): Promise<StepOutcome> {
@@ -143,7 +178,8 @@ export async function bedReserve(ctx: StepContext, args: BedReserveArgs): Promis
   const dragonAtStart = endDragonOf(host);
   const healthNow = dragonAtStart ? entityHealth(host, dragonAtStart) : null;
   const state: Reservation = resumed ? kept! : { count, fired: 0, windows: [], cancelled: false, startedAt: Date.now(), until: Date.now() + seconds * 1000,
-    handled: new Set(), attempts: new Map(), home: feetCell(host), healthAtStart: healthNow, lastHealth: healthNow, suspended: false, resumeBy: 0, resumes: 0 };
+    handled: new Set(), attempts: new Map(), home: feetCell(host), healthAtStart: healthNow, lastHealth: healthNow, suspended: false, resumeBy: 0, resumes: 0,
+    mod: null, modBase: 0, modEnded: false, modWalks: 0, modSkips: 0 };
   state.suspended = false; state.resumeBy = 0;
   reservations.set(host, state);
   const until = Math.min(ctx.deadline - 3000, state.until);
@@ -152,11 +188,31 @@ export async function bedReserve(ctx: StepContext, args: BedReserveArgs): Promis
   bedBurstWorld(host); // the world that watches the dragon's packets is put in now, so that a descent that starts later has its history from the first of it
   const healthAtStart = state.healthAtStart;
   let lastHealth = state.lastHealth;
-  ctx.progress?.(resumed
+  // The MOD: a booking that is cut by a reflex keeps its place at the MOD, and goes on there; any other starts with asking.
+  let modNote = '';
+  if (resumed && state.mod && !state.mod.disposed) state.mod.stand = null;
+  else if (typeof host.chat === 'function' && modMayBePresent(host)) {
+    const booked = await bookWithMod(ctx, host, state.count - state.fired, Math.floor((until - Date.now()) / 1000)).catch(error => { reservations.delete(host); throw error; });
+    if (booked.session) { state.mod = booked.session; state.modBase = state.fired; state.modEnded = false; } else modNote = booked.why;
+  }
+  ctx.progress?.(state.mod ? 'ベッド爆破を予約した。サーバー側の仕掛けに渡した（竜が座ったら、頭の本当の位置から計算して撃つ。届かない時は立ち位置を教えてくれるので、そこへ歩く）'
+    : resumed
     ? `ベッド爆破の予約を、反射が終わったので再開した（残り ${state.count - state.fired} 回、あと約 ${Math.max(0, Math.round((until - Date.now()) / 1000))} 秒）`
     : `ベッド爆破を予約した。竜が降りて来たら体が自分で撃つ（ベッド ${beds} 個、黒曜石 ${obsidian} 個）`);
 
   const summary = (ending: string): string => {
+    if (state.mod || state.modBase > 0 || state.windows.some(w => w.text.includes('発目'))) {
+      const lines = [`ベッド爆破の予約は${ending}。撃った回数 ${state.fired}（予約は ${state.count} 回まで）。撃ったのはサーバー側の仕掛けで、竜の頭の本当の位置から計算して、私のベッドを私の手の届く範囲で置いて起こした`];
+      if (state.resumes > 0) lines.push(`途中で反射が体を動かしたのは ${state.resumes} 回。予約はサーバー側で続いていた`);
+      if (healthAtStart !== null && lastHealth !== null) lines.push(`竜の体力は ${healthAtStart} から ${lastHealth} になった（${round1(healthAtStart - lastHealth)} 減った）`);
+      const shots = state.windows.filter(w => w.result === 'fired');
+      if (shots.length) lines.push(shots.map(w => w.text).join('。'));
+      else lines.push('予約の間に、頭に届いて撃てた場面は無かった');
+      if (state.modWalks > 0) lines.push(`頭に届かず、教わった立ち位置へ歩いたのは ${state.modWalks} 回`);
+      if (state.modSkips > 0) lines.push(`どこに立っても届かなかったと言われたのは ${state.modSkips} 回`);
+      lines.push(`手持ちは今、ベッド ${countOf(host, /_bed$/u)} 個、黒曜石 ${inventoryCount(host, 'obsidian')} 個`);
+      return lines.join('。');
+    }
     const lines = [`ベッド爆破の予約は${ending}。撃った回数 ${state.fired}（予約は ${state.count} 回まで）`];
     if (state.resumes > 0) lines.push(`途中で反射が体を動かしたのは ${state.resumes} 回。そのたびに予約は止まり、反射が終わった後に、体がその場で見張りを再開した`);
     if (healthAtStart !== null && lastHealth !== null) lines.push(`竜の体力は ${healthAtStart} から ${lastHealth} になった（${round1(healthAtStart - lastHealth)} 減った）`);
@@ -171,7 +227,50 @@ export async function bedReserve(ctx: StepContext, args: BedReserveArgs): Promis
   const outcome = (ending: string, ok: boolean, code: string): StepOutcome => ({ ok, code, ...(ok ? {} : { reason: code }), text: summary(ending), progress: progress() });
   const record = (result: Window['result'], text: string) => { state.windows.push({ n: state.windows.length + 1, result, text }); ctx.progress?.(`ベッド爆破 ${state.windows.length} 回目の降下: ${text}`); };
 
+  /** The MOD does the firing; the body drains its lines, walks to the stand it names, and says what came of it. */
+  const runMod = async (mod: ModSession): Promise<StepOutcome> => {
+    const stoppedAbove = () => { if (ctx.stop.aborted) throw new StepStopped(String(ctx.stop.reason ?? 'stopped')); };
+    for (;;) {
+      for (const line of mod.take()) {
+        const d = line.d;
+        if (line.ev === 'seated') ctx.progress?.(`竜が座った（体力 ${round1(Number(d.dragonHp))}）。サーバー側の仕掛けが撃てる場所を探している`);
+        else if (line.ev === 'stand') mod.stand = { x: Math.floor(Number(d.x)), y: Math.floor(Number(d.y)), z: Math.floor(Number(d.z)) };
+        else if (line.ev === 'skip') { state.modSkips += 1; mod.stand = null; ctx.progress?.('座った竜の頭に、周りのどこに立っても届かない（待つ）'); }
+        else if (line.ev === 'bed') {
+          state.fired = Math.max(state.fired, state.modBase + Number(d.n));
+          if (Number.isFinite(Number(d.dragonHp))) lastHealth = round1(Number(d.dragonHp));
+          mod.stand = null;
+          record('fired', modShotWords(d));
+        } else if (line.ev === 'burst_end') {
+          state.modEnded = true;
+          state.fired = Math.max(state.fired, state.modBase + Number(d.fired ?? 0));
+          if (Number.isFinite(Number(d.dragonHp1)) && Number(d.dragonHp1) >= 0) lastHealth = round1(Number(d.dragonHp1));
+          const end = modEndWords(String(d.reason ?? ''));
+          return outcome(end.text, d.reason === 'timeout' ? state.fired >= state.count : end.ok, end.code);
+        }
+      }
+      if (state.cancelled) return outcome('取り消された', true, 'reserve_cancelled');
+      if (Date.now() >= until) return outcome(state.fired > 0 ? '時間が来て終わった' : '時間が来たが、一度も撃てなかった', state.fired >= state.count, 'reserve_time_limit');
+      const stand = mod.stand;
+      if (stand) {
+        mod.stand = null;
+        const feet = feetCell(host);
+        if (feet && !(feet.x === stand.x && feet.y === stand.y && feet.z === stand.z)) {
+          state.modWalks += 1;
+          ctx.progress?.(`頭に届かない。サーバー側の仕掛けが言う立ち位置 (${stand.x},${stand.y},${stand.z}) へ歩く`);
+          const walked = await go(ctx, { goals: [stand], range: 0.5, seconds: 8, sprint: 'auto' }).catch(error => { if (error instanceof StepStopped) throw error; return null; });
+          stoppedAbove();
+          if (!walked?.ok) ctx.progress?.(`立ち位置へ歩く途中で止まった（${walked?.text ?? '歩けなかった'}）。次に教えられた立ち位置へ行く`);
+          continue;
+        }
+      }
+      await wait(ctx, 100);
+    }
+  };
+
   try {
+    if (state.mod) return await runMod(state.mod);
+    if (modNote) ctx.progress?.(`ベッド爆破: ${modNote}。体が自分で撃つ（これまでと同じ）`);
     while (Date.now() < until) {
       if (state.cancelled) return outcome('取り消された', true, 'reserve_cancelled');
       if (state.fired >= state.count) return outcome('済んだ', true, 'reserve_done');
@@ -222,7 +321,7 @@ export async function bedReserve(ctx: StepContext, args: BedReserveArgs): Promis
       throw Object.assign(new HandCut(error.why, summary(ending)), { progress: progress() });
     }
     throw error;
-  } finally { if (!state.suspended) reservations.delete(host); }
+  } finally { if (!state.suspended) { releaseMod(host, state); reservations.delete(host); } }
 }
 
 /** One descent of the dragon: read, count, walk, lay, fire, walk back. Returns what came of it, in words. */
