@@ -49,7 +49,7 @@ describe('a walk in a cloud must reach the cloud edge, else the rise', () => {
     expect(done.ended).toBe('blocked');
   });
 
-  it('with the edge check, walks round the dip, to the cloud's edge, instead of into it', async () => {
+  it('with the edge check, walks round the dip, to the edge of the cloud, instead of into it', async () => {
     const f = fixture(false);
     const done = await runDragonRetreat(f.bot, f.bot, 1, true);
     expect(done.ended).toBe('clear');
