@@ -66,7 +66,7 @@ public final class Burst {
 
     private static String start(MinecraftServer s, int cnt, int seconds, double minDamage, double maxSelfRaw, String t, boolean production) {
         if (active) return "すでに予約が動いている";
-        prod = production; resId++; landingFired = 0; lastFire = -1000; lastReport = -1000; lastReportKey = ""; wasSitting = false;
+        prod = production; resId++; landingFired = 0; lastFire = -1000; lastReport = -1000; lastReportKey = ""; wasSitting = false; resetStandSearch();
         ServerPlayerEntity p = DragonBedMod.player(s);
         if (p == null) return "プレイヤーがいない";
         EnderDragonEntity d = DragonBedMod.dragon(s);
@@ -225,7 +225,7 @@ public final class Burst {
         if (!sitting && !follow) { ticksWrongPhase++; return; }
         if (sitting) {
             if (now - lastSitting > 100) {
-                landingFired = 0; lastReportKey = ""; lastReport = -1000;
+                landingFired = 0; lastReportKey = ""; lastReport = -1000; resetStandSearch();
                 JsonObject o = new JsonObject();
                 o.addProperty("phase", phNow);
                 o.add("head", Rec.arr(headC.x, headC.y, headC.z));
@@ -254,40 +254,75 @@ public final class Burst {
     }
 
     private static final class Stand { double x, y, z, walk; Cand c; }
+    /** findStand が 1 回の予算を越えた印（次の tick に続きから探す）。 */
+    private static final Stand PENDING = new Stand();
+    /** 立ち位置探しの続き。1 回の着地・1 つの予約の中で持ち越し、見終わるか着地・予約が変わると消す。 */
+    private static int standCursor = 0;
+    private static Stand standBestSoFar = null;
+    private static double standBestScore = -1e9, standFirstWalk = -1;
 
-    /** 頭に届く立ち位置を探す（動かさない）。今いる所から近いほど良い。 */
+    private static void resetStandSearch() { standCursor = 0; standBestSoFar = null; standBestScore = -1e9; standFirstWalk = -1; }
+
+    private static double sq(double v) { return v * v; }
+
+    /**
+     * 頭に届く立ち位置を探す（動かさない）。今いる所から歩く距離の近い柱から順に見て、1 回に cfg.standBudgetMs ミリ秒まで使う。
+     * 届く柱が見つかったら、それより 4 以上遠い柱は見ない（歩く距離の分だけ点が下がるので、まず勝てない）。
+     * 戻り値：PENDING＝予算を越えた（次の tick に続きから）、null＝全部見て届く所が無い、それ以外＝立ち位置。
+     * 旧は 17×17 の柱ごとに置き場の総当たりと見通しの計算をして、1 tick に 60 秒かかりサーバーが落ちた（11/29 04:25）。
+     */
     private static Stand findStand(ServerWorld w, ServerPlayerEntity p, EnderDragonEntity d, Vec3d headC, int R) {
+        long t0 = System.nanoTime(), budget = Math.max(1, DragonBedMod.cfg.standBudgetMs) * 1_000_000L;
         Vec3d orig = p.getEntityPos();
-        Stand best = null; double bs = -1e9;
+        double reachToHead = p.getBlockInteractionRange() + 5.0;
         BlockPos.Mutable m = new BlockPos.Mutable();
+        int hx = (int) Math.floor(headC.x), hz = (int) Math.floor(headC.z), top = (int) Math.floor(headC.y) + 3;
+        // 柱ごとの立てる足場（blockState だけの安い読み）と歩く距離。目から頭までが「手の届く範囲＋5」を越える柱は、どこに置いても頭へ 22 に届かないので外す。
+        List<double[]> cols = new ArrayList<>();
+        for (int dx = -R; dx <= R; dx++) for (int dz = -R; dz <= R; dz++) {
+            int x = hx + dx, z = hz + dz;
+            for (int y = top; y >= top - 8; y--) {
+                m.set(x, y, z);
+                if (!w.getBlockState(m).isSideSolidFullSquare(w, m, Direction.UP)) continue;
+                if (!w.getBlockState(m.up()).isReplaceable() || !w.getBlockState(m.up(2)).isReplaceable()) break;
+                double eyeY = y + 1.0 + 1.62;
+                if (Math.sqrt(sq(x + 0.5 - headC.x) + sq(eyeY - headC.y) + sq(z + 0.5 - headC.z)) > reachToHead) break;
+                double walk = Math.hypot(x + 0.5 - orig.x, z + 0.5 - orig.z) + Math.abs(y + 1.0 - orig.y);
+                cols.add(new double[]{x, y, z, walk});
+                break;
+            }
+        }
+        cols.sort(Comparator.comparingDouble((double[] a) -> a[3]));
+        if (standCursor > cols.size()) standCursor = 0;
         try {
-            for (int dx = -R; dx <= R; dx++) for (int dz = -R; dz <= R; dz++) {
-                int x = (int) Math.floor(headC.x) + dx, z = (int) Math.floor(headC.z) + dz;
-                int top = (int) Math.floor(headC.y) + 3;
-                for (int y = top; y >= top - 8; y--) {
-                    m.set(x, y, z);
-                    if (!w.getBlockState(m).isSideSolidFullSquare(w, m, Direction.UP)) continue;
-                    if (!w.getBlockState(m.up()).isReplaceable() || !w.getBlockState(m.up(2)).isReplaceable()) break;
-                    p.setPosition(x + 0.5, y + 1.0, z + 0.5);
-                    Cand c = chooseBest(w, p, d);
-                    if (c != null && c.eHead >= minDmg) {
-                        double walk = Math.hypot(x + 0.5 - orig.x, z + 0.5 - orig.z) + Math.abs(y + 1.0 - orig.y);
-                        double sc = c.score() - 0.3 * walk;
-                        if (sc > bs) { bs = sc; best = new Stand(); best.x = x + 0.5; best.y = y + 1.0; best.z = z + 0.5; best.walk = walk; best.c = c; }
+            for (; standCursor < cols.size(); standCursor++) {
+                double[] col = cols.get(standCursor);
+                if (standFirstWalk >= 0 && col[3] > standFirstWalk + 4.0) break;
+                if (System.nanoTime() - t0 > budget) return PENDING;
+                p.setPosition(col[0] + 0.5, col[1] + 1.0, col[2] + 0.5);
+                Cand c = chooseBest(w, p, d);
+                if (c != null && c.eHead >= minDmg) {
+                    double sc = c.score() - 0.3 * col[3];
+                    if (sc > standBestScore) {
+                        Stand s = new Stand(); s.x = col[0] + 0.5; s.y = col[1] + 1.0; s.z = col[2] + 0.5; s.walk = col[3]; s.c = c;
+                        standBestScore = sc; standBestSoFar = s;
                     }
-                    break;
+                    if (standFirstWalk < 0) standFirstWalk = col[3];
                 }
             }
         } finally {
             p.setPosition(orig.x, orig.y, orig.z);
         }
-        return best;
+        Stand found = standBestSoFar;
+        resetStandSearch();
+        return found;
     }
 
     private static void reportStand(ServerWorld w, ServerPlayerEntity p, EnderDragonEntity d, Vec3d headC, int phNow, long now) {
         if (now - lastReport < DragonBedMod.cfg.standReportTicks) return;
         lastReport = now;
         Stand st = findStand(w, p, d, headC, DragonBedMod.cfg.reserveStandSearch);
+        if (st == PENDING) { lastReport = now - DragonBedMod.cfg.standReportTicks; return; }
         JsonObject o = new JsonObject();
         o.addProperty("phase", phNow);
         o.add("head", Rec.arr(headC.x, headC.y, headC.z));
@@ -359,7 +394,9 @@ public final class Burst {
             for (int i = 0; i < parts.length; i++) {
                 double dist = pf[i].distanceTo(c.c);
                 if (dist / 10.0 > 1.0) continue;
-                double seen = ExplosionImpl.calculateReceivedDamage(c.c, parts[i]);
+                // 見通し（raycast の束）は部品の箱が大きいほど重い（胴だけで 1000 本を超える）。撃つかを決める頭だけ正確に数え、
+                // ほかの部品は遮りなしで見込む（ほかの部品は raw/4+1 で、頭より小さい）。11/29 04:25 に立ち位置探しで 1 tick 60 秒かかりサーバーが落ちた。
+                double seen = i == 0 ? ExplosionImpl.calculateReceivedDamage(c.c, parts[i]) : 1.0;
                 double raw = blast(dist, seen);
                 double a = partAmount(i, raw);
                 c.ePart[i] = a;

@@ -42,6 +42,8 @@ public final class Cfg {
     public double reserveMinDamage = 22, reserveMaxSelf = 19;
     /** 本番の予約で、届かない時に立ち位置を知らせる間隔（tick）と、探す範囲（頭の周り何ブロック）。 */
     public int standReportTicks = 20, reserveStandSearch = 8;
+    /** 立ち位置探しに 1 tick で使ってよい時間（ミリ秒）。越えたら次の tick に続きから探す（1 tick は 50 ミリ秒）。 */
+    public int standBudgetMs = 20;
     /** 頭の予測を何 tick 先まで記録するか。 */
     public int predictMax = 20;
 
