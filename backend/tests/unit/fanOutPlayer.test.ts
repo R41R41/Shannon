@@ -3,7 +3,7 @@
  * its audio takes in every case.
  */
 import { describe, expect, it } from 'vitest';
-import { FanOutPlayer, ModSink, Stereo48kToMono24k, type ModAudioOut } from '../../src/services/discord/voice/fanOutPlayer.js';
+import { FanOutPlayer, MOD_SINK_LEAD_MS, ModSink, Stereo48kToMono24k, type ModAudioOut } from '../../src/services/discord/voice/fanOutPlayer.js';
 import { pcm24kMonoTo48kStereo } from '../../src/services/discord/voice/pcm.js';
 import { SpeechPlayer } from '../../src/services/discord/voice/speechPlayer.js';
 import { FakeAudio, audioMs, sleep, waitFor } from '../helpers/dcVoiceFakes.js';
@@ -40,7 +40,7 @@ describe('ModSink', () => {
   const run = async (ms: number, listeners: string[]) => {
     const out = new Recorder();
     const statuses: Array<{ status: string; at: number }> = [];
-    const sink = new ModSink({ out, playId: 7, listeners, onStatus: status => statuses.push({ status, at: Date.now() }) });
+    const sink = new ModSink({ out, playId: 7, listeners, leadMs: 250, onStatus: status => statuses.push({ status, at: Date.now() }) });
     const startedAt = Date.now();
     sink.begin();
     sink.write(pcm24kMonoTo48kStereo(audioMs(ms, 3)));
@@ -107,6 +107,25 @@ describe('ModSink', () => {
     sink.end();
     await waitFor(() => statuses.includes('idle'), 2_000, 'the end');
     expect(out.totalBytes).toBe(400 * 48);
+  });
+
+  // 11/29: the body's event loop stalled up to 598 ms in a run, longer than the old 250 ms lead, and the owner's client ran dry.
+  it('keeps a second ahead by default, so a body that stalls 0.6 s leaves the client still holding audio', () => {
+    const ahead = (leadMs?: number) => {
+      let now = 0;
+      const out = new Recorder();
+      const sink = new ModSink({ out, playId: 3, listeners: ['a'], now: () => now, tickMs: 1e9, ...(leadMs ? { leadMs } : {}) });
+      sink.begin();
+      sink.write(pcm24kMonoTo48kStereo(audioMs(3_000, 3)));
+      now += 598; // no tick for 598 ms: the client plays what it holds
+      const held = out.totalBytes / 48 - sink.playbackMs;
+      sink.stop();
+      return { sentMs: out.totalBytes / 48, held };
+    };
+    expect(MOD_SINK_LEAD_MS).toBe(1_000);
+    expect(ahead().sentMs).toBe(1_000);
+    expect(ahead().held).toBeGreaterThan(0);
+    expect(ahead(250).held).toBe(0); // the old lead: dry
   });
 });
 
@@ -237,7 +256,7 @@ describe('quieter while it plays (SpeechPlayer.duck through the fan-out)', () =>
   it('ModSink scales what it sends from now on and gives it back at once; what was sent stays as it was', async () => {
     const out = new Keeper();
     out.ids = ['a'];
-    const sink = new ModSink({ out, playId: 1, listeners: ['a'] });
+    const sink = new ModSink({ out, playId: 1, listeners: ['a'], leadMs: 250 });
     sink.begin();
     sink.write(pcm24kMonoTo48kStereo(audioMs(1_000, 8_000)));
     await sleep(30);

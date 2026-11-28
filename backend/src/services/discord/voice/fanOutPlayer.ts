@@ -70,6 +70,14 @@ export interface ModSinkOptions {
 }
 
 /**
+ * How far ahead of the client the audio is sent by default. The sink sends on a 20 ms timer, so whenever the body's event loop stalls longer
+ * than this the client plays everything it holds and its voice breaks up. 11/29 run (Sonnet, from scratch): in 7 of 33 minutes the loop stalled
+ * more than 250 ms (at most 598 ms), and the owner's client logged playbacks that ran dry right before he had to stop the voice by hand. A cut
+ * (`stop`) still flushes the client at once; only a volume change (`setVolume`) reaches what is already sent up to this much later.
+ */
+export const MOD_SINK_LEAD_MS = 1_000;
+
+/**
  * One playback to the mod. A simulated client keeps the position: it plays in real time while it has audio, waits to collect `prebufferMs`
  * after it ran dry, and the sink keeps `leadMs` ahead of it. The position stands in for Discord's `playbackDuration`.
  */
@@ -97,7 +105,7 @@ export class ModSink {
 
   constructor(private readonly options: ModSinkOptions) {
     this.now = options.now ?? Date.now;
-    this.leadMs = options.leadMs ?? 250;
+    this.leadMs = options.leadMs ?? MOD_SINK_LEAD_MS;
     this.prebufferMs = options.prebufferMs ?? 150;
     this.chunkBytes = (options.chunkMs ?? 50) * BYTES_PER_MS_24K_MONO;
   }
