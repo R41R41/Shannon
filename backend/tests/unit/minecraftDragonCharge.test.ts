@@ -60,7 +60,8 @@ describe('a dragon in flight that comes at the body is a hazard (19th and 20th r
     const once = fixture();
     once.dragon.position = new Vec3(-20, 66.5, 0.5);
     expect(dragonHazards(once.bot, { now: 1000, flight: true }).length).toBe(0);
-    const wide = fixture();
+    // circling (0) keeps the straight line; a charge (8) turns at the body wherever it stands, which minecraftDragonStandoff.test.ts reads
+    const wide = fixture(0);
     wide.bot.entity.position = new Vec3(0.5, 64, 16.5);
     expect(seen(wide.bot, wide.dragon, new Vec3(-40, 66.5, 0.5)).length).toBe(0);
   });
