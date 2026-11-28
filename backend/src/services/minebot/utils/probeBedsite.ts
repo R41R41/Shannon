@@ -32,7 +32,9 @@ export async function probeBedsite(given: any, target: unknown) {
       const r = world.compute(search, 2);
       if (r.done) {
         const site = r.value;
-        if (!site) return refused('no_layout_within_twelve');
+        if (!site) return { ...refused('no_layout_within_twelve'),
+          text: `bedsite no_layout_within_twelve（黒曜石の予算 ${Math.min(12, obsidian)}、持つ数 ${obsidian}。12 は距離でなく予算の上限。竜の進入の向きの前側で、この予算で組める配置が無い。居場所を動かしても変わらず、黒曜石が多いほど出やすい）`,
+          obsidianBudget: Math.min(12, obsidian), availableObsidian: obsidian };
         // The head is shown four layouts, but every ring pillow is remembered: the seated train picks the one nearest the seated head.
         const options = site.options.slice(0, 4);
         const cells = [...new Map([...site.footing, ...site.screen].map(p => [`${p.x},${p.y},${p.z}`, p])).values()];
@@ -57,7 +59,8 @@ export async function probeBedsite(given: any, target: unknown) {
           }
           world.rememberSite(id, { ...layout, screen: [...physical.values()] }, landingTarget);
         }
-        return { ...base, text: `bedsite 新設黒曜石${newObsidian}/${Math.min(12, available)}、配置${options.length}。施工・移動・起爆は頭が別々に頼む`, ready: true,
+        return { ...base, text: `bedsite 新設黒曜石${newObsidian}/${Math.min(12, available)}、配置${options.length}。施工・移動・起爆は頭が別々に頼む。起爆は stand から 1m 以内（go range=0.5）が要る`, ready: true,
+          phase2Ticks: receipt.history.at(-1)!.tick - receipt.history[0].tick,
           target: `#${id}`, approach, observedTick: world.tick(), landingTarget, stand: site.stand, staging: site.staging,
           footing: site.footing, screen: site.screen, newObsidian, availableObsidian: available,
           options: details.map(({ layout: { foot, head, region }, extra, count }) => ({ foot, head, supports: extra, newObsidian: count, ...(region ? { region } : {}) })),

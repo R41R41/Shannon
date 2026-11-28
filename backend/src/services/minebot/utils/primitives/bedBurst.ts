@@ -54,7 +54,9 @@ export async function bedBurst(ctx: StepContext, args: BedBurstArgs): Promise<St
   const target = centre && dragonLandingTarget(centre, minY, maxY, read);
   if (!target) return { ok: false, reason: 'landing_target_unread', text: 'bed_burst: 泉の中央列が未観測' };
   const layout = world.site(id, foot, head);
-  if (!layout || distance(layout.stand, stand) > 1) return { ok: false, reason: 'landing_layout_unobserved', text: 'bed_burst: この進入のbedsiteで読んだ配置と立場が必要' };
+  if (!layout) return { ok: false, reason: 'landing_layout_unobserved', text: 'bed_burst: この進入のbedsiteで読んだ配置が無い（at が bedsite の options と違う、または別の進入）' };
+  const away = distance(layout.stand, stand);
+  if (away > 1) return { ok: false, reason: 'landing_layout_unobserved', text: `bed_burst: 立っている所が bedsite の stand (${layout.stand.x},${layout.stand.y},${layout.stand.z}) から ${(Math.round(away * 10) / 10)}m 離れている（1m 以内が要る）。stand へ go range=0.5 で寄ってからやり直す` };
   if (!layout.landingTarget || distance(layout.landingTarget, target) > 1e-6) return result(0, 'landing_target_changed');
   let traceTick = -1; const traceKeys = new Set<string>();
   let lastSelf: (NonNullable<Parameters<typeof landingBedRefusalSearch>[7]>['self'] & { tick: number; actor: P3 }) | null = null;

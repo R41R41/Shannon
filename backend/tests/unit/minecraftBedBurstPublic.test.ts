@@ -156,7 +156,7 @@ describe('one approach, evidence and retreat through the public act dispatcher',
   it('refuses an absent blueprint or a different stand even when foot/head are the same', async () => {
     vi.useFakeTimers(); const f = fixture();
     const layout = f.world.site(17, foot, head)!; f.phase(2); f.world.rememberSite(17, { ...layout, stand: { x: 15, y: 62, z: 6 } }, { x: .5, y: 64, z: .5 }); f.phase(3);
-    const run = f.run(); await flush(); expect(JSON.parse((await run).result).reason).toBe('landing_layout_unobserved'); expect(f.writes).toEqual([]); f.world.stop();
+    const run = f.run(); await flush(); const out = JSON.parse((await run).result); expect(out.reason).toBe('landing_layout_unobserved'); expect(out.text).toMatch(/stand \(15,62,6\) から [0-9.]+m 離れている.*range=0\.5/u); expect(f.writes).toEqual([]); f.world.stop();
   });
   it('freezes arrival at the phase2→3 boundary rather than accepting a late arrival', async () => {
     vi.useFakeTimers(); const f = fixture(2); const run = f.run(); await flush(); await f.tick();

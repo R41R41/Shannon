@@ -37,6 +37,7 @@ describe('public read-only bedsite probe with real compact geometry', () => {
     const pending = runProbe(f.bot, { kind: 'bedsite', target: '#17' }); await f.tick(29);
     const reply = await pending, report = JSON.parse(reply.result);
     expect(report).toMatchObject({ kind: 'bedsite', ready: true, availableObsidian: 12 });
+    expect(report.phase2Ticks).toBeGreaterThanOrEqual(11); expect(report.text).toContain('range=0.5');
     expect(report.newObsidian).toBeLessThanOrEqual(12);
     expect(report.options[0].head.y).toBe(target.y - 1);
     expect(report.options[0].foot.z).toBe(report.options[0].head.z);
@@ -59,7 +60,10 @@ describe('public read-only bedsite probe with real compact geometry', () => {
     for (const [stock, loaded] of [[0, true], [12, false]] as const) {
       const f = fixture(stock, loaded); await f.tick(18, true);
       const pending = probeBedsite(f.bot, '#17'); await f.tick(31); const report = await pending;
-      expect(report).toMatchObject({ ready: false }); expect(f.write).not.toHaveBeenCalled(); f.world.stop();
+      expect(report).toMatchObject({ ready: false }); expect(f.write).not.toHaveBeenCalled();
+      if (stock === 0) expect(report).toMatchObject({ code: 'no_layout_within_twelve', availableObsidian: 0, obsidianBudget: 0 });
+      if (stock === 0) expect(report.text).toContain('距離でなく予算');
+      f.world.stop();
     }
   });
   it('requires an exact target and current approach instead of choosing a dragon or waiting for a later landing', async () => {
