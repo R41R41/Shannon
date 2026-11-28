@@ -89,7 +89,7 @@ it('keeps out of where a fireball in the air is going to land, and of the cloud 
   expect(pendingCloudZones(s.bot)).toHaveLength(1);
   expect(pendingCloudZones(s.bot)).toHaveLength(1);
   expect(movesFrom(s, 4)).not.toContain('5,19,0');
-  const found = dragonHazards(s.bot, { now: Date.now() });
+  const found = dragonHazards(s.bot, { now: Date.now(), along: [{ x: 8.5, y: 19, z: 0.5 }] });   // a place on the way near the landing
   expect(found.some(h => h.kind === 'breath' && h.pending)).toBe(true);
 });
 
