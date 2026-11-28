@@ -261,7 +261,7 @@ describe('a reflex that takes the body (11/28): the booking waits for it and goe
     const error: any = await run.catch(e => e);
     expect(error).toBeInstanceOf(StepStopped);
     expect(error.name).toBe('StepStopped');
-    expect(error.summary).toMatch(/反射のため止まった。残りは 4 回・あと約 [0-9]+ 秒。体は反射が終わった後に自分で見張りへ戻る/u);
+    expect(error.summary).toMatch(/反射のため止まった。残りは 4 回・あと約 [0-9]+ 秒。この予約だけの命令なら、体は反射が終わった後にその場で見張りを再開する/u);
     expect(error.progress).toEqual({ unit: 'item', done: 0, left: 4 });
     expect(suspendedBedReserve(f.bot)).toMatchObject({ left: 4, fired: 0 });
     dropBedReserve(f.bot);
@@ -308,6 +308,39 @@ describe('a reflex that takes the body (11/28): the booking waits for it and goe
     dropBedReserve(f.bot);
   });
 
+  it('a burst that could not see its explosions (goal unknown) is told as "not confirmed, the beds may have been used", with the beds the pack lost; a burst that really fired none is told as none', async () => {
+    const f = fixture(2); wire(); mocks.receipt.current = { approach: 1, history: farHistory, uses: 0, lastUse: null };
+    let beds = 9; f.bot.inventory.items = () => [{ name: 'red_bed', count: beds }, { name: 'obsidian', count: 12 }];
+    mocks.burst.mockImplementationOnce(async () => { calls.push('bed_burst'); beds = 7; return { ok: false, goal: 'unknown', code: 'unknown', reason: 'unknown', text: 'ベッド爆破: 爆発を確かめられたのは 0 回', progress: { unit: 'item', done: 0, left: null } }; });
+    const out = await bedReserve(f.ctx as any, { count: 3, seconds: 2 });
+    expect(out.text).toMatch(/爆発を確かめられなかった。ベッドは使われたかもしれない（持ち物のベッドは 2 個減った/u);
+    expect(out.text).not.toMatch(/1 個も爆発しなかった/u);
+    expect(out.text).toMatch(/撃った回数 0/u);
+    const g = fixture(2); wire(); mocks.receipt.current = { approach: 1, history: farHistory, uses: 0, lastUse: null };
+    mocks.burst.mockImplementationOnce(async () => ({ ok: false, code: 'landing_target_changed', reason: 'landing_target_changed', text: 'ベッド爆破: 爆発を確かめられたのは 0 回', progress: { unit: 'item', done: 0, left: null } }));
+    const none = await bedReserve(g.ctx as any, { count: 3, seconds: 2 });
+    expect(none.text).toMatch(/ベッドは 1 個も爆発しなかった（持ち物のベッドは減らなかった）/u);
+  });
+
+  it('the mark of a resume that nobody used runs out: a later, new booking is then a new one, and a mark used at once still resumes', async () => {
+    vi.useFakeTimers();
+    try {
+      const f = fixture(0); wire(); const control = new AbortController();
+      const first = bedReserve({ ...f.ctx, stop: control.signal } as any, { count: 4, seconds: 60 });
+      await vi.advanceTimersByTimeAsync(200);
+      control.abort('interrupted_by_reflex');
+      await first.catch(() => undefined);
+      expect(resumeBedReserve(f.bot)).toBe(true);
+      await vi.advanceTimersByTimeAsync(11_000); // the act never began
+      f.ctx.deadline = Date.now() + 20_000;
+      const second = bedReserve(f.ctx as any, { count: 2, seconds: 5 });
+      await vi.advanceTimersByTimeAsync(6_000);
+      const out = await second;
+      expect(out.text).toMatch(/予約は 2 回まで/u); // its own count, not the cut booking's 4
+      expect(out.text).not.toMatch(/反射が体を動かしたのは/u);
+    } finally { vi.useRealTimers(); }
+  });
+
   it('a stop that is not a reflex (a cancel by the head, stopIf, a hit) ends the booking: nothing is kept', async () => {
     for (const reason of ['cancelled', 'stop_if_hp', 'damage_taken']) {
       const f = fixture(0); const control = new AbortController();
@@ -315,7 +348,10 @@ describe('a reflex that takes the body (11/28): the booking waits for it and goe
       await settle(150);
       control.abort(reason);
       const error: any = await run.catch(e => e);
-      expect(error.summary).toBeUndefined();
+      // the booking ends, and the head is told why in plain words (not the act's code)
+      expect(error.summary).toMatch(/予約は.*ので終わった。撃った回数 0/u);
+      expect(error.summary).toMatch(reason === 'damage_taken' ? /被弾で体力が 4 以上減った/u : reason === 'stop_if_hp' ? /体力が、頭の決めた止める線を下回った/u : /命令が取り消された/u);
+      expect(error.summary).not.toMatch(/damage_taken|stop_if_hp|cancelled/u);
       expect(suspendedBedReserve(f.bot)).toBeNull();
       expect(resumeBedReserve(f.bot)).toBe(false);
     }

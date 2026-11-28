@@ -35,7 +35,7 @@ import { installLife, type LifeKeeper } from '../../utils/life.js';
 import { freeSlots } from '../../utils/primitives/common.js';
 import { findEntity, isDying } from '../../utils/primitives/use.js';
 import { endermanStuckAway } from '../../utils/primitives/fight.js';
-import { dropBedReserve, resumeBedReserve, suspendedBedReserve } from '../../utils/primitives/bedReserve.js';
+import { bedReserveNotResumedWhy, dropBedReserve, resumeBedReserve, suspendedBedReserve } from '../../utils/primitives/bedReserve.js';
 import { FIGHT_THREAT_RANGE_M } from './bodyQueue.js';
 import { deathLedgerOf } from '../../utils/deathLedger.js';
 import { lapseOf, madenessOf, type BodyNow, type Lapse } from './lapse.js';
@@ -567,23 +567,28 @@ export class NativeCommonFcaBody implements CommonFcaActuator {
       // bed_reserve (11/28, the 21st run): the act whose only hand is the booking was cut by a reflex (the lease of the reflex ends every action). The booking is kept by the hand with what is left of it;
       // here the body waits for the reflex to let go (the same wait a command gets, `afterReflex`) and starts the act again, so that the burst does not depend on the head's next turn (4 to 11 seconds).
       // The head gets the one receipt of the last run, with the count of the stops and the waits in its first words.
-      let bedWaits = 0, bedWaitedMs = 0;
+      let bedWaits = 0, bedWaitedMs = 0, bedNotResumed = '';
       if (capability === 'act' && !readOnly && isBedReserveOnly(args)) {
+        // Why a cut booking was not started again, in plain words (the head reads it where the receipt tells of the stop).
         while (!result.success && !signal.aborted && bedWaits < BED_RESUME_MAX) {
           const left = suspendedBedReserve(this.bot);
-          if (!left) break;
+          if (!left) { bedNotResumed = bedReserveNotResumedWhy(this.bot) ?? ''; break; }
           const waited = await this.afterReflex(signal, deadline);
-          if (waited && waited.outcome !== 'free') break;
+          if (waited && waited.outcome !== 'free') { bedNotResumed = waited.outcome === 'late' ? '反射が放されるのを待ったが、命令の残り時間に間に合わなかったため' : '命令が取り消されたため'; break; }
           if (waited) bedWaitedMs += waited.ms;
           const remaining = Math.min(limit, deadline - this.now());
-          if (signal.aborted || remaining < 5_000 || !suspendedBedReserve(this.bot) || !resumeBedReserve(this.bot)) break;
+          if (signal.aborted) { bedNotResumed = '命令が取り消されたため'; break; }
+          if (remaining < 5_000) { bedNotResumed = '命令の残り時間が 5 秒に満たないため'; break; }
+          if (!suspendedBedReserve(this.bot) || !resumeBedReserve(this.bot)) { bedNotResumed = bedReserveNotResumedWhy(this.bot) ?? '予約がもう残っていなかったため'; break; }
           bedWaits++;
           result = await runAct(remaining);
         }
+        if (!result.success && !signal.aborted && bedWaits >= BED_RESUME_MAX && suspendedBedReserve(this.bot)) bedNotResumed = `反射が ${BED_RESUME_MAX} 回続けて入ったため`;
         // A booking that is left cut (no time, the command ended, the reflex came again and again) is forgotten: the head books again from what the receipt says is left.
         dropBedReserve(this.bot);
       }
       if (bedWaits > 0) lead = [lead, `ベッド爆破の予約が反射のため ${bedWaits} 回止まり、そのたびに反射が放された後で体が再開した（反射を待った時間は合わせて ${(bedWaitedMs / 1000).toFixed(1)}秒）`].filter(Boolean).join('。');
+      if (bedNotResumed) lead = [lead, `ベッド爆破の予約は、${bedNotResumed}、再開しないで捨てた（残りが要るなら、頭がこの残りで予約し直す）`].filter(Boolean).join('。');
       const trace = (result as { execution?: { lockAt?: number; firstMotorAt?: number; motorOps?: number } }).execution;
       if (trace?.lockAt) timing.lockAt = new Date(trace.lockAt).toISOString();
       if (trace?.firstMotorAt) timing.firstMotorAt = new Date(trace.firstMotorAt).toISOString();

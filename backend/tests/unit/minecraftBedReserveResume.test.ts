@@ -19,6 +19,7 @@ vi.mock('../../src/services/minebot/utils/primitives/bedReserve.js', async () =>
     cancelBedReserve: vi.fn(() => ({ ok: true, text: 'x' })),
     suspendedBedReserve: vi.fn(() => held.suspended ? { left: 3, fired: 0, leftSeconds: 100 } : null),
     resumeBedReserve: vi.fn(() => { if (!held.suspended) return false; held.resumed += 1; return true; }),
+    bedReserveNotResumedWhy: vi.fn(() => null),
     dropBedReserve: vi.fn(() => { held.suspended = false; held.dropped += 1; }),
   };
 });
@@ -69,6 +70,7 @@ describe('the booking is started again by the body after a reflex (bed_reserve a
     expect(held.dropped).toBeGreaterThanOrEqual(1);
     expect(held.suspended).toBe(false);
     expect(receipt.outcome).toBe('failed');
+    expect(JSON.parse(receipt.result!).afterReflex).toMatch(/ベッド爆破の予約は、反射が 6 回続けて入ったため、再開しないで捨てた/u);
     await stop();
   }, 40_000);
 

@@ -28,6 +28,8 @@ const PER_APPROACH_MAX = 5;
 const ATTEMPTS_PER_APPROACH = 3;
 /** A booking with less time left than this is not started again after a reflex (a descent cannot be made in it). */
 const MIN_RESUME_MS = 8000;
+/** The mark the body puts on a cut booking just before it starts the act again holds this long: a mark that nobody used (the act never began) must not turn a later, new booking into a resumed one. */
+const RESUME_MARK_MS = 10_000;
 
 interface Window { n: number; result: 'fired' | 'skipped' | 'failed'; text: string }
 /**
@@ -37,7 +39,7 @@ interface Window { n: number; result: 'fired' | 'skipped' | 'failed'; text: stri
 interface Reservation {
   count: number; fired: number; windows: Window[]; cancelled: boolean; startedAt: number; until: number;
   handled: Set<string>; attempts: Map<string, number>; home: { x: number; y: number; z: number } | null;
-  healthAtStart: number | null; lastHealth: number | null; suspended: boolean; resuming: boolean; resumes: number;
+  healthAtStart: number | null; lastHealth: number | null; suspended: boolean; resumeBy: number; resumes: number;
 }
 const reservations = new WeakMap<object, Reservation>();
 /** The stops that mean a reflex has the body (the act's own codes for it): the booking waits for it. Every other stop (the head's cancel, the time, stopIf, a hit) ends the booking. */
@@ -60,6 +62,29 @@ function bedsiteWhy(code: string, text: string): string {
     case 'computation_budget': return '配置の計算が時間内に終わらなかった';
     default: return `ベッドの置き場所を読めなかった（${code}）`;
   }
+}
+
+/** Why the act stopped a booking that is not kept, in plain words (a reason the sentence goes on from: "...ので終わった"). */
+function stopWords(why: string): string {
+  switch (why) {
+    case 'damage_taken': return '被弾で体力が 4 以上減った';
+    case 'stop_if_hp': return '体力が、頭の決めた止める線を下回った';
+    case 'stop_if_hostile': return '頭の決めた止める条件にある敵が近づいた';
+    case 'cancelled': return '命令が取り消された';
+    case 'died': return '体が死んだ';
+    case 'dimension_changed': return '次元が変わった';
+    default: return '外から止められた';
+  }
+}
+
+/** Why a cut booking will not be started again, in plain words, or null when nothing of this kind holds (the body writes it where the booking ends). */
+export function bedReserveNotResumedWhy(bot: any): string | null {
+  const held = reservations.get(nativeActionHost(bot) as object);
+  if (!held?.suspended) return null;
+  if (held.cancelled) return '取り消されたため';
+  if (held.fired >= held.count) return '予約した回数を撃ち切ったため';
+  if (held.until - Date.now() < MIN_RESUME_MS) return `残りが ${Math.floor(MIN_RESUME_MS / 1000)} 秒に満たず、再開しても竜の降下に間に合わないため`;
+  return null;
 }
 
 /** Cancels the reservation of this body, if one is running (the hand `bed_reserve` with `on: false`): its loop ends at its next look. */
@@ -86,7 +111,7 @@ export function suspendedBedReserve(bot: any): { left: number; fired: number; le
 export function resumeBedReserve(bot: any): boolean {
   const held = reservations.get(nativeActionHost(bot) as object);
   if (!held?.suspended || held.cancelled) return false;
-  held.resuming = true; held.resumes += 1;
+  held.resumeBy = Date.now() + RESUME_MARK_MS; held.resumes += 1;
   return true;
 }
 
@@ -104,7 +129,7 @@ export async function bedReserve(ctx: StepContext, args: BedReserveArgs): Promis
   const kept = reservations.get(host);
   let resumed = false;
   if (kept) {
-    if (kept.suspended && kept.resuming && !kept.cancelled && Date.now() < kept.until) resumed = true;
+    if (kept.suspended && Date.now() < kept.resumeBy && !kept.cancelled && Date.now() < kept.until) resumed = true;
     else if (kept.suspended) reservations.delete(host);
     else return { ok: false, reason: 'already_reserved', text: 'ベッド爆破の予約は、すでに動いている（取り消してから出し直す）' };
   }
@@ -114,8 +139,8 @@ export async function bedReserve(ctx: StepContext, args: BedReserveArgs): Promis
   const dragonAtStart = endDragonOf(host);
   const healthNow = dragonAtStart ? entityHealth(host, dragonAtStart) : null;
   const state: Reservation = resumed ? kept! : { count, fired: 0, windows: [], cancelled: false, startedAt: Date.now(), until: Date.now() + seconds * 1000,
-    handled: new Set(), attempts: new Map(), home: feetCell(host), healthAtStart: healthNow, lastHealth: healthNow, suspended: false, resuming: false, resumes: 0 };
-  state.suspended = false; state.resuming = false;
+    handled: new Set(), attempts: new Map(), home: feetCell(host), healthAtStart: healthNow, lastHealth: healthNow, suspended: false, resumeBy: 0, resumes: 0 };
+  state.suspended = false; state.resumeBy = 0;
   reservations.set(host, state);
   const until = Math.min(ctx.deadline - 3000, state.until);
   const home = state.home;
@@ -129,7 +154,7 @@ export async function bedReserve(ctx: StepContext, args: BedReserveArgs): Promis
 
   const summary = (ending: string): string => {
     const lines = [`ベッド爆破の予約は${ending}。撃った回数 ${state.fired}（予約は ${state.count} 回まで）`];
-    if (state.resumes > 0) lines.push(`途中で反射が体を動かしたのは ${state.resumes} 回。そのたびに予約は止まり、反射が終わった後に体が見張りへ戻った`);
+    if (state.resumes > 0) lines.push(`途中で反射が体を動かしたのは ${state.resumes} 回。そのたびに予約は止まり、反射が終わった後に、体がその場で見張りを再開した`);
     if (healthAtStart !== null && lastHealth !== null) lines.push(`竜の体力は ${healthAtStart} から ${lastHealth} になった（${round1(healthAtStart - lastHealth)} 減った）`);
     const fired = state.windows.filter(w => w.result === 'fired').length, skipped = state.windows.filter(w => w.result !== 'fired');
     if (fired) lines.push(`撃った降下 ${fired} 回: ${state.windows.filter(w => w.result === 'fired').map(w => w.text).join('。')}`);
@@ -178,13 +203,19 @@ export async function bedReserve(ctx: StepContext, args: BedReserveArgs): Promis
   } catch (error) {
     if (error instanceof StepStopped) {
       // A reflex has the body: the act ends (its lease is cut), but the booking is kept with what is left of it, and the body starts the act again when the reflex lets go.
-      const worth = isReflexStop(error.why) && !state.cancelled && state.fired < state.count && Date.now() < state.until - MIN_RESUME_MS;
+      const reflex = isReflexStop(error.why);
+      const worth = reflex && !state.cancelled && state.fired < state.count && Date.now() < state.until - MIN_RESUME_MS;
       if (worth) {
         state.suspended = true; state.lastHealth = lastHealth;
         const leftSeconds = Math.max(0, Math.floor((state.until - Date.now()) / 1000));
-        throw Object.assign(new HandCut(error.why, `ベッド爆破の予約は反射のため止まった。残りは ${state.count - state.fired} 回・あと約 ${leftSeconds} 秒。体は反射が終わった後に自分で見張りへ戻る（戻れなかった時は、この残りで予約し直す）`), { progress: progress() });
+        throw Object.assign(new HandCut(error.why, `ベッド爆破の予約は反射のため止まった。残りは ${state.count - state.fired} 回・あと約 ${leftSeconds} 秒。この予約だけの命令なら、体は反射が終わった後にその場で見張りを再開する（再開できなかった時は、その理由をこの後に書く。この残りで予約し直せる）`), { progress: progress() });
       }
-      throw Object.assign(error, { progress: progress() });
+      // The booking ends here: the head is told why, in plain words, together with what was done.
+      const ending = state.cancelled ? '取り消されて終わった'
+        : state.fired >= state.count ? '予約した回数を撃ち切って終わった'
+        : reflex ? `反射が体を動かし、残りが ${Math.floor(MIN_RESUME_MS / 1000)} 秒に満たないため、再開しても降下に間に合わないので終わった`
+        : `${stopWords(String(error.why))}ので終わった`;
+      throw Object.assign(new HandCut(error.why, summary(ending)), { progress: progress() });
     }
     throw error;
   } finally { if (!state.suspended) reservations.delete(host); }
@@ -244,8 +275,10 @@ async function oneApproach(ctx: StepContext, host: any, id: number, want: number
     if (!laid.ok) { stoppedAbove(); return { result: 'failed', text: `遮蔽の黒曜石を置く途中で止まった（${laid.text}）`, fired: 0 }; }
   }
   const at = [option.foot, option.head].map((p: P3) => ({ x: p.x, y: p.y, z: p.z }));
+  const bedsBefore = countOf(host, /_bed$/u);
   const burst = await bedBurst(ctx, { at, target, count: want, seconds: Math.max(1, Math.min(50, Math.floor((until - Date.now()) / 1000))) });
   const done = typeof burst.progress?.done === 'number' ? burst.progress.done : 0;
+  const used = Math.max(0, bedsBefore - countOf(host, /_bed$/u));
   const health = dragon ? entityHealth(host, dragon) : null;
   const heldBy = burst.ok ? '' : `（${burst.text}）`;
   // 4. back to where the body waited, unless the dragon's own reach is there (go keeps clear of it and says so)
@@ -258,7 +291,10 @@ async function oneApproach(ctx: StepContext, host: any, id: number, want: number
     }
   }
   const why = bedBurstStopWords(String(burst.code ?? burst.reason ?? 'unknown'));
+  // What the beds took from the pack is told apart from what was seen to explode: a use whose end could not be seen (goal 'unknown') may have happened.
+  const usedWords = used > 0 ? `持ち物のベッドは ${used} 個減った` : '持ち物のベッドは減らなかった';
   const aftermath = `ベッド ${done} 個が爆発${health !== null ? `、竜の体力は ${health}` : ''}。撃つのを止めた理由は、${why}`;
-  if (done > 0) return { result: 'fired', text: `${aftermath}${back}`, fired: done };
-  return { result: 'failed', text: `ベッドは 1 個も爆発しなかった${heldBy}${back}`, fired: 0 };
+  if (done > 0) return { result: 'fired', text: `${aftermath}。${usedWords}${used > done ? '（爆発を確かめられなかった分もあるかもしれない）' : ''}${back}`, fired: done };
+  if (burst.goal === 'unknown') return { result: 'failed', text: `爆発を確かめられなかった。ベッドは使われたかもしれない（${usedWords}。その後の持ち物で分かる）${heldBy}${back}`, fired: 0 };
+  return { result: 'failed', text: `ベッドは 1 個も爆発しなかった（${usedWords}）${heldBy}${back}`, fired: 0 };
 }
