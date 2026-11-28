@@ -277,3 +277,46 @@ export function cloudZoneAtCell(zones: ReadonlyArray<{ centre: P3; radius: numbe
   }
   return null;
 }
+
+/** A round cloud as a route search wants it: where it is and how far it reaches. */
+export interface CloudZone { centre: P3; radius: number }
+
+/**
+ * The breath that is about to lie in the world, for a route search (the End only): where each fireball in sight is going to land, where one that has just gone from sight came down
+ * (its cloud is not among the client's entities for a few ticks), each as a cloud of the smallest size. It only reads: `landedFireballs` writes down what it has seen for the floor
+ * reflex's own look, and a route search that called it would take the landings away from the reflex. Where the real cloud already lies at a landing, the real one is the zone.
+ */
+export function pendingCloudZones(bot: any, now = Date.now()): CloudZone[] {
+  if (!isEnd(bot)) return [];
+  try {
+    const read = bodyReader(bot);
+    const clouds = breathCloudsOf(bot);
+    const impacts: P3[] = [];
+    const present = new Set<number>();
+    for (const ball of fireballsOf(bot)) {
+      present.add(ball.id);
+      const path = fireballPath(read, ball, FIREBALL_TICKS);
+      if (path.impact) impacts.push(path.impact);
+    }
+    // A ball the reflex last saw and that is gone now, before the reflex has written the landing down.
+    for (const [id, was] of flights.get(bot) ?? []) if (!present.has(id) && was.impact && now - was.at <= 1000) impacts.push(was.impact);
+    for (const entry of landings.get(bot) ?? []) if (now - entry.at <= LANDING_HOLD_MS) impacts.push(entry.impact);
+    const zones: CloudZone[] = [];
+    for (const impact of impacts) {
+      if (clouds.some(cloud => Math.hypot(cloud.position.x - impact.x, cloud.position.z - impact.z) <= 4)) continue;
+      if (zones.some(zone => Math.hypot(zone.centre.x - impact.x, zone.centre.z - impact.z) <= 1)) continue;
+      zones.push({ centre: { x: impact.x, y: impact.y, z: impact.z }, radius: BREATH_RADIUS_MIN });
+    }
+    return zones;
+  } catch { return []; }
+}
+
+/**
+ * Every cloud a walk keeps out of: the breath that lies and the breath that is about to (a fireball's landing). A cloud that already reaches the body is left out: the way out
+ * of it is the first thing to find, and the other clouds, the perch and the landing stay shut (the 24th run's finding: a body in one cloud had every other cloud dropped).
+ */
+export function cloudsToAvoid(bot: any, now = Date.now()): CloudZone[] {
+  const zones = [...lyingCloudZones(bot), ...pendingCloudZones(bot, now)];
+  const feet = bot.entity?.position as P3 | undefined;
+  return feet ? zones.filter(zone => !cloudReaches(zone.centre, zone.radius, feet, 0)) : zones;
+}
