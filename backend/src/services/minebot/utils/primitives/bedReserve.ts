@@ -39,7 +39,7 @@ function bedsiteWhy(code: string, text: string): string {
     case 'packet_history_pending': return '竜の動きをまだ十分に見られなかった';
     case 'current_phase2_required': return '読もうとした時には、竜はもう降りる途中ではなかった';
     case 'landing_target_unread': return '止まり木の中央の列がまだ読み込まれていない';
-    case 'no_layout_within_twelve': return `今の黒曜石の数では、ベッドを置ける配置を組めなかった（${text.replace(/^bedsite no_layout_within_twelve（?/u, '').replace(/）$/u, '')}）`;
+    case 'no_layout_within_twelve': return `今の黒曜石の数では、ベッドを置ける配置を組めなかった（${String(text).replace(/^bedsite を読めなかった。/u, '')}）`;
     case 'materials_changed': return '読んでいる間に黒曜石の数が減り、配置が組めなくなった';
     case 'approach_changed': return '読んでいる間に竜が降りる進入が変わった';
     case 'computation_budget': return '配置の計算が時間内に終わらなかった';

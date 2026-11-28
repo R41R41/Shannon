@@ -42,7 +42,7 @@ export async function bedBurst(ctx: StepContext, args: BedBurstArgs): Promise<St
   let diagnostic: (stage: string, code: string, extra?: () => Record<string, unknown>) => void = () => {};
   const result = (done: number, code: string, unknown = false): StepOutcome => { diagnostic('finish', code, () => ({ done, changedBy, refusal: lastHazard, seatedWhy: { ...seatedWhy } })); return { ok: true, ...(unknown ? { goal: 'unknown' as const } : {}), code,
     text: `ベッド爆破: 爆発を確かめられたのは ${done} 回（頼まれたのは最大 ${args.count} 回）。止まった理由: ${bedBurstStopWords(code)}`, at: args.at[1], progress: { unit: 'item', done, left: null } }; };
-  if (!isEnd(host) || dragon?.name !== 'ender_dragon' || ![2, 3].includes(startPhase ?? -1)) return { ok: false, reason: 'not_this_landing', text: 'bed_burst: 指定の竜の現在の進入2/3ではない' };
+  if (!isEnd(host) || dragon?.name !== 'ender_dragon' || ![2, 3].includes(startPhase ?? -1)) return { ok: false, reason: 'not_this_landing', text: 'bed_burst: 指定した竜は今、降りてくる途中（phase 2）でも着陸の途中（phase 3）でもない。だから起爆できない' };
   if (host.version !== '1.21.11') return { ok: false, reason: 'unsupported_bed_protocol', text: 'bed_burst: 1.21.11で検証された送信形式が必要' };
   const world = bedBurstWorld(host), receipt = world.dragon(id)!;
   const epoch = world.epoch(), entity = host.entity, dimension = host.game.dimension, life = lifeOf(host)?.view();
@@ -52,7 +52,7 @@ export async function bedBurst(ctx: StepContext, args: BedBurstArgs): Promise<St
   const centre = fountainOf(host);
   const minY = host.game.minY ?? 0, maxY = minY + (host.game.height ?? 256) - 1;
   const target = centre && dragonLandingTarget(centre, minY, maxY, read);
-  if (!target) return { ok: false, reason: 'landing_target_unread', text: 'bed_burst: 泉の中央列が未観測' };
+  if (!target) return { ok: false, reason: 'landing_target_unread', text: 'bed_burst: 竜が降りる場所（エンドの中央の噴水）の中心の列が、まだ見えていない' };
   const layout = world.site(id, foot, head);
   if (!layout) return { ok: false, reason: 'landing_layout_unobserved', text: 'bed_burst: この進入のbedsiteで読んだ配置が無い（at が bedsite の options と違う、または別の進入）' };
   const away = distance(layout.stand, stand);

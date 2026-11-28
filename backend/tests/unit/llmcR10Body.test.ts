@@ -234,7 +234,7 @@ describe('B1: the line hand (a block on the shooters\' line when no step, no sea
     expect(bot.__dug).toEqual([]);
     expect(bot.__placed).toHaveLength(2);
     expect(lines).toHaveLength(2);
-    expect(lines[0]).toMatch(/線上の \(0,6[45],[12]\) を cobblestone で塞いだ（見える線 2→1）。まだ見えている: piglin #71 下1・/u);
+    expect(lines[0]).toMatch(/線上の \(0,6[45],[12]\) を cobblestone で塞いだ（敵から体が見える向きが 2 か所から 1 か所に減る）。まだ見えている: piglin #71 下1・/u);
     expect(lines[1]).toMatch(/線上の \(0,6[45],[12]\) を cobblestone で塞いだ。射線が切れた/u);
     expect(sees(bot, piglin)).toBe(false);
   });

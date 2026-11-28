@@ -9,7 +9,17 @@ import type { P3 } from './dragonParts.js';
 /** Bounded read of today's loaded cells and current phase2 packets. No movement, placement, future trace or chosen combat policy. */
 export async function probeBedsite(given: any, target: unknown) {
   const bot: any = nativeActionHost(given), base = { v: 1 as const, kind: 'bedsite' };
-  const refused = (code: string) => ({ ...base, text: `bedsite ${code}`, ready: false, code });
+  const refusedWords: Record<string, string> = {
+    exact_dragon_id_required: '竜の ID（#数字）が正しく渡されていないので読めない。target に #竜ID を渡してやり直す',
+    not_in_end: 'エンドの中にいないので読めない',
+    current_phase2_required: '今は読めない。この竜はもう降りる途中（phase 2）ではない。読めるのは、竜が止まり木へ降りてくる途中の間だけ',
+    packet_history_pending: 'まだ読めない。竜の動きの記録が足りない。1 秒ほど後にもう一度読む',
+    landing_target_unread: 'まだ読めない。竜が降りる場所（エンドの中央の噴水）の中心の列が、まだ見えていない',
+    approach_changed: '読んでいる間に竜の動きが変わったので、読み直しが要る。もう一度読む',
+    materials_changed: '読んでいる間に黒曜石の数が減り、組める配置が無くなった。持ち物を確かめてからもう一度読む',
+    computation_budget: '配置の計算が時間内に終わらなかった。もう一度読む',
+  };
+  const refused = (code: string) => ({ ...base, text: `bedsite を読めなかった。${refusedWords[code] ?? code}`, ready: false, code });
   if (typeof target !== 'string' || !/^#(?:0|[1-9][0-9]*)$/u.test(target) || !Number.isSafeInteger(Number(target.slice(1)))) return refused('exact_dragon_id_required');
   if (!isEnd(bot) || !bot._client || !bot.entity?.position) return refused('not_in_end');
   const id = Number(target.slice(1)), world = bedBurstWorld(bot), receipt = world.dragon(id);
@@ -33,7 +43,7 @@ export async function probeBedsite(given: any, target: unknown) {
       if (r.done) {
         const site = r.value;
         if (!site) return { ...refused('no_layout_within_twelve'),
-          text: `bedsite no_layout_within_twelve（黒曜石の予算 ${Math.min(12, obsidian)}、持つ数 ${obsidian}。12 は距離でなく予算の上限。竜の進入の向きの前側で、この予算で組める配置が無い。居場所を動かしても変わらず、黒曜石が多いほど出やすい）`,
+          text: `bedsite を読めなかった。使える黒曜石は ${Math.min(12, obsidian)} 個まで（手持ち ${obsidian} 個。1 回に使うのは最大 12 個）。竜が降りてくる向きの前側に、この数で組めるベッドの置き方が無い。立つ場所を変えても結果は変わらない。黒曜石が多いほど組める置き方が出やすい`,
           obsidianBudget: Math.min(12, obsidian), availableObsidian: obsidian };
         // The head is shown four layouts, but every ring pillow is remembered: the seated train picks the one nearest the seated head.
         const options = site.options.slice(0, 4);

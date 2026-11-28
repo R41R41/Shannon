@@ -149,7 +149,7 @@ describe('run62 #5: groups and heavy melee enemies are defended against at full 
     await vi.advanceTimersByTimeAsync(1000);
     const result = await running;
     expect(result.success).toBe(false);
-    expect(result.result).toMatch(/^not_placed \(1,64,1\) 設置ACK 5\/6/u);
+    expect(result.result).toMatch(/^not_placed \(1,64,1\) 壁のブロックを 6 個置こうとして、置けたと返ったのは 5 個/u);
     expect(blocks.get('1,64,1')).toBeUndefined();
     expect(bot.attack).not.toHaveBeenCalled();
   });
@@ -166,7 +166,7 @@ describe('run62 #5: groups and heavy melee enemies are defended against at full 
     });
     const result = await runMelee(bot, bot, hand!);
     expect(result.success).toBe(false);
-    expect(result.result).toMatch(/^creature_in_cell \(1,65,0\) 設置ACK 1\/6/u);
+    expect(result.result).toMatch(/^creature_in_cell \(1,65,0\) 壁のブロックを 6 個置こうとして、置けたと返ったのは 1 個/u);
     expect(bot.placeBlock).toHaveBeenCalledTimes(1);
     expect(blocks.get('1,65,-1')).toBe('cobblestone');
     expect(bot.attack).not.toHaveBeenCalled();

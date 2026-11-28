@@ -2011,7 +2011,7 @@ export function coverChoice(bot: FloorBody, shooters: CoverShooter[], digs = 0, 
         return { cover: { kind: 'line', cell: found.cell, block: block.name, detail: `線上の ${cellWords(found.cell)} を ${block.name} で塞いだ` }, why: '' };
       }
       partial = found;
-      if (!found) lineWhy = '線上の 1 マスでは見える線が減らない（当てる面が無いか、すでに塞がっている）';
+      if (!found) lineWhy = '線上の 1 マスを塞いでも、敵から体が見える向きの数が減らない（当てる面が無いか、すでに塞がっている）';
     }
   }
   // (b'') Open floor (w1109n): nothing beside or above the cell over the head to set a block against. After the one block on the line (cheaper, and
@@ -2096,19 +2096,19 @@ export function coverChoice(bot: FloorBody, shooters: CoverShooter[], digs = 0, 
         else {
           const count = (at: Vec3, solidAt: typeof closed) => watching.reduce((sum, { entity }) => sum + openSightLines(bot as any, entity as any, at, solidAt), 0);
           const before = count(centreOf(feet), closed), left = count(centreOf(down), afterClosed);
-          if (left >= before) digWhy = `下がっても見える線が減らない（${before}→${left}）`;
+          if (left >= before) digWhy = `下がっても、敵から体が見える向きの数が減らない（下がる前 ${before} か所、下がった後 ${left} か所）`;
           else {
             // Standing across two cells, the other one holds the body up after the dig: the hand centres it in the dug column first (runCover).
             const holds = supportCells(bot, feet.y, closed).length;
             const across = holds > 1 ? `・${holds} マスにまたがって立っていたので真ん中に寄ってから` : '';
-            return { cover: { kind: 'dig', cell: down, detail: `足元を掘って下がった ${cellWords(feet)}（見える線 ${before}→${left}${across}）` }, why: '' };
+            return { cover: { kind: 'dig', cell: down, detail: `足元を掘って下がった ${cellWords(feet)}（敵から体が見える向きが ${before} か所から ${left} か所に減る${across}）` }, why: '' };
           }
         }
       }
     }
   }
   if (partial && block) {
-    return { cover: { kind: 'line', cell: partial.cell, block: block.name, detail: `線上の ${cellWords(partial.cell)} を ${block.name} で塞いだ（見える線 ${partial.before}→${partial.left}）` }, why: '' };
+    return { cover: { kind: 'line', cell: partial.cell, block: block.name, detail: `線上の ${cellWords(partial.cell)} を ${block.name} で塞いだ（敵から体が見える向きが ${partial.before} か所から ${partial.left} か所に減る）` }, why: '' };
   }
   return { cover: null, why: `周り 2 マスに見えない立つ所が無い・${sealWhy}${lineWhy && lineWhy !== sealWhy ? `・${lineWhy}` : ''}${runWhy ? `・${runWhy}` : ''}・${digWhy}` };
 }
@@ -2751,26 +2751,26 @@ async function runMeleeBarrier(bot: FloorBody, port: FloorBody, hand: Extract<Me
     let acked = 0;
     for (const cell of cells) {
       const at = `(${cell.x},${cell.y},${cell.z})`;
-      if (inheritedIdleShield(port as object) === 'lost') return { success: false, result: `shield_inheritance_lost ${at} 設置ACK ${acked}/${cells.length}` };
-      if (ctx.stop.aborted) return { success: false, result: `low_health ${at} 設置ACK ${acked}/${cells.length}。体力が ${FLEE_HEALTH} 以下になったので壁を止めて逃げ・最後の一撃に譲った` };
-      if (Date.now() >= ctx.deadline) return { success: false, result: `limit_time ${at} 設置ACK ${acked}/${cells.length}。1手の設置期限に達した` };
+      if (inheritedIdleShield(port as object) === 'lost') return { success: false, result: `shield_inheritance_lost ${at} 壁のブロックを ${cells.length} 個置こうとして、置けたと返ったのは ${acked} 個。持っていた盾を使えなくなったので止めた` };
+      if (ctx.stop.aborted) return { success: false, result: `low_health ${at} 壁のブロックを ${cells.length} 個置こうとして、置けたと返ったのは ${acked} 個。体力が ${FLEE_HEALTH} 以下になったので壁を止めて逃げ・最後の一撃に譲った` };
+      if (Date.now() >= ctx.deadline) return { success: false, result: `limit_time ${at} 壁のブロックを ${cells.length} 個置こうとして、置けたと返ったのは ${acked} 個。1 手に使える時間が尽きた` };
       let outcome: Awaited<ReturnType<typeof place>>;
       try { outcome = await place(ctx as never, { block: hand.block, at: [cell] }); }
       catch (error) {
         rethrowIfTaken(error);
-        return { success: false, result: `place_error ${at} 設置ACK ${acked}/${cells.length}。${String((error as Error)?.message ?? error).slice(0, 120)}` };
+        return { success: false, result: `place_error ${at} 壁のブロックを ${cells.length} 個置こうとして、置けたと返ったのは ${acked} 個。置く途中で失敗した: ${String((error as Error)?.message ?? error).slice(0, 120)}` };
       }
       // A multi-cell place prepends every success to its eventual refusal. Keep the failed cell and code first, before the ledger clips it.
       if (!outcome.ok) {
         const failed = outcome.at ?? cell;
-        return { success: false, result: `${outcome.code ?? outcome.reason ?? 'place_failed'} (${failed.x},${failed.y},${failed.z}) 設置ACK ${acked}/${cells.length}。${outcome.text}` };
+        return { success: false, result: `${outcome.code ?? outcome.reason ?? 'place_failed'} (${failed.x},${failed.y},${failed.z}) 壁のブロックを ${cells.length} 個置こうとして、置けたと返ったのは ${acked} 個。${outcome.text}` };
       }
       acked++;
     }
     // The placed blocks are ACKed by place; re-read the actual exposure before reporting that a full-width barrier worked.
     if (hand.cells?.length && unsealedMeleeThreats(bot, meleeCandidatesInRange(bot, MELEE_BARRIER_PREP_RANGE)).length)
-      return { success: false, result: `still_exposed 設置ACK ${acked}/${cells.length}。敵がまだ同じ側から届くため遮断は未成立` };
-    return { success: true, result: `設置ACK ${acked}/${cells.length}。${hand.detail}` };
+      return { success: false, result: `still_exposed 壁のブロックを ${cells.length} 個置いた（置けたと返ったのは ${acked} 個）。敵がまだ同じ側から届くため遮断は未成立` };
+    return { success: true, result: `壁のブロックを ${cells.length} 個置こうとして、置けたと返ったのは ${acked} 個。${hand.detail}` };
   } finally {
     lowStop.end();
     if (hand.target) delegateShield(bot, false);
@@ -3657,7 +3657,7 @@ export function installFloorReflexes(bot: FloorBody, config: FloorConfig = floor
         // The word the planner can act on: a cloud and no block to put under the feet is a body that was sent to the End without them.
         let next = '';
         if (lying) { const way = riseWay(); if ('why' in way) next = `（${way.why}）`; }
-        try { ledger.end(Object.assign(ledger.begin('cover_none', '', DRAGON_DETAIL_MAX), { detail: `竜の危険の中で、置かず跳ばず走らずに離れる安全な道が無い${next}: ${said}`.slice(0, DRAGON_DETAIL_MAX) }), 'failed'); } catch { /* a report */ }
+        try { ledger.end(Object.assign(ledger.begin('cover_none', '', DRAGON_DETAIL_MAX), { detail: `竜の危険の中にいるが、離れる安全な道が無い（足元に置くブロックが無いか置けず、跳んでも抜けられず、走って出る先も無い）${next}: ${said}`.slice(0, DRAGON_DETAIL_MAX) }), 'failed'); } catch { /* a report */ }
       }
       return false;
     }

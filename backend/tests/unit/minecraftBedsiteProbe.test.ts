@@ -62,7 +62,7 @@ describe('public read-only bedsite probe with real compact geometry', () => {
       const pending = probeBedsite(f.bot, '#17'); await f.tick(31); const report = await pending;
       expect(report).toMatchObject({ ready: false }); expect(f.write).not.toHaveBeenCalled();
       if (stock === 0) expect(report).toMatchObject({ code: 'no_layout_within_twelve', availableObsidian: 0, obsidianBudget: 0 });
-      if (stock === 0) expect(report.text).toContain('距離でなく予算');
+      if (stock === 0) expect(report.text).toContain('1 回に使うのは最大 12 個');
       f.world.stop();
     }
   });

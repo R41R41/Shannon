@@ -70,7 +70,7 @@ describe('cover digging preserves footing and a way back', () => {
   it('does not dig if descending leaves both sight lines open', () => {
     const f = field(); f.bot.entities![2].position = new Vec3(4.5, 64, 0.5);
     const choice = f.choose();
-    expect(choice.cover).toBeNull(); expect(choice.why).toContain('見える線が減らない（2→2）');
+    expect(choice.cover).toBeNull(); expect(choice.why).toContain('敵から体が見える向きの数が減らない（下がる前 2 か所、下がった後 2 か所）');
   });
   it('uses a carried block when the landing cannot hold the body: the open-floor corner (w1109n), or the one on the line when a face is set against', () => {
     const f = field(); f.blocks.set('0,62,0', 'air');
@@ -103,7 +103,7 @@ describe('cover digging preserves footing and a way back', () => {
   it('still digs one step when it can land, climb back and reduce exposure', () => {
     const f = field(), choice = f.choose();
     expect(choice.cover, choice.why).toMatchObject({ kind: 'dig', cell: { x: 0, y: 63, z: 0 } });
-    expect(choice.cover?.detail).toContain('見える線 2→1');
+    expect(choice.cover?.detail).toContain('敵から体が見える向きが 2 か所から 1 か所に減る');
     expect(coverChoice(f.bot, shootersInReach(f.bot, f.bot.entity!.position), 3).cover).toBeNull();
   });
   it('S2: burning with the shooter far, still the dig; within 6 m, a run first; after a dig that did not lower the body, never the dig', () => {
