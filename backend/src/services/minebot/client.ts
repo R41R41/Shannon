@@ -29,6 +29,7 @@ import { installPlayerLoadedHandshake } from './utils/playerLoadedHandshake.js';
 import { installRegistryRepairs } from './utils/registryRepairs.js';
 import { installEntitySyncRepair } from './utils/entitySyncRepair.js';
 import { installAirSupplyDefault } from './utils/airSupplyDefault.js';
+import { installEndCreditsReturn } from './utils/endCreditsReturn.js';
 const MINEBOT_SERVICE: Platform = 'minebot:bot';
 import { installUseItemRotation } from './utils/useItemRotation.js';
 import { edgeGuardPlugin } from './utils/edgeGuard.js';
@@ -150,6 +151,8 @@ export class MinebotClient extends BaseClient {
     installRegistryRepairs(connectedBot);
     installEntitySyncRepair(connectedBot as never);
     installAirSupplyDefault(connectedBot);
+    // 11/29 run 28: through the End's exit portal the body stayed in the credits (mineflayer's skip used a field 1.21 does not have).
+    installEndCreditsReturn(connectedBot as never);
     // end1108h8: a bow drawn or a shield raised turned the body south on the server (use_item written with rotation 0, 0).
     installUseItemRotation(connectedBot);
     installMotionRecorder(connectedBot);
