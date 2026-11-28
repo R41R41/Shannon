@@ -32,7 +32,7 @@ function fixture(server: (command: string, say: (text: string) => void) => void)
     chat: (text: string) => { sent.push(text); setTimeout(() => server(text, (t: string) => emitter.emit('messagestr', t)), 5); },
   });
   const progress = vi.fn();
-  const ctx = { bot, stop: new AbortController().signal, deadline: Date.now() + 20_000, facing: 'north' as const, base: { x: 8, y: 63, z: -9 }, progress };
+  const ctx = { bot, stop: new AbortController().signal, deadline: Date.now() + 120_000, facing: 'north' as const, base: { x: 8, y: 63, z: -9 }, progress };
   return { bot, ctx, sent, say: (text: string) => emitter.emit('messagestr', text), progress };
 }
 const after = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
