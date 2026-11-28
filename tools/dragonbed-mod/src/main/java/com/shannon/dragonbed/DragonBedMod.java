@@ -77,6 +77,11 @@ public class DragonBedMod implements ModInitializer {
         return fake;
     }
 
+    /** The experiment commands (reset, phase, land, fake, bed, auto ...) change the world or the dragon: only an op, never the body. */
+    private static boolean opOnly(ServerCommandSource src) {
+        return CommandManager.requirePermissionLevel(CommandManager.MODERATORS_CHECK).test(src);
+    }
+
     private static boolean allowed(ServerCommandSource src) {
         if (CommandManager.requirePermissionLevel(CommandManager.MODERATORS_CHECK).test(src)) return true;
         ServerPlayerEntity p = src.getPlayer();
@@ -235,29 +240,29 @@ public class DragonBedMod implements ModInitializer {
             return fb(c, ds + " | 記録=" + (Rec.on ? Rec.file() : "停止") + " | 予約=" + (Burst.active ? "動作中" : "停止") + " | " + Auto.status()
                 + " | 地形の写し=" + (Reset.hasSnapshot() ? "あり" : "未メモリ（reset で読む／取る）"));
         }));
-        root.then(CommandManager.literal("record")
+        root.then(CommandManager.literal("record").requires(DragonBedMod::opOnly)
             .then(CommandManager.literal("start").executes(c -> { Rec.start(""); return fb(c, "記録開始 " + Rec.file()); })
                 .then(CommandManager.argument("tag", StringArgumentType.word()).executes(c -> { Rec.start(StringArgumentType.getString(c, "tag")); return fb(c, "記録開始 " + Rec.file()); })))
             .then(CommandManager.literal("stop").executes(c -> { Rec.stop(); return fb(c, "記録停止"); })));
-        root.then(CommandManager.literal("snapshot").executes(c -> {
+        root.then(CommandManager.literal("snapshot").requires(DragonBedMod::opOnly).executes(c -> {
             try { return fb(c, Reset.snapshot(c.getSource().getServer())); } catch (Exception e) { return fb(c, "失敗 " + e); }
         }));
-        root.then(CommandManager.literal("reset")
+        root.then(CommandManager.literal("reset").requires(DragonBedMod::opOnly)
             .executes(c -> fb(c, Reset.reset(c.getSource().getServer(), 0).toString()))
             .then(CommandManager.argument("trial", IntegerArgumentType.integer(0)).executes(c -> fb(c, Reset.reset(c.getSource().getServer(), IntegerArgumentType.getInteger(c, "trial")).toString()))));
-        root.then(CommandManager.literal("land").executes(c -> {
+        root.then(CommandManager.literal("land").requires(DragonBedMod::opOnly).executes(c -> {
             EnderDragonEntity d = dragon(c.getSource().getServer());
             if (d == null) return fb(c, "竜がいない");
             d.getPhaseManager().setPhase(PhaseType.LANDING_APPROACH);
             return fb(c, "着地接近（phase 2）にした");
         }));
-        root.then(CommandManager.literal("phase").then(CommandManager.argument("id", IntegerArgumentType.integer(0, 10)).executes(c -> {
+        root.then(CommandManager.literal("phase").requires(DragonBedMod::opOnly).then(CommandManager.argument("id", IntegerArgumentType.integer(0, 10)).executes(c -> {
             EnderDragonEntity d = dragon(c.getSource().getServer());
             if (d == null) return fb(c, "竜がいない");
             d.getPhaseManager().setPhase(PhaseType.getFromId(IntegerArgumentType.getInteger(c, "id")));
             return fb(c, "phase を変えた");
         })));
-        root.then(CommandManager.literal("bed")
+        root.then(CommandManager.literal("bed").requires(DragonBedMod::opOnly)
             .then(CommandManager.literal("stop").executes(c -> { Burst.stop(c.getSource().getServer(), "stopped"); return fb(c, "予約を止めた"); }))
             .then(CommandManager.argument("count", IntegerArgumentType.integer(1, 20))
                 .then(CommandManager.argument("seconds", IntegerArgumentType.integer(1, 600))
@@ -280,7 +285,7 @@ public class DragonBedMod implements ModInitializer {
             Burst.stop(c.getSource().getServer(), "cancelled");
             return was ? 1 : reply(c, "cancel_none", "{}");
         }));
-        root.then(CommandManager.literal("auto")
+        root.then(CommandManager.literal("auto").requires(DragonBedMod::opOnly)
             .then(CommandManager.literal("stop").executes(c -> { Auto.stop(c.getSource().getServer(), "stopped"); return fb(c, "自動を止めた"); }))
             .then(CommandManager.argument("trials", IntegerArgumentType.integer(1, 1000))
                 .then(CommandManager.argument("seconds", IntegerArgumentType.integer(5, 600))
@@ -290,11 +295,11 @@ public class DragonBedMod implements ModInitializer {
                             .executes(c -> auto(c, DoubleArgumentType.getDouble(c, "minDamage"), 19, false))
                             .then(CommandManager.argument("maxSelf", DoubleArgumentType.doubleArg(0))
                                 .executes(c -> auto(c, DoubleArgumentType.getDouble(c, "minDamage"), DoubleArgumentType.getDouble(c, "maxSelf"), false))))))));
-        root.then(CommandManager.literal("fake")
+        root.then(CommandManager.literal("fake").requires(DragonBedMod::opOnly)
             .then(CommandManager.literal("on").executes(c -> { useFake = true; spawnFake(c.getSource().getServer()); return fb(c, "仮のプレイヤーを使う（動作確認用）"); }))
             .then(CommandManager.literal("off").executes(c -> { useFake = false; if (fake != null && !fake.isRemoved()) fake.discard(); fake = null; return fb(c, "仮のプレイヤーをやめた"); })));
-        root.then(CommandManager.literal("config").then(CommandManager.literal("reload").executes(c -> { cfg = Cfg.load(); return fb(c, "config を読み直した"); })));
-        root.then(CommandManager.literal("predict").executes(c -> {
+        root.then(CommandManager.literal("config").requires(DragonBedMod::opOnly).then(CommandManager.literal("reload").executes(c -> { cfg = Cfg.load(); return fb(c, "config を読み直した"); })));
+        root.then(CommandManager.literal("predict").requires(DragonBedMod::opOnly).executes(c -> {
             MinecraftServer s = c.getSource().getServer();
             EnderDragonEntity d = dragon(s);
             if (d == null) return fb(c, "竜がいない");
