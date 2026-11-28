@@ -13,7 +13,8 @@ export const FORT_MIN_RADIUS = 4;
 export const FORT_MAX_RADIUS = 7;
 /** Cells (largest axis) between the body's cell and the nearest land cell: an enderman at the very edge of that cell is still 2.5 from the body's middle, past its 1.43 reach plus a margin. */
 export const FORT_SAFE_AXIS = 3;
-export const FORT_STRIKE_EYE_M = 4.5;
+/** 0.7 short of the server's 6.0 (the body's blows landed from 5.67 on the dragon, 11/2; not yet measured on an enderman). From a safe cell of a full pond the enderman at the very edge of the bank is 4.7 off. */
+export const FORT_STRIKE_EYE_M = 5.3;
 export const FORT_EYE = 1.62;
 export const FORT_WINDOW = 9;
 const ENDERMAN_HALF = 0.3, ENDERMAN_HEIGHT = 2.9;

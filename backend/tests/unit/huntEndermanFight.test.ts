@@ -8,7 +8,7 @@ import { takeActReport, renderActReport } from '../../src/services/minebot/utils
 import { ACT_HANDS, runAct } from '../../src/services/minebot/instantSkills/act.js';
 import { createMotorPort, executeAction } from '../../src/services/minebot/execution/ActionExecution.js';
 import { cooldownMs } from '../../src/services/minebot/utils/primitives/attack.js';
-import { installGazeGuard } from '../../src/services/minebot/utils/gazeGuard.js';
+import { installGazeGuard, liveGazeLeases } from '../../src/services/minebot/utils/gazeGuard.js';
 import { ENDERMAN_EYE, ENDERMAN_LEGS, ENDERMAN_STARE_MS, atRoofCentre, endermanView, looksAtEyes, roofInteriorStep } from '../../src/services/minebot/utils/huntEnderman.js';
 import { EndermanCamp, endermanCampObservation, roofSitesBudget } from '../../src/services/minebot/utils/huntEndermanCamp.js';
 import type { StepContext } from '../../src/services/minebot/utils/primitives/common.js';
@@ -173,7 +173,7 @@ function makeField(options: Options) {
         }
       }
     } else if (Date.now() - (mob.deadAt ?? Date.now()) > 600 && mob.isValid) { mob.isValid = false; delete bot.entities[mob.id]; bot.emit('entityGone', mob); }
-    if (bot.gazeGuard && !bot.gazeGuard.enabled && !mob.metadata[CREEPY]) stats.guardOffWhileStaring++;
+    if (bot.gazeGuard && liveGazeLeases(bot.gazeGuard).has(mob.id) && !mob.metadata[CREEPY]) stats.guardOffWhileStaring++;
     bot.emit('physicsTick');
   };
   // Start as a player already standing on the field. With vy=0, the first physics step has no downward collision and clears onGround;
@@ -222,7 +222,7 @@ describe('fight an enderman from a roofed hole', () => {
     expect(field.stats.teleports).toBe(0);
     expect(field.stats.minGap).toBeGreaterThan(1.5);
     expect(field.mob.health).toBeLessThanOrEqual(0);
-    expect(field.bot.gazeGuard.enabled).toBe(true);
+    expect(field.bot.gazeGuard.enabled && liveGazeLeases(field.bot.gazeGuard).size === 0).toBe(true);
     expect(field.bot.heldItem?.name).toBe('iron_sword');
   }, 90_000);
 
@@ -320,7 +320,7 @@ describe('fight an enderman from a roofed hole', () => {
       expect(teleported).toBe(true);
       expect(field.stats.hits).toBeGreaterThan(0);
       expect(camp.targetId).toBe(200);
-      expect(field.bot.gazeGuard.enabled).toBe(true);
+      expect(field.bot.gazeGuard.enabled && liveGazeLeases(field.bot.gazeGuard).size === 0).toBe(true);
     } finally { field.bot.removeListener('physicsTick', teleport); field.stop(); }
   }, 60_000);
 
@@ -444,7 +444,7 @@ describe('roof centre and short eye contact', () => {
       expect(look.mock.calls.at(-1)?.[0]).toEqual(field.mob.position.offset(0, ENDERMAN_EYE, 0));
       expect((await camp.advance(field.mob, now + 250, 48, true)).kind).toBe('fight');
       expect(look.mock.calls.at(-1)?.[0]).toEqual(field.mob.position.offset(0, ENDERMAN_LEGS, 0));
-      expect(field.bot.gazeGuard.enabled).toBe(true);
+      expect(field.bot.gazeGuard.enabled && liveGazeLeases(field.bot.gazeGuard).size === 0).toBe(true);
       expect(looksAtEyes(field.bot.entity.position.offset(0, 1.62, 0), field.bot.entity.yaw, field.bot.entity.pitch, field.mob.position)).toBe(false);
       await camp.advance(field.mob, now + 300, 48, false);
       expect(look.mock.calls.at(-1)?.[0]).toEqual(field.mob.position.offset(0, ENDERMAN_LEGS, 0));
@@ -495,7 +495,7 @@ describe('roof centre and short eye contact', () => {
       f.outside(); await f.step(100);
       expect(f.observation().exits[0].result).toBe('staring');
       expect(f.control.forward).toBe(false);
-      expect(f.bot.gazeGuard.enabled).toBe(false);
+      expect(liveGazeLeases(f.bot.gazeGuard).has(f.mob.id)).toBe(true);
       expect(look.mock.calls.at(-1)?.[0]).toEqual(f.mob.position.offset(0, ENDERMAN_EYE, 0));
       await f.step(599);
       expect(f.observation().stareEndedAt).toBeNull();
@@ -503,7 +503,7 @@ describe('roof centre and short eye contact', () => {
       expect(f.observation().stareEndedAt! - f.observation().stareAt!).toBe(ENDERMAN_STARE_MS);
       expect(f.observation().exits[0]).toMatchObject({ result: 'returning', reason: 'stared' });
       expect(look.mock.calls.at(-1)?.[0]).toEqual(new Vec3(0.5, FLOOR + 1.62, 0.5));
-      expect(f.bot.gazeGuard.enabled).toBe(true);
+      expect(f.bot.gazeGuard.enabled && liveGazeLeases(f.bot.gazeGuard).size === 0).toBe(true);
       f.centre(); expect((await f.step(700)).kind).toBe('wait');
       expect(atRoofCentre(f.bot.entity.position, f.observation().roofCell)).toBe(true);
       expect(f.observation().exits[0].result).toBe('returned');
@@ -525,7 +525,7 @@ describe('roof centre and short eye contact', () => {
       expect((await f.step(200, true)).kind).toBe('wait');
       expect(f.observation().exits[0]).toMatchObject({ result: 'returning', reason: 'angry' });
       expect(look.mock.calls.at(-1)?.[0]).toEqual(new Vec3(0.5, FLOOR + 1.62, 0.5));
-      expect(f.bot.gazeGuard.enabled).toBe(true);
+      expect(f.bot.gazeGuard.enabled && liveGazeLeases(f.bot.gazeGuard).size === 0).toBe(true);
       f.centre(); expect((await f.step(300, true)).kind).toBe('fight');
       expect(f.observation().exits[0].result).toBe('returned');
       expect(f.control.forward).toBe(false);
@@ -678,7 +678,7 @@ describe('roof centre and short eye contact', () => {
       if (result.kind === 'stop') expect(result.outcome).toMatchObject({ code: 'roof_failed', reason: 'moved' });
       expect(f.observation().exits[0].result).toBe('stopped');
       expect(f.control).toMatchObject({ forward: false, sneak: false });
-      expect(f.bot.gazeGuard.enabled).toBe(true);
+      expect(f.bot.gazeGuard.enabled && liveGazeLeases(f.bot.gazeGuard).size === 0).toBe(true);
     } finally { f.camp.release(); }
   });
 
@@ -700,7 +700,7 @@ describe('roof centre and short eye contact', () => {
     const f = exitField();
     try {
       await f.step(0); f.outside(); await f.step(100);
-      expect(f.bot.gazeGuard.enabled).toBe(false);
+      expect(liveGazeLeases(f.bot.gazeGuard).has(f.mob.id)).toBe(true);
       if (cause === 'released') f.camp.release();
       else if (cause === 'target_lost') {
         const result = await f.camp.advance({ ...f.mob, id: 201 }, Date.now(), 12, false);
@@ -712,7 +712,7 @@ describe('roof centre and short eye contact', () => {
       }
       expect(f.observation().exits[0].result).toBe('stopped');
       expect(f.control).toMatchObject({ forward: false, sneak: false });
-      expect(f.bot.gazeGuard.enabled).toBe(true);
+      expect(f.bot.gazeGuard.enabled && liveGazeLeases(f.bot.gazeGuard).size === 0).toBe(true);
     } finally { f.camp.release(); }
   });
 

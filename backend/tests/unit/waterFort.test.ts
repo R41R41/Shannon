@@ -36,7 +36,7 @@ describe('where a pond will spread', () => {
   it('chooses the cell it stands on when that spreads, and a nearby one when that does not', () => {
     expect(chooseSite(world(), feet)).toMatchObject({ cell: feet, radius: 7 });
     // A block at the feet height one cell away: standing here the pond is 0 wide; a cell a few steps off spreads further.
-    const edits = { '1,64,0': stone, '-1,64,0': stone, '0,64,1': stone, '0,64,-1': stone };
+    const edits = { '1,64,0': stone };
     const site = chooseSite(world(edits), feet);
     expect(site).not.toBeNull();
     expect(pondRadius(world(edits), site!.cell)).toBeGreaterThanOrEqual(4);

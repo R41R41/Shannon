@@ -1,3 +1,4 @@
+import { liveGazeLeases } from '../../src/services/minebot/utils/gazeGuard.js';
 import { EventEmitter } from 'node:events';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Vec3 } from 'vec3';
@@ -54,7 +55,7 @@ class FieldBot extends EventEmitter {
     const d = point.minus(this.entity.position.offset(0, 1.62, 0));
     this.entity.yaw = Math.atan2(-d.x, -d.z); this.entity.pitch = Math.atan2(d.y, Math.hypot(d.x, d.z));
     if (Math.abs(point.y - this.mob.position.y - 2.55) < 0.01) {
-      this.log.push('gaze'); expect(this.gazeGuard.enabled).toBe(false);
+      this.log.push('gaze'); expect(liveGazeLeases(this.gazeGuard as never).size).toBeGreaterThan(0);
       if (this.angerOnGaze) this.mob.metadata![0] = true;
     } else this.log.push('legs-or-walk');
   }
@@ -141,7 +142,7 @@ describe('指定された横穴の手', () => {
     await toPhase(f, 'hold');
     expect(f.bot.log.indexOf('gaze')).toBeGreaterThan(Math.max(...f.bot.log.map((line, index) => line.startsWith('dig:') ? index : -1)));
     expect(f.bot.entity.position.distanceTo(denCenter(denOffset(f.bot.field.den, 1)))).toBeLessThan(0.2);
-    expect(f.bot.gazeGuard.enabled).toBe(true);
+    expect(f.bot.gazeGuard.enabled && liveGazeLeases(f.bot.gazeGuard as never).size === 0).toBe(true);
     expect(f.den.observation.dug).toHaveLength(4);
   });
   it('既に掘ってあれば一度も掘らず、同じ穴を再利用する', async () => {
@@ -207,7 +208,7 @@ describe('指定された横穴の手', () => {
     if (why === 'ceiling') f.bot.field.set(denOffset(f.bot.field.den, 1, 2), 'air');
     expect((await f.den.advance(f.bot.mob)).kind).toBe('stop');
     expect(mocks.dig).toHaveBeenCalledTimes(digs);
-    expect(f.bot.gazeGuard.enabled).toBe(true);
+    expect(f.bot.gazeGuard.enabled && liveGazeLeases(f.bot.gazeGuard as never).size === 0).toBe(true);
     expect(Object.values(f.bot.control).every(on => !on)).toBe(true);
   });
   it('native掘削を待つ間でも被弾で中止し、次のブロックへ進まない', async () => {
@@ -222,13 +223,13 @@ describe('指定された横穴の手', () => {
     mocks.dig.mockImplementation(async ctx => { await wait(ctx, 5_000); return { ok: true, text: 'unexpected' }; });
     setTimeout(() => f.stop.abort('operator_stop'), 100);
     await expect(settle(f.den.advance(f.bot.mob))).rejects.toBeInstanceOf(StepStopped);
-    f.den.release(); expect(f.bot.gazeGuard.enabled).toBe(true);
+    f.den.release(); expect(f.bot.gazeGuard.enabled && liveGazeLeases(f.bot.gazeGuard as never).size === 0).toBe(true);
   });
   it('既存の溶岩反射が体を取れば、待機も掘削も即中止する', async () => {
     const f = field(); await toPhase(f, 'hold');
     const before = mocks.dig.mock.calls.length; f.bot.lavaReflex = { engaged: true };
     expect(stopCode(await f.den.advance(f.bot.mob))).toBe('reflex');
-    expect(mocks.dig).toHaveBeenCalledTimes(before); expect(f.bot.gazeGuard.enabled).toBe(true);
+    expect(mocks.dig).toHaveBeenCalledTimes(before); expect(f.bot.gazeGuard.enabled && liveGazeLeases(f.bot.gazeGuard as never).size === 0).toBe(true);
   });
   it('別の個体を渡されても対象を切り替えない', async () => {
     const f = field(); await toPhase(f, 'hold');
@@ -239,7 +240,7 @@ describe('指定された横穴の手', () => {
     const f = field(); await toPhase(f, 'provoke');
     f.bot.entities[201] = { ...f.bot.mob, id: 201, position: f.bot.mob.position.clone() };
     expect(stopCode(await f.den.advance(f.bot.mob))).toBe('den_gaze_conflict');
-    expect(f.bot.gazeGuard.enabled).toBe(true); expect(f.bot.log).not.toContain('gaze');
+    expect(f.bot.gazeGuard.enabled && liveGazeLeases(f.bot.gazeGuard as never).size === 0).toBe(true); expect(f.bot.log).not.toContain('gaze');
   });
   it('入口外から目が見えない場合は8秒で理由つきで止まる', async () => {
     const f = field(); await toPhase(f, 'provoke'); f.bot.field.set({ x: -6, y: 66, z: 0 }, 'warped_stem');
@@ -260,7 +261,7 @@ describe('fight / act のden接続', () => {
     expect(f.bot.log.filter(line => line.startsWith('dig:'))).toHaveLength(4);
     expect(endermanDenObservation(f.bot)?.pickupMs).toBeLessThanOrEqual(5_000);
     expect(endermanDenObservation(f.bot)?.setupComplete).toBe(true);
-    expect(f.bot.gazeGuard.enabled).toBe(true);
+    expect(f.bot.gazeGuard.enabled && liveGazeLeases(f.bot.gazeGuard as never).size === 0).toBe(true);
   });
   it.each([
     { code: 'den_hurt', hp: 13, reflex: false, reason: '受けた体力 7', returns: true },
@@ -290,7 +291,7 @@ describe('fight / act のden接続', () => {
       expect(keys.mock.calls.some(([, on]) => on)).toBe(false); expect(look).not.toHaveBeenCalled();
     }
     expect(endermanDenObservation(f.bot)!.pickupMs).toBeLessThanOrEqual(5_000);
-    expect(f.bot.gazeGuard.enabled).toBe(true); expect(Object.values(f.bot.control).every(on => !on)).toBe(true);
+    expect(f.bot.gazeGuard.enabled && liveGazeLeases(f.bot.gazeGuard as never).size === 0).toBe(true); expect(Object.values(f.bot.control).every(on => !on)).toBe(true);
   });
   it('倒した後、まだ穴の中で被弾したら入口の外へ出ず、まっすぐ奥へ戻る', async () => {
     const f = field(); let at: Vec3 | null = null; const positions: Vec3[] = [];
