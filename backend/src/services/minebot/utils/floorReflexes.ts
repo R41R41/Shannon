@@ -1242,7 +1242,11 @@ const DRAGON_NOTE_GAP_MS = 5000;
  * first harm comes 20 ticks after). Another a moment later is for the cloud laid at the new height; at most DRAGON_RISE_MAX in DRAGON_RISE_WINDOW_MS.
  */
 const DRAGON_RISE_GAP_MS = 1200;
-const DRAGON_RISE_MAX = 3;
+const DRAGON_RISE_MAX = 6;
+/** A cloud on a body at or below this health puts the retreat over the engagement's melee (a blow is not worth a cloud's four points a second). */
+const DRAGON_CLOUD_OVER_MELEE_HEALTH = 15;
+/** A place answers in 55-110 ms; the rise waits this long for it, then jumps again (a 1.5 s wait cost 1.2 s of a cloud's four points a second, run 24). */
+const RISE_PLACE_TIMEOUT_MS = 350;
 /** The time a step to a neighbouring cell, or the breaking of a placed roof, may take before the block is put under the feet (a cloud takes four points a second). */
 const RISE_STEP_MS = 1500;
 const RISE_ROOF_MS = 2500;
@@ -1294,8 +1298,39 @@ export function dragonCloudEscapePlan(bot: FloorBody, hazards: Hazard[], previou
   }
   return best ? { yaw: best.yaw, jump: false, cloudEscape: clouds } : null;
 }
-/** Preserve a successful ordinary retreat; use the cloud escape only when it would otherwise stop. */
-function dragonRetreatPlan(bot: FloorBody, hazards: Hazard[], previous?: number, continuing?: readonly Hazard[]): { yaw: number; jump: boolean; cloudEscape?: readonly Hazard[] } | null {
+/** The clouds that lie on the body now (out, and reaching its feet). */
+function cloudsOnBody(bot: FloorBody, hazards: readonly Hazard[]): Hazard[] {
+  const at = bot.entity?.position;
+  return at ? hazards.filter(h => h.kind === 'breath' && !h.pending && cloudReaches(h.centre, h.radius, at)) : [];
+}
+/**
+ * Whether the ordinary heading's walk, at the ground's height and without a jump, gets to the edge of every cloud on the body (and the usual clearance) without entering a cloud the body is not in now.
+ * Run 24: the ordinary heading led away from the centre, 1.4 m on, into a dip whose rim was a step higher on every side (no jump is allowed): `blocked`, in the cloud, while 8 m of level ground lay to the east.
+ * A body on a pillar that walks down into the dip of another cloud's slab is the same: that cloud is not in the hazards of the height it stands at.
+ */
+function ordinaryReachesCloudEdge(bot: FloorBody, hazards: Hazard[], yaw: number): boolean {
+  const at = bot.entity?.position;
+  if (!at) return true;
+  const clouds = cloudsOnBody(bot, hazards);
+  if (!clouds.length) return true;
+  const dx = -Math.sin(yaw), dz = -Math.cos(yaw);
+  const edge = Math.max(...clouds.map(cloud => {
+    const x = at.x - cloud.centre.x, z = at.z - cloud.centre.z, along = x * dx + z * dz;
+    return -along + Math.sqrt(Math.max(0, along * along + (cloud.radius + DRAGON_CLEARANCE) ** 2 - x * x - z * z));
+  }));
+  if (edge > DRAGON_RETREAT_BLOCKS) return false;
+  const path: Vec3[] = [at.clone()];
+  const ground = walkHeading(bot, at, yaw, undefined, { distance: Math.ceil((edge + SCAN_SAMPLE) / SCAN_SAMPLE) * SCAN_SAMPLE, path });
+  if (!ground.safe || ground.jump) return false;
+  const sameCloud = (a: Hazard, b: Hazard) => a.centre.x === b.centre.x && a.centre.y === b.centre.y && a.centre.z === b.centre.z;
+  return !dragonHazards(bot, { along: path }).some(h => h.kind === 'breath' && !h.pending && !clouds.some(c => sameCloud(c, h)));
+}
+/**
+ * Preserve a successful ordinary retreat; use the cloud escape only when it would otherwise stop.
+ * With `edge` (the caller can rise out of the cloud by a block under the feet if no walk gets out), a cloud on the body needs a walk that reaches its edge: an ordinary heading that does not is
+ * dropped for the cloud escape, and with none of those the plan is null (the rise is the way out, not a shuffle inside the cloud).
+ */
+function dragonRetreatPlan(bot: FloorBody, hazards: Hazard[], previous?: number, continuing?: readonly Hazard[], edge = false): { yaw: number; jump: boolean; cloudEscape?: readonly Hazard[] } | null {
   if (continuing) {
     const escape = dragonCloudEscapePlan(bot, hazards, previous, continuing);
     if (escape) return escape;
@@ -1305,7 +1340,8 @@ function dragonRetreatPlan(bot: FloorBody, hazards: Hazard[], previous?: number,
   const ordinary = fleeHeadingPlan(bot, hazardCentres(hazards), previous, { noJump: true, wide: true });
   // A cloud that lies on the body and an ordinary heading that does not lead out of it (a pillar top shorter than the 5 m look-ahead refuses every straight-away heading, and the
   // sideways one left is a different one at each step: the body shuffled 0.2 m in three seconds, eight times, in a cloud's seven blocks): the walk to the cloud's edge is the way out.
-  if (ordinary && !leadsOutOfCloud(bot, hazards, ordinary.yaw)) return dragonCloudEscapePlan(bot, hazards, previous) ?? ordinary;
+  if (ordinary && !leadsOutOfCloud(bot, hazards, ordinary.yaw)) return dragonCloudEscapePlan(bot, hazards, previous) ?? (edge ? null : ordinary);
+  if (edge && ordinary && !ordinaryReachesCloudEdge(bot, hazards, ordinary.yaw)) return dragonCloudEscapePlan(bot, hazards, previous);
   return ordinary ?? dragonCloudEscapePlan(bot, hazards, previous);
 }
 /** Whether a heading goes away from every cloud that lies on the body (within 60 degrees of straight away from each centre); true when no cloud lies on it. */
@@ -1318,7 +1354,7 @@ function leadsOutOfCloud(bot: FloorBody, hazards: Hazard[], yaw: number): boolea
     return length < 1e-6 || (dx * ax + dz * az) / length >= 0.5;
   });
 }
-export async function runDragonRetreat(bot: FloorBody, port: FloorBody, tickMs = 50): Promise<{ success: boolean; result: string; moved: number; ended: 'clear' | 'blocked' | 'cap' | 'stuck' }> {
+export async function runDragonRetreat(bot: FloorBody, port: FloorBody, tickMs = 50, edge = false): Promise<{ success: boolean; result: string; moved: number; ended: 'clear' | 'blocked' | 'cap' | 'stuck' }> {
   const origin = bot.entity!.position.clone(), memory: { heading?: number; cloudEscape?: readonly Hazard[] } = {};
   let ticks = 0, ended: 'clear' | 'blocked' | 'cap' | 'stuck' = 'cap';
   /** A cloud (one that is out) lies on the body now. */
@@ -1330,7 +1366,7 @@ export async function runDragonRetreat(bot: FloorBody, port: FloorBody, tickMs =
       if (!hazards.length) { ended = 'clear'; break; }
       if (body!.position.distanceTo(origin) >= DRAGON_RETREAT_BLOCKS) break;
       if (ticks >= DRAGON_STUCK_TICKS && body!.position.distanceTo(origin) < DRAGON_STUCK_BLOCKS && inCloud()) { ended = 'stuck'; break; }
-      const plan = dragonRetreatPlan(bot, hazards, memory.heading, memory.cloudEscape);
+      const plan = dragonRetreatPlan(bot, hazards, memory.heading, memory.cloudEscape, edge);
       if (!plan) { ended = 'blocked'; break; }
       memory.heading = plan.yaw;
       memory.cloudEscape = plan.cloudEscape;
@@ -1423,7 +1459,7 @@ export function bestMeleeWeapon(items: Item[]): Item | null {
 export type LastStand =
   | { kind: 'hit'; target: FloorEntity; weapon: Item | null; detail: string }
   | { kind: 'dig'; cell: { x: number; y: number; z: number }; detail: string }
-  | { kind: 'pillar'; block: string; detail: string }
+  | { kind: 'pillar'; block: string; detail: string; /** How long one place may wait for the server (the cloud rise sets a short one). */ placeTimeoutMs?: number }
   /** r8: at the rim of a drop, where a jump is a body in the air that a blow throws: the melee hand (a step off the rim, a block between). */
   | { kind: 'melee'; hand: MeleeHand; detail: string };
 
@@ -1684,7 +1720,7 @@ export async function runLastStand(bot: FloorBody, port: FloorBody, stand: LastS
     return { success: outcome.ok, result: outcome.text };
   }
   const { pillarUp } = await import('./primitives/pillarUp.js');
-  const outcome = await pillarUp(ctx as never, { n: 1, block: stand.block });
+  const outcome = await pillarUp(ctx as never, { n: 1, block: stand.block, ...(stand.placeTimeoutMs ? { placeTimeoutMs: stand.placeTimeoutMs } : {}) });
   return { success: outcome.ok, result: outcome.text };
 }
 
@@ -3589,9 +3625,13 @@ export function installFloorReflexes(bot: FloorBody, config: FloorConfig = floor
     try { const feet = feetCell(bot as never); return feet ? riseWayAt(bot, feet) : { block: null, why: '足元のマスを読めない' }; } catch { return { block: null, why: '足元のマスを読めない' }; }
   };
   /** One block under the feet, obsidian or end stone first, not again before DRAGON_RISE_GAP_MS and at most DRAGON_RISE_MAX in DRAGON_RISE_WINDOW_MS, and never while the planner's own hand is laying blocks. True when it was started. */
-  const riseFromCloud = (said: string, t: number): boolean => {
+  const riseBudget = (t: number) => {
     const rises = (state.dragonRises ?? []).filter(when => t - when <= DRAGON_RISE_WINDOW_MS);
-    if (rises.length >= DRAGON_RISE_MAX || (rises.length && t - rises[rises.length - 1] < DRAGON_RISE_GAP_MS)) return false;
+    return { rises, open: !(rises.length >= DRAGON_RISE_MAX || (rises.length && t - rises[rises.length - 1] < DRAGON_RISE_GAP_MS)) };
+  };
+  const riseFromCloud = (said: string, t: number): boolean => {
+    const { rises, open } = riseBudget(t);
+    if (!open) return false;
     if (LAYING_HANDS.has(String((bot as { actHandNow?: string }).actHandNow ?? ''))) return false;
     const way = riseWay();
     if (!way.block) return false;
@@ -3616,7 +3656,7 @@ export function installFloorReflexes(bot: FloorBody, config: FloorConfig = floor
         }
       }
       await settleOnFloor(bot, port);
-      return runLastStand(bot, port, { kind: 'pillar', block, detail: '' });
+      return runLastStand(bot, port, { kind: 'pillar', block, detail: '', placeTimeoutMs: RISE_PLACE_TIMEOUT_MS });
     })
       .then(result => {
         const done = result as { success?: boolean; result?: string } | undefined;
@@ -3637,14 +3677,29 @@ export function installFloorReflexes(bot: FloorBody, config: FloorConfig = floor
     const t = now();
     if (t < (state.dragonNextAt ?? 0)) return false;
     if (!isEnd(bot) || (bot.health ?? 20) <= 0) return false;
-    if (hasActiveSafetyLease(bot) || bot.lavaReflex?.engaged === true || bot.breathingReflex?.engaged === true) return false;
+    if (bot.lavaReflex?.engaged === true || bot.breathingReflex?.engaged === true) return false;
     let hazards: ReturnType<typeof dragonHazards> = [];
     try { hazards = dragonHazards(bot, { now: t, flight: true }); } catch { return false; }
     if (!hazards.length) return false;
+    // A safety lease holds the body: not cut, except the engagement's melee when a cloud lies on a body that is hurt (run 24: 13.5-20.6 s of blows in a cloud, two ticks of 4 points taken with the retreat waiting).
+    // `take` puts the retreat over it (350 against 250).
+    if (hasActiveSafetyLease(bot)) {
+      const meleeOnly = safetyLeaseCapabilities(bot).every(capability => capability === 'floor-melee');
+      if (!(meleeOnly && (bot.health ?? 20) <= DRAGON_CLOUD_OVER_MELEE_HEALTH && cloudsOnBody(bot, hazards).length)) return false;
+    }
     const said = hazards.map(hazard => hazard.why).join('・');
     // No level, safe way out: nothing is started (a run that ends where it began would cut the planner's act for nothing, every time). Told once in a while, as a fact only.
     let way: ReturnType<typeof fleeHeadingPlan> = null;
-    try { way = dragonRetreatPlan(bot, hazards); } catch { way = null; }
+    // Only clouds and flames on the body, and a block to rise on: a walk must reach the cloud's edge, else the rise (a walk that stops in the cloud, or steps down into another's slab, costs the seconds).
+    const onlyLying = hazards.every(hazard => hazard.kind === 'breath' || hazard.kind === 'flame');
+    const edge = onlyLying && riseBudget(t).open && !!riseWay().block;
+    try { way = dragonRetreatPlan(bot, hazards, undefined, undefined, edge); } catch { way = null; }
+    if (!way && edge) {
+      state.dragonNextAt = t + DRAGON_COMING_GAP_MS;
+      if (riseFromCloud(said, t)) return true;
+      // The rise could not start: the old walk, as it was.
+      try { way = dragonRetreatPlan(bot, hazards); } catch { way = null; }
+    }
     if (!way) {
       // A ball in the air, or one just down whose cloud is not yet in sight: look again at the next tick (the cloud decides, and its first harm is 20 ticks after it is laid).
       state.dragonNextAt = t + (hazards.some(hazard => hazard.kind === 'fireball' || hazard.pending) ? DRAGON_COMING_GAP_MS : DRAGON_BLOCKED_GAP_MS);
@@ -3665,8 +3720,8 @@ export function installFloorReflexes(bot: FloorBody, config: FloorConfig = floor
     state.busy = 'flee';
     log.warn(`🐉 ${said}: 離れる`);
     const handle = ledger.begin('retreat', `竜の危険から離れた: ${said}`, DRAGON_DETAIL_MAX);
-    let stuck = false;
-    void take('floor-dragon', FLOOR_RETREAT_PRIORITY, DRAGON_RETREAT_TICKS * 50 + 1500, () => runDragonRetreat(bot, createMotorPort(bot), options.fleeTickMs))
+    let stuck = false, blocked = false;
+    void take('floor-dragon', FLOOR_RETREAT_PRIORITY, DRAGON_RETREAT_TICKS * 50 + 1500, () => runDragonRetreat(bot, createMotorPort(bot), options.fleeTickMs, edge))
       .then(result => {
         const done = result as { success?: boolean; failureType?: string; ended?: string; moved?: number } | undefined;
         if (done?.ended === 'stuck') {
@@ -3675,6 +3730,7 @@ export function installFloorReflexes(bot: FloorBody, config: FloorConfig = floor
           handle.detail = `離れられなかった: 周りが塞がれている（${(done.moved ?? 0).toFixed(1)}m しか動けず、竜の雲の中のまま）: ${said}`.slice(0, DRAGON_DETAIL_MAX);
           ledger.end(handle, 'failed');
         } else if (done?.ended === 'blocked') {
+          blocked = true;
           state.dragonNextAt = now() + DRAGON_BLOCKED_GAP_MS;
           handle.detail = `竜の危険から離れる安全な道が無かった: ${said}`.slice(0, DRAGON_DETAIL_MAX);
           ledger.end(handle, 'failed');
@@ -3687,7 +3743,8 @@ export function installFloorReflexes(bot: FloorBody, config: FloorConfig = floor
       .finally(() => {
         state.busy = null; state.dragonNextAt = Math.max(state.dragonNextAt ?? 0, now() + DRAGON_GAP_MS);
         // A run that could not leave the cloud goes on to the rise (a block under the feet, over the cloud's slab), as when no way out is found.
-        if (stuck) { try { if (dragonHazards(bot, { now: now() }).every(hazard => hazard.kind === 'breath' || hazard.kind === 'flame') && !riseFromCloud(said, now())) state.dragonNextAt = now() + DRAGON_BLOCKED_GAP_MS; } catch { /* the next tick looks again */ } }
+        // 'blocked' goes on to the rise at once as well (the 1.5 s gap before it was a cloud's first harm, twice in run 24).
+        if (stuck || blocked) { try { if (dragonHazards(bot, { now: now() }).every(hazard => hazard.kind === 'breath' || hazard.kind === 'flame') && !riseFromCloud(said, now())) state.dragonNextAt = now() + DRAGON_BLOCKED_GAP_MS; } catch { /* the next tick looks again */ } }
       });
     return true;
   };

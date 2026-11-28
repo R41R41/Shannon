@@ -22,6 +22,8 @@ export interface PillarArgs {
   block: string;
   /** The feet's height over the floor of the cell to fill (default PILLAR_FEET_OVER_FLOOR). Not a hand's field: act never passes it; a test sets the old bar of 1.26 to show it never lays. */
   feetOver?: number;
+  /** How long one place may wait for the server's answer (default 1500 ms). The cloud rise passes a short one: a place answers in about 60-110 ms, and a cloud takes four points a second while the body waits. */
+  placeTimeoutMs?: number;
 }
 
 const TRY_TICKS = 28;
@@ -155,7 +157,7 @@ async function pillarLevels(ctx: StepContext, args: PillarArgs, tally: { climbed
           attempts++;
           placedFrom = bot.entity.position.clone?.() ?? { ...bot.entity.position };
           try {
-            await laidSneaking(bot, floor, () => guard(ctx, Promise.resolve(bot.placeBlock(floor, new Vec3(0, 1, 0))), 1500));
+            await laidSneaking(bot, floor, () => guard(ctx, Promise.resolve(bot.placeBlock(floor, new Vec3(0, 1, 0))), args.placeTimeoutMs ?? 1500));
             placed = true;
           } catch (error) {
             if (error instanceof StepStopped || /Action interrupted/u.test(String((error as Error)?.message))) throw error;
