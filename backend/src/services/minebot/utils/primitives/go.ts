@@ -32,7 +32,8 @@ import { harmfulWetFaces, routeFeetFor, sealedAt, sealWetFaces, wetFaces } from 
 import { surfaceSwimControls, swimControls, swimPulse } from './swim.js';
 import { waterExitWords } from './waterExit.js';
 import { stanchStream } from './stanch.js';
-import { cloudReaches, cloudZoneAtCell, lyingCloudZones } from '../dragonDanger.js';
+import { cloudReaches, cloudsToAvoid, cloudZoneAtCell, lyingCloudZones } from '../dragonDanger.js';
+import { cloudZonesOf, setCloudZones } from '../cloudWay.js';
 import { perchClearance } from '../dragonApproach.js';
 import { dragonPhaseOf, endDragonOf, isEnd } from '../dragonState.js';
 import { isPerched } from '../dragonParts.js';
@@ -850,17 +851,27 @@ export function goMovements(bot: any, args: Required<Pick<GoArgs, 'maxDrop' | 'w
   movements.exclusionAreasPlace = [...(movements.exclusionAreasPlace ?? []), (block: any) => redoCost(state.dugCells, block, true)];
   // The End: the dragon's breath that lies in the world is not stepped into (a cell of it is no move: it hurts 6 a second and pushes the body off a bridge), unless the body stands in it now (the way out is then the first thing to find).
   // A body one block up (on a laid floor) is over the cloud's slab and is not in it.
-  let clouds = relax.hazards || relax.dragon ? [] : lyingCloudZones(bot);
-  if (clouds.length && bot.entity?.position && clouds.some(zone => cloudReaches(zone.centre, zone.radius, bot.entity.position, 0))) clouds = [];
+  // The clouds to come are kept out of too (a fireball's landing, a cloud just laid). Only a cloud that reaches the body now is left out; the others, the perch and the landing stay (the 24th run).
+  // The zones sit on the movements, so that a walk under way can write a new cloud in and have the way drawn again (cloudWay).
+  setCloudZones(movements, relax.hazards || relax.dragon ? [] : cloudsToAvoid(bot));
   const perched = isEnd(bot) ? endDragonOf(bot) : null;
   // r105 windows 4/5: wing push was observed with HP 20 throughout the basin kill. Only the walking exclusion changes;
   // head/neck contact and existing/forecast breath stay excluded, and the floor reflex still interrupts this go.
-  let clearPerch = !relax.hazards && !relax.dragon && perched && isPerched(dragonPhaseOf(bot, perched)) ? perchClearance(bot, perched, 0, false) : null;
+  const clearPerch = !relax.hazards && !relax.dragon && perched && isPerched(dragonPhaseOf(bot, perched)) ? perchClearance(bot, perched, 0, false) : null;
   // Preserve the existing way OUT when already inside a danger; the floor reflex keeps ownership of urgent retreat.
-  if (clearPerch && bot.entity?.position && !clearPerch(bot.entity.position)) clearPerch = null;
+  // A body inside the perch's reach does not lose the rule: it may move on from a cell that is inside, never from outside into it (a way out is found; no way in).
+  const insidePerch = !!clearPerch && !!bot.entity?.position && !clearPerch(bot.entity.position);
   // The dragon that is landing (the last seconds of the approach, and the landing itself): where it will rest its wings and neck reach is not walked into (the 21st run, 11/28: a walk over the rim at feet 66 met the landing).
-  let clearLanding = relax.hazards || relax.dragon ? null : landingClearance(bot);
-  if (clearLanding && bot.entity?.position && !clearLanding(bot.entity.position)) clearLanding = null;
+  const clearLanding = relax.hazards || relax.dragon ? null : landingClearance(bot);
+  const insideLanding = !!clearLanding && !!bot.entity?.position && !clearLanding(bot.entity.position);
+  const startCell = bot.entity?.position ? { x: Math.floor(bot.entity.position.x), y: Math.floor(bot.entity.position.y), z: Math.floor(bot.entity.position.z) } : null;
+  /** A move into a cell that the rule shuts: let go only for a body that began inside it, and only from a cell that is inside (its start, or on from there): the way out. */
+  const shut = (clear: (feet: { x: number; y: number; z: number }) => boolean, inside: boolean, node: any, move: any): boolean => {
+    if (clear({ x: move.x + 0.5, y: move.y, z: move.z + 0.5 })) return false;
+    if (!inside) return true;
+    const fromStart = !!startCell && node.x === startCell.x && node.y === startCell.y && node.z === startCell.z;
+    return !fromStart && clear({ x: node.x + 0.5, y: node.y, z: node.z + 0.5 });
+  };
   // Moves that end in a hazard (beside lava, on magma...), or in water when it is not allowed, are not moves.
   if (relax.upstream) (movements as { __upstream?: boolean }).__upstream = true;
   const getNeighbors = movements.getNeighbors.bind(movements);
@@ -880,9 +891,10 @@ export function goMovements(bot: any, args: Required<Pick<GoArgs, 'maxDrop' | 'w
       if (move.y <= node.y && Math.abs(dx) === 1 && Math.abs(dz) === 1 && !diagonalFooting(movements, node, dx, dz, move.toBreak)) return false;
       if (body && laysIn(move, body)) return false;
       if (!relax.hazards && hazardAtFeetWith(read, move.x, move.y, move.z)) return false;
-      if (clouds.length && cloudZoneAtCell(clouds, move.x, move.y, move.z)) return false;
-      if (clearPerch && !clearPerch({ x: move.x + 0.5, y: move.y, z: move.z + 0.5 })) return false;
-      if (clearLanding && !clearLanding({ x: move.x + 0.5, y: move.y, z: move.z + 0.5 })) return false;
+      const clouds = cloudZonesOf(movements);
+      if (clouds?.length && cloudZoneAtCell(clouds, move.x, move.y, move.z)) return false;
+      if (clearPerch && shut(clearPerch, insidePerch, node, move)) return false;
+      if (clearLanding && shut(clearLanding, insideLanding, node, move)) return false;
       if (!args.waterOk && !inWater && (isWaterName(read(move.x, move.y, move.z)) || isWaterName(read(move.x, move.y + 1, move.z)))) return false;
       return true;
     });

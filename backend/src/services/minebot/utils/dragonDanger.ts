@@ -1,9 +1,13 @@
 import { Vec3 } from 'vec3';
 import { bodyReader } from './localMap.js';
 import { BREATH_RADIUS_MIN, boxCentre, boxesOverlap, bodyBoxAt, flameCloudCentre, inflate, isPerched, partBox, shift, type Box, type P3 } from './dragonParts.js';
-import { breathCloudsOf, dragonPhaseOf, endDragonOf, fireballPath, fireballsOf, fountainOf, isEnd, phaseSeconds } from './dragonState.js';
+import { dragonPhaseOf, endDragonOf, fountainOf, phaseSeconds } from './dragonState.js';
+import { breathCloudsOf, fireballPath, fireballsOf, isEnd } from './dragonSight.js';
 import { landingEtaSeconds, landingZone, landingZoneHit } from './dragonLandingZone.js';
 import { atPerch, flightYawDeg, LANDING_EXIT_MARGIN_S, readCharge, zoneExitDistance, zoneExitSeconds, type ChargeFlight } from './dragonStandoff.js';
+import { cloudReaches, FIREBALL_TICKS, flights, landings, LANDING_HOLD_MS, lyingCloudZones } from './cloudZones.js';
+
+export { cloudReaches, cloudsToAvoid, cloudZoneAtCell, lyingCloudZones, pendingCloudZones, type CloudZone } from './cloudZones.js';
 
 /**
  * What in the End can hurt the body where it stands, and the zones it has: the dragon's breath lying about (an area effect cloud, treated as
@@ -20,17 +24,11 @@ export interface Hazard { kind: HazardKind; centre: P3; /** The radius of a roun
 export { BREATH_RADIUS_MIN };
 /** A fireball's line is dangerous within this far (the cloud it lays and the blast round it). */
 export const FIREBALL_REACH = 7;
-const FIREBALL_TICKS = 40;
 /**
  * The cloud a fireball lays is put on the first living thing within 4 blocks of where it lands (DragonFireball.onHit): a body this near the landing is the one it
  * falls on, and it has to step across the line; one farther off runs from where it lands.
  */
 const FIREBALL_CAPTURE = 5;
-/** A fireball gone from sight has laid, or is laying, its cloud at its landing: the cloud comes into the client's entities a few ticks later (lab: 0.2 s). */
-const LANDING_HOLD_MS = 1500;
-/** The cloud is a slab half a block high on the ground; the body is clear of it when its feet are over it or its head under it, with a margin. */
-const CLOUD_SLAB = 0.5;
-const SLAB_MARGIN = 0.3;
 /** The head and the neck hurt what is within a block of their box (the dragon hurts what touches the box grown by one); the wings knock back within (4, 2, 4) moved two down. */
 const CONTACT = 1.0;
 const BOX_MARGIN = 0.1;
@@ -44,12 +42,6 @@ function groundBelow(bot: any, from: P3): number {
   const read = bodyReader(bot);
   for (let y = Math.floor(from.y); y >= from.y - 40; y--) if (read(Math.floor(from.x), y, Math.floor(from.z))?.solid) return y + 1;
   return from.y;
-}
-
-/** Whether a cloud of radius `r` at `c` reaches a body at `feet` (the slab and the disc), with `clearance` more round it. */
-export function cloudReaches(c: P3, r: number, feet: P3, clearance = 0): boolean {
-  if (!(feet.y < c.y + CLOUD_SLAB + SLAB_MARGIN && feet.y + 1.8 > c.y - SLAB_MARGIN)) return false;
-  return Math.hypot(feet.x - c.x, feet.z - c.z) <= Math.max(r, BREATH_RADIUS_MIN) + clearance;
 }
 
 /** The distance from a point to a polyline (the nearest point on it too). */
@@ -90,9 +82,6 @@ function fireballPush(line: P3[], impact: P3 | null, nearest: P3, feet: P3): P3 
   return { x: feet.x - side * nx * FIREBALL_REACH, y: feet.y, z: feet.z - side * nz * FIREBALL_REACH };
 }
 
-/** Where each fireball in sight was going to land, as of the last look, and the landings of those that have gone from sight since (kept for LANDING_HOLD_MS). */
-const flights = new WeakMap<object, Map<number, { impact: P3 | null; at: number }>>();
-const landings = new WeakMap<object, Array<{ impact: P3; at: number }>>();
 function landedFireballs(bot: object, flying: Array<{ id: number; impact: P3 | null }>, now: number): Array<{ impact: P3; at: number }> {
   const before = flights.get(bot) ?? new Map<number, { impact: P3 | null; at: number }>();
   const down = (landings.get(bot) ?? []).filter(entry => now - entry.at <= LANDING_HOLD_MS);
@@ -344,23 +333,3 @@ export function dragonHazards(bot: any, options: { clearance?: number; now?: num
 /** The places the hazards push the body from, for the flee's heading. */
 export const hazardCentres = (hazards: Hazard[]): Vec3[] => hazards.map(hazard => new Vec3(hazard.centre.x, hazard.centre.y, hazard.centre.z));
 
-/**
- * The dragon's breath lying in the world as a route search wants it (the End only): where each cloud is and how far it reaches (7 at least: it grows from 3, and the
- * client's number is a tick old). A `go` that is drawn again after the floor reflex has lifted the body over a cloud must not walk it back down into the cloud (lab 2026-11-02, w10:
- * the second `go` stepped into the cloud, was cut by the reflex a second time, and the body lost 6).
- */
-export function lyingCloudZones(bot: any): Array<{ centre: P3; radius: number }> {
-  if (!isEnd(bot)) return [];
-  try {
-    return breathCloudsOf(bot).map(cloud => ({ centre: { x: cloud.position.x, y: cloud.position.y, z: cloud.position.z }, radius: Math.max(cloud.radius ?? 0, BREATH_RADIUS_MIN) }));
-  } catch { return []; }
-}
-
-/** Whether a body with its feet in the cell (x, y, z) would stand in one of these clouds (the slab and the disc, a half block more round it): the cloud in words, or null. */
-export function cloudZoneAtCell(zones: ReadonlyArray<{ centre: P3; radius: number }>, x: number, y: number, z: number, clearance = 0.5): string | null {
-  const feet = { x: x + 0.5, y, z: z + 0.5 };
-  for (const zone of zones) {
-    if (cloudReaches(zone.centre, zone.radius, feet, clearance)) return `竜の息の雲 (${zone.centre.x.toFixed(0)},${zone.centre.y.toFixed(0)},${zone.centre.z.toFixed(0)}) 半径${round1(zone.radius)}`;
-  }
-  return null;
-}

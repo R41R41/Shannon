@@ -5,6 +5,7 @@ import { installGroundSprint, watchGroundSprint } from '../groundSprint.js';
 import { nextLeg, FAR_LEG_M } from '../farLegs.js';
 import { bodyReader, feetCell, relativeWords, type Cell, type MapBlock } from '../localMap.js';
 import { probePath } from '../probeTools.js';
+import { cloudWatcher, installCloudRule } from '../cloudWay.js';
 import { cellWay, climbRise, doorOpen, installWalkRules, isDoorlike, isLeaves, isPortal, isTall, mapBlockOf, MAX_CLIMB, MAX_FALL, passable, PORTAL_WORDS, portalAim, standable, standableBeside, whyNotStand } from '../walkRules.js';
 import { cellText, guard, letGo, placeText, stopped, StepStopped, wait, waitUntil, type StepContext, type StepOutcome } from './common.js';
 import { meterProgress, withProgress } from './progressUnits.js';
@@ -174,6 +175,8 @@ export function walkMovements(bot: any, sprint = true, avoidPortals = true): any
   // this file says; the search is given the same. The safe-parkour bound (a gap's drop) stays at MAX_DROP: it was set above, in its closure.
   movements.maxDropDown = MAX_DROP + 1;
   installWalkRules(movements);
+  // The End: the dragon's breath that lies, and the landing of a fireball in the air, is not walked into (the same rule as go's; one that reaches the body already is left out).
+  installCloudRule(movements, bot);
   installGroundSprint(movements);
   if (avoidPortals) avoidPortalCells(bot, movements);
   return movements;
@@ -285,6 +288,8 @@ export async function goWith(ctx: StepContext, goal: any, timeoutMs: number, not
       return;
     }
   };
+  // The End: a cloud that comes up on the way still ahead has the way drawn again (a fireball's landing, a cloud the dragon lays).
+  const cloudAhead = cloudWatcher(bot, () => route);
   bot.on?.('path_update', onRoute);
   bot.on?.('diggingCompleted', onDug);
   bot.on?.('physicsTick', checkMagma);
@@ -297,6 +302,7 @@ export async function goWith(ctx: StepContext, goal: any, timeoutMs: number, not
     if (crossed) return;
     if (magma) return;
     try { openAhead(); } catch { /* the walk goes on; a shut door stops it below */ }
+    try { cloudAhead(); } catch { /* a look at the clouds never stops the walk */ }
     const now = bot.entity?.position;
     if (!now) return;
     const headway = options.onGround
