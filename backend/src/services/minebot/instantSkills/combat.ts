@@ -134,7 +134,8 @@ class Combat extends InstantSkill {
             'guardian', 'elder_guardian', 'shulker', 'vindicator', 'evoker', 'vex',
             'pillager', 'ravager', 'warden',
         ];
-        return hostileMobs.some(mob => entityName.toLowerCase().includes(mob));
+        // An enderman is never an unnamed target (looking at it or striking it is what makes it angry): it is struck only when named.
+        return hostileMobs.some(mob => mob !== 'enderman' && entityName.toLowerCase().includes(mob));
     }
 
     private scanRemainingEntities(targetFilter: string | undefined, maxDistance: number): string | null {

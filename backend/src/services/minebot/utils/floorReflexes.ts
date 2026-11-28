@@ -29,7 +29,7 @@ import { cloudReaches, cloudZoneAtCell, dragonHazards, exitsFireballLine, hazard
 import { endDragonOf, isEnd } from './dragonState.js';
 import { blackBoxOf } from './blackbox.js';
 import { viewVector } from './gazeGuard.js';
-import { runWaterFort } from './waterFortRun.js';
+import { chooseSite, runWaterFort } from './waterFortRun.js';
 import { carryBucket, carryWanted, clutchWanted, inHand as bucketInHand, noteCarryTry, runFallClutch, scoopBack, scoopWanted, type FallMemory } from './fallClutch.js';
 
 const log = createLogger('Minebot:FloorReflexes');
@@ -62,6 +62,7 @@ export const FLOOR_FORT_PRIORITY = 150;
 const FORT_TIMEOUT_MS = 75_000;
 const FORT_GAP_MS = 20_000;
 const FORT_AFTER_MS = 3_000;
+const FORT_NO_SITE_GAP_MS = 5_000;
 const FORT_BEAT_MS = 1_500;
 const FORT_NEAR_M = 10;
 const FORT_FAR_M = 24;
@@ -151,7 +152,7 @@ const RETRY_AFTER_MS = 3000;
 type Item = { name: string; type?: number; slot?: number; count?: number };
 interface FloorEntity {
   id?: number; name?: string; type?: string; position: Vec3; velocity?: Vec3; metadata?: unknown[];
-  isInLava?: boolean; isInWater?: boolean; onGround?: boolean; height?: number; width?: number; health?: number;
+  isInLava?: boolean; isInWater?: boolean; onGround?: boolean; height?: number; width?: number; health?: number; yaw?: number; pitch?: number;
 }
 export interface FloorBody {
   entity?: FloorEntity; entities?: Record<string, FloorEntity>;
@@ -3874,8 +3875,14 @@ export function installFloorReflexes(bot: FloorBody, config: FloorConfig = floor
     if (fort.seen.size > 64) fort.seen.clear();
     if (!threatened) return false;
     if (!bucketInHand(bot as never, 'water_bucket')) return false;
-    try { if (isEnd(bot) && dragonHazards(bot, { now: t }).length) return false; } catch { return false; }
+    try { if (isEnd(bot) && dragonHazards(bot, { now: t, flight: true }).length) return false; } catch { return false; }
     const memory = state.fall ??= {};
+    // No place to pour (a cheap look, before the planner's act is cut for nothing): tried again a few seconds on.
+    if (!memory.scoop?.fort) {
+      let site = true;
+      try { const here = feetCell(bot as never); site = !!here && !!chooseSite(bodyReader(bot as never), here); } catch { site = true; }
+      if (!site) { fort.nextAt = t + FORT_NO_SITE_GAP_MS; return false; }
+    }
     fort.running = true; fort.beat = t;
     const port = createMotorPort(bot);
     log.warn('🌊 怒ったエンダーマンに襲われる: 水を置いて池の中で戦う');
@@ -3886,7 +3893,7 @@ export function installFloorReflexes(bot: FloorBody, config: FloorConfig = floor
       taken: rethrowIfTaken,
       blade: bestBlade as never,
       bladeWaitMs,
-      hazard: () => { try { return isEnd(bot) && dragonHazards(bot, { now: now() }).length > 0; } catch { return true; } },
+      hazard: () => { try { return isEnd(bot) && dragonHazards(bot, { now: now(), flight: true }).length > 0; } catch { return true; } },
       angry: (entity: { id?: number }) => fortEnemies(now(), 100).some(e => e === entity || (e.id !== undefined && e.id === entity.id)),
       beat: () => { fort.beat = now(); },
     };
@@ -3908,7 +3915,7 @@ export function installFloorReflexes(bot: FloorBody, config: FloorConfig = floor
   const angerWatch = (): void => {
     const body = bot.entity;
     if (!body) return;
-    const t = now(), watch = state.anger ??= { seen: new Map(), looks: [] };
+    const t = now(), watch = state.anger ??= { seen: new Map<number, boolean>(), looks: [] as Array<{ at: number; yaw: number; pitch: number }> };
     const last = watch.looks[watch.looks.length - 1];
     if (!last || t - last.at >= 100) {
       watch.looks.push({ at: t, yaw: body.yaw ?? 0, pitch: body.pitch ?? 0 });
@@ -4002,10 +4009,10 @@ export function installFloorReflexes(bot: FloorBody, config: FloorConfig = floor
       }
     }
     if (state.retreat.engaged || state.busy) return;
-    // The pond is the body's: what comes below keeps to it (a hand that walks toward an enemy would take the body out of the water).
-    if (fortHolds(now())) return;
     // The End: out of the dragon's breath, fireball line and perch boxes, whatever the planner is doing (a fight with the dragon included).
     if (dragonTick()) return;
+    // The pond is the body's: what comes below keeps to it (a hand that walks toward an enemy would take the body out of the water). After the dragon's reflex, which stays over the pond.
+    if (fortHolds(now())) return;
     // The planner's own fight (combat, combat-engage, attack-nearest, attack-continuously) holds the body: the floor neither runs from it
     // nor walls the body in, whatever the health (down to the yield limit of combatOwner). Run 21: three fights chosen in a cave were
     // each dropped by this flee, and for 140 s nobody attacked. A flee already under way is ended, not carried on.

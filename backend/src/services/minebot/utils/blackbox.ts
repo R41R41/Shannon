@@ -125,8 +125,10 @@ export class BlackBox {
       for (const other of Object.values(bot.entities ?? {}) as any[]) {
         if (!other?.position || other === entity || other.type === 'object' && other.name === 'item' && other.position.distanceTo(p) > 6) continue;
         if (other.position.distanceTo(p) > NEAR_RANGE) continue;
-        rows.push([Number(other.id), String(other.name ?? other.username ?? other.type ?? '?'), r2(other.position.x), r2(other.position.y), r2(other.position.z),
-          typeof other.health === 'number' ? r2(other.health) : null, ...(other.name === 'enderman' ? [isAngry(other, bot.registry) ? 1 : 0] as [0 | 1] : [])]);
+        const row: NearRow['c'][number] = [Number(other.id), String(other.name ?? other.username ?? other.type ?? '?'), r2(other.position.x), r2(other.position.y), r2(other.position.z),
+          typeof other.health === 'number' ? r2(other.health) : null];
+        if (other.name === 'enderman') row.push(isAngry(other, bot.registry) ? 1 : 0);
+        rows.push(row);
       }
       this.near.push({ t, c: rows.slice(0, 40) });
       const nearCost = performance.now() - nearStarted;
