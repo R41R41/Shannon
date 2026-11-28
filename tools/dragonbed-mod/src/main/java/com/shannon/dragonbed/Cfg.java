@@ -44,6 +44,8 @@ public final class Cfg {
     public int standReportTicks = 20, reserveStandSearch = 8;
     /** 立ち位置探しに 1 tick で使ってよい時間（ミリ秒）。越えたら次の tick に続きから探す（1 tick は 50 ミリ秒）。 */
     public int standBudgetMs = 20;
+    /** 撃つ前に、サーバー側に溜まった本人の速さ（竜の翼の打ち上げ）がこれを越えていたら撃たない。上向き・横向き（ブロック／tick）。地面に立っている時の上向きは約 -0.08。 */
+    public double fireMaxStoredUp = 0.25, fireMaxStoredSide = 0.6;
     /** 頭の予測を何 tick 先まで記録するか。 */
     public int predictMax = 20;
 

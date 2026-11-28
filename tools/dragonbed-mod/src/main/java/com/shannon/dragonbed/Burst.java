@@ -36,7 +36,7 @@ import net.minecraft.world.explosion.ExplosionImpl;
  */
 public final class Burst {
     public static boolean active = false;
-    private static int count, fired, gap, placeFails, heldTicks, ticksFar, ticksBelow, ticksWrongPhase, standMoves;
+    private static int count, fired, gap, placeFails, heldTicks, ticksFar, ticksBelow, ticksWrongPhase, standMoves, ticksLaunchHeld, ticksInWing;
     private static boolean standDone;
     /** 本番の予約（体からの reserve）。座っている間だけ撃ち、届かない時は立ち位置を知らせる。 */
     private static boolean prod;
@@ -70,7 +70,7 @@ public final class Burst {
         ServerPlayerEntity p = DragonBedMod.player(s);
         if (p == null) return "プレイヤーがいない";
         EnderDragonEntity d = DragonBedMod.dragon(s);
-        count = cnt; fired = 0; gap = DragonBedMod.cfg.bedGapTicks; placeFails = 0; heldTicks = 0; ticksFar = 0; ticksBelow = 0; ticksWrongPhase = 0; standMoves = 0; standDone = false; lastStand = 0; maxHeadRejectedBySelf = 0;
+        count = cnt; fired = 0; gap = DragonBedMod.cfg.bedGapTicks; placeFails = 0; heldTicks = 0; ticksFar = 0; ticksBelow = 0; ticksWrongPhase = 0; standMoves = 0; ticksLaunchHeld = 0; ticksInWing = 0; standDone = false; lastStand = 0; maxHeadRejectedBySelf = 0;
         startTick = s.getTicks(); endTick = startTick + seconds * 20L; nextTick = startTick;
         minDmg = minDamage; maxSelf = maxSelfRaw; tag = t == null ? "" : t;
         results = new JsonArray();
@@ -111,6 +111,8 @@ public final class Burst {
         o.addProperty("ticksBelow", ticksBelow);
         o.addProperty("ticksWrongPhase", ticksWrongPhase);
         o.addProperty("standMoves", standMoves);
+        o.addProperty("ticksLaunchHeld", ticksLaunchHeld);
+        o.addProperty("ticksInWing", ticksInWing);
         o.addProperty("maxHeadRejectedBySelf", Rec.r(maxHeadRejectedBySelf));
         o.addProperty("dragonHp0", Rec.r(dragonHp0));
         o.addProperty("dragonHp1", d == null ? -1 : Rec.r(d.getHealth()));
@@ -235,6 +237,17 @@ public final class Burst {
             }
             lastSitting = now;
         }
+        // 座っている竜の翼のそば（翼の箱を横 4・上下 2 広げて 2 下げた所）では、毎 tick 上へ 0.2 の速さがサーバー側の本人の速度に溜まる
+        // （EnderDragonEntity#launchLivingEntities。座っている間は傷を与えないので本人へは送られない）。爆発の自傷で溜まった速さが一度に送られ、
+        // 26 回目（11/29 04:36）は上へ 2.85 で約 40m 打ち上げられ、落ちて死んだ。翼のそば・速さが溜まっている間は撃たず、翼から離れた立ち位置を知らせる。
+        Vec3d pv = p.getVelocity();
+        boolean inWing = inWingLaunch(p.getBoundingBox(), d, 0.0);
+        if (inWing || pv.y > DragonBedMod.cfg.fireMaxStoredUp || pv.horizontalLength() > DragonBedMod.cfg.fireMaxStoredSide) {
+            ticksLaunchHeld++; heldTicks = 0;
+            if (inWing) ticksInWing++;
+            if (sitting && inWing) reportStand(w, p, d, headC, phNow, now);
+            return;
+        }
         Cand best = chooseBest(w, p, d);
         boolean ok = best != null && best.eHead >= minDmg && eye.distanceTo(headC) <= 12.0;
         if (!ok) {
@@ -265,6 +278,16 @@ public final class Burst {
 
     private static double sq(double v) { return v * v; }
 
+    /** 座っている竜の翼の打ち上げの範囲（EnderDragonEntity#tickMovement：右翼・左翼の箱を expand(4,2,4).offset(0,-2,0)）に、箱 b が掛かるか。margin だけさらに広げる。 */
+    private static boolean inWingLaunch(Box b, EnderDragonEntity d, double margin) {
+        EnderDragonPart[] parts = d.getBodyParts();
+        for (int i = Math.max(0, parts.length - 2); i < parts.length; i++) {
+            Box wb = parts[i].getBoundingBox().expand(4.0 + margin, 2.0 + margin, 4.0 + margin).offset(0.0, -2.0, 0.0);
+            if (wb.intersects(b)) return true;
+        }
+        return false;
+    }
+
     /**
      * 頭に届く立ち位置を探す（動かさない）。今いる所から歩く距離の近い柱から順に見て、1 回に cfg.standBudgetMs ミリ秒まで使う。
      * 届く柱が見つかったら、それより 4 以上遠い柱は見ない（歩く距離の分だけ点が下がるので、まず勝てない）。
@@ -287,6 +310,8 @@ public final class Burst {
                 if (!w.getBlockState(m.up()).isReplaceable() || !w.getBlockState(m.up(2)).isReplaceable()) break;
                 double eyeY = y + 1.0 + 1.62;
                 if (Math.sqrt(sq(x + 0.5 - headC.x) + sq(eyeY - headC.y) + sq(z + 0.5 - headC.z)) > reachToHead) break;
+                // 翼の打ち上げの範囲（余裕 1）に立つ柱は知らせない（そこで撃つと溜まった速さで打ち上げられる）
+                if (inWingLaunch(new Box(x + 0.2, y + 1.0, z + 0.2, x + 0.8, y + 2.8, z + 0.8), d, 1.0)) break;
                 double walk = Math.hypot(x + 0.5 - orig.x, z + 0.5 - orig.z) + Math.abs(y + 1.0 - orig.y);
                 cols.add(new double[]{x, y, z, walk});
                 break;
@@ -544,6 +569,8 @@ public final class Burst {
         r.addProperty("exploded", !(w.getBlockState(c.f).getBlock() instanceof BedBlock));
         fired++; landingFired++; lastFire = now;
         results.add(r);
+        Vec3d pvAfter = p.getVelocity();
+        r.add("playerVelAfter", Rec.arr(pvAfter.x, pvAfter.y, pvAfter.z));
         Rec.event("bed_fired", r);
         JsonObject brief = new JsonObject();
         brief.addProperty("n", fired);
