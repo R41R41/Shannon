@@ -1,4 +1,4 @@
-import { cloudsToAvoid, cloudZoneAtCell, type CloudZone } from './dragonDanger.js';
+import { cloudsToAvoid, cloudZoneAtCell, type CloudZone } from './cloudZones.js';
 
 /**
  * The dragon's breath, as a walking route search keeps out of it (the End only), shared by `go` and by every hand that walks with `walkMovements` (pickup, use, getNear, furnace...).
