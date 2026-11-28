@@ -1,5 +1,5 @@
 import { bodyBoxAt, boxesOverlap, inflate, partBox, shift, type Box, type P3 } from './dragonParts.js';
-import { dragonPhaseOf, endDragonOf, fountainOf, isEnd } from './dragonState.js';
+import { dragonPhaseOf, endDragonOf, fountainOf, isEnd, phaseSeconds } from './dragonState.js';
 import { landingZoneHit, type LandingZone } from './dragonLandingZone.js';
 
 /**
@@ -28,6 +28,9 @@ export const SCAN_GOAL_M = 14.5;
 /** A sprint covers 5.6 blocks a second, a walk 4.3: the seconds a walk back takes are told from the sprint (the body sprints back). */
 export const SPRINT_MPS = 5.6;
 export const WALK_MPS = 4.3;
+/** The scan without a player near lasts 100 ticks; a body may be a little late (the dragon's tick is read from the client's, and a sprint starts at once). */
+export const SCAN_SECONDS = 5;
+export const SCAN_ARRIVE_SLACK_S = 0.5;
 
 export interface ScanNeed {
   /** The 3D distance to the dragon, and how far the dragon is above the body (negative when below it). */
@@ -64,7 +67,14 @@ export function perchScanNeed(bot: any, started = false): ScanNeed | null {
   if (!isEnd(bot) || !bot.entity?.position) return null;
   const dragon = endDragonOf(bot);
   if (!dragon || dragonPhaseOf(bot, dragon) !== 6) return null;
-  return scanNeedOf(bot.entity.position as P3, dragon.position as P3, started);
+  const need = scanNeedOf(bot.entity.position as P3, dragon.position as P3, started);
+  if (!need || started) return need;
+  // A walk that cannot come inside the 20 blocks before the 100th tick (5 s of the scan; the seconds already gone are as this body has watched them) only brings the body nearer to a charge
+  // that is aimed at where it stands, with less time to see it coming (a far body may still step aside): it is not begun.
+  const inside = Math.sqrt(Math.max(0, (SCAN_NEAR_M - 1) ** 2 - need.dy * need.dy));
+  const seconds = Math.max(0, need.horizontal - inside) / SPRINT_MPS + LANDING_REACT_S;
+  const left = SCAN_SECONDS - phaseSeconds(bot, dragon, 6);
+  return seconds <= left + SCAN_ARRIVE_SLACK_S ? need : null;
 }
 
 // ===== 2. the landing box =====

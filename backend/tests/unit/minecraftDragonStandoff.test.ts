@@ -121,6 +121,11 @@ describe('1. the perch scan: the body stays within 20 blocks of the dragon while
     expect(told.some(line => /止まり木の近くへ戻った/u.test(line))).toBe(true);
   });
 
+  it('(b2) a walk that cannot come inside the 20 blocks before the 100th tick is not begun (it would bring the body nearer a charge with less time to see it)', () => {
+    expect(perchScanNeed(fixture(6, { at: new Vec3(45.5, 64, 0.5) }).bot)).not.toBeNull();
+    expect(perchScanNeed(fixture(6, { at: new Vec3(56.5, 64, 0.5) }).bot)).toBeNull();
+  });
+
   it('(c) inside the margin the body is left alone, and so is a body while the dragon is not scanning', async () => {
     const near = fixture(6, { at: new Vec3(12.5, 64, 0.5) });
     installFloorReflexes(near.bot, floorConfig({ MINEBOT_FCA_REFLEXES: 'default' }), { fleeTickMs: 1 });
