@@ -182,7 +182,7 @@ describe('the floor in a cloud it cannot walk out of, under a roof it made: the 
     await run(f);
     expect(walk).toHaveBeenCalledTimes(1);
     expect(dig).not.toHaveBeenCalled();
-    expect(vi.mocked(pillarUp).mock.calls[0]![1]).toEqual({ n: 1, block: 'cobblestone' });
+    expect(vi.mocked(pillarUp).mock.calls[0]![1]).toEqual({ n: 1, block: 'cobblestone', placeTimeoutMs: 350 });
   });
   it('a cobblestone roof and the neighbours roofed too: it breaks the roof, then lays the block', async () => {
     const roofs: Record<string, string> = { [key(0, 65, 0)]: 'cobblestone' };

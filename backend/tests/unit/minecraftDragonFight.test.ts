@@ -552,7 +552,7 @@ describe('the floor reflex out of the dragon\'s reach', () => {
     f.bot.emit('physicsTick');
     await until(risen(1)); await new Promise(resolve => setTimeout(resolve, 150));
     expect(pillarUp).toHaveBeenCalledTimes(1);
-    expect(vi.mocked(pillarUp).mock.calls[0][1]).toEqual({ n: 1, block: 'cobblestone' });
+    expect(vi.mocked(pillarUp).mock.calls[0][1]).toEqual({ n: 1, block: 'cobblestone', placeTimeoutMs: 350 });
     expect(keys.some(([k, v]) => k === 'forward' && v)).toBe(false);
     const entries = f.bot.reflexLedger.entriesSince(0);
     expect(entries.some((entry: any) => entry.kind === 'retreat' && entry.outcome === 'done' && /cobblestone を足元に積んだ/u.test(entry.detail))).toBe(true);
@@ -584,7 +584,7 @@ describe('the floor reflex out of the dragon\'s reach', () => {
     delete f.bot.entities[41]; // landed, its cloud not yet in sight: the next look is not the 1.5 s of a blocked one
     f.bot.emit('physicsTick'); await until(risen(1));
     expect(pillarUp).toHaveBeenCalledTimes(1);
-    expect(vi.mocked(pillarUp).mock.calls[0][1]).toEqual({ n: 1, block: 'obsidian' });
+    expect(vi.mocked(pillarUp).mock.calls[0][1]).toEqual({ n: 1, block: 'obsidian', placeTimeoutMs: 350 });
   });
   it('says what to try when a cloud lies and there is no block to put under the feet', async () => {
     vi.mocked(pillarUp).mockClear();
@@ -594,7 +594,7 @@ describe('the floor reflex out of the dragon\'s reach', () => {
     expect(pillarUp).not.toHaveBeenCalled();
     expect(f.bot.reflexLedger.entriesSince(0).some((entry: any) => entry.kind === 'cover_none' && /積めるブロックが無い。次: 黒曜石か丸石/u.test(entry.detail))).toBe(true);
   });
-  it('rises again for the cloud laid at the new height, after a moment, and no more than three times in twenty seconds', async () => {
+  it('rises again for the cloud laid at the new height, after a moment, and no more than six times in twenty seconds', async () => {
     vi.mocked(pillarUp).mockClear();
     const { f } = armed(platformWorld());
     f.bot.inventory = { items: () => [OBSIDIAN], slots: [] };
@@ -608,10 +608,10 @@ describe('the floor reflex out of the dragon\'s reach', () => {
     f.bot.emit('physicsTick'); await until(risen(2));
     expect(pillarUp).toHaveBeenCalledTimes(2);
     const at = Date.now();
-    f.bot.floorReflexes.dragonRises = [at - 15_000, at - 9_000, at - 3_000];
+    f.bot.floorReflexes.dragonRises = [at - 19_000, at - 16_000, at - 13_000, at - 9_000, at - 6_000, at - 3_000];
     f.bot.floorReflexes.dragonNextAt = 0;
     f.bot.emit('physicsTick'); await new Promise(resolve => setTimeout(resolve, 200));
-    expect(pillarUp).toHaveBeenCalledTimes(2); // three within the twenty seconds: enough
+    expect(pillarUp).toHaveBeenCalledTimes(2); // six within the twenty seconds: enough
   });
   it('does not rise where the head or neck of the dragon is what reaches the body (a block under the feet takes it into the head box)', async () => {
     vi.mocked(pillarUp).mockClear();

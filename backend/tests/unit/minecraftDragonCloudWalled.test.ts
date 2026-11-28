@@ -168,7 +168,7 @@ describe('the rise out of a cloud, after a run that did not get away', () => {
     const entries = f.bot.reflexLedger.entriesSince(0) as any[];
     expect(entries.some(entry => entry.kind === 'retreat' && entry.outcome === 'failed' && /離れられなかった/.test(entry.detail))).toBe(true);
     expect(pillarUp).toHaveBeenCalledTimes(1);
-    expect(vi.mocked(pillarUp).mock.calls[0][1]).toEqual({ n: 1, block: 'obsidian' });
+    expect(vi.mocked(pillarUp).mock.calls[0][1]).toEqual({ n: 1, block: 'obsidian', placeTimeoutMs: 350 });
     expect(risen(f.bot).outcome).toBe('done');
     expect(risen(f.bot).detail).toContain('obsidian');
   });
@@ -179,7 +179,7 @@ describe('the rise out of a cloud, after a run that did not get away', () => {
     f.bot.emit('physicsTick');
     await until(() => !!risen(f.bot));
     expect(f.keys.filter(([k, v]) => k === 'forward' && v)).toEqual([]);
-    expect(vi.mocked(pillarUp).mock.calls[0][1]).toEqual({ n: 1, block: 'obsidian' });
+    expect(vi.mocked(pillarUp).mock.calls[0][1]).toEqual({ n: 1, block: 'obsidian', placeTimeoutMs: 350 });
     expect(risen(f.bot).outcome).toBe('done');
   });
 
