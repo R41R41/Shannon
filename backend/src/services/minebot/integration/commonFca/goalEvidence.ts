@@ -3,6 +3,7 @@ import { watchOwnedBedUses } from '../../execution/ActionExecution.js';
 import type { BodyTaskContext } from './bodyControlContract.js';
 import type { MinecraftControlCommand, MinecraftSkillDefinition } from './minecraftControlContract.js';
 import { boxDistance, partBox, type DragonPart } from '../../utils/dragonParts.js';
+import { onModBedHit } from '../../utils/dragonBedMod.js';
 
 export const GOAL_EVIDENCE_SKILL: MinecraftSkillDefinition = {
   name: 'goal-evidence', readOnly: true,
@@ -56,6 +57,7 @@ const KILL_DRAGON = 'minecraft:end/kill_dragon';
  */
 export class NativeGoalEvidence {
   private readonly stopOwnedBedUses: () => void;
+  private readonly stopModBedHits: () => void;
   private current: { context: BodyTaskContext; key: string; connectionId: string; deadline: number } | null = null;
   private readonly proofs = new Map<string, Proof>();
   private readonly attacks = new Map<number, Witness>();
@@ -84,6 +86,7 @@ export class NativeGoalEvidence {
         this.bedUsed = { x: use.head.x + .5, y: use.head.y + .5, z: use.head.z + .5, at: this.now(), task };
       };
     });
+    this.stopModBedHits = onModBedHit(bot, dragonDamage => this.modBedHit(dragonDamage));
     this.originalAttack = bot.attack;
     this.attackTap = (...args: any[]) => {
       const result = this.originalAttack.apply(bot, args);
@@ -169,6 +172,17 @@ export class NativeGoalEvidence {
     // The server's name for a hit and the client's hurt animation are two reports of one hit.
     if (witness.lastDamageAt === null || t - witness.lastDamageAt >= 250) witness.damages++;
     witness.lastDamageAt = t; witness.via.add(via);
+  }
+  /**
+   * The dragonbed MOD's `bed` line of this body's own booking (11/29): the server's own word that the body's bed, laid and woken as the
+   * player's action, took `dragonDamage` from the dragon. Run 27 killed the dragon with these alone and `boss.verified` never came.
+   */
+  private modBedHit(dragonDamage: number): void {
+    const current = this.current;
+    if (!(dragonDamage > 0) || !current || current.deadline <= this.now() || this.disconnected) return;
+    const entity = Object.values(this.bot.entities ?? {}).find(candidate => dragon(candidate));
+    const witness = this.witnessFor(entity);
+    if (witness) this.damaged(witness, 'explosion');
   }
   private bedUsedAt(block: any): void {
     if (dimension(this.bot) !== 'the_end' || !/_bed$/u.test(String(block?.name ?? '')) || !block?.position) return;
@@ -317,6 +331,7 @@ export class NativeGoalEvidence {
   }
   dispose(): void {
     this.stopOwnedBedUses();
+    this.stopModBedHits();
     if (this.bot.attack === this.attackTap) this.bot.attack = this.originalAttack;
     if (this.bot.activateBlock === this.activateTap) this.bot.activateBlock = this.originalActivate;
     this.bot.removeListener('entityDead', this.onDeath); this.bot.removeListener('entityGone', this.onGone); this.bot.removeListener('entityHurt', this.onHurt);

@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { CustomBot, InstantSkill } from '../types.js';
 import { actionSignal, delegateShield, handoverOf, motorOpsOf, nativeActionHost } from '../execution/ActionExecution.js';
 import { isThreat, LAYING_HANDS, reflexHeld, shooterWords, shootersInReach, shootersSeeing } from '../utils/floorReflexes.js';
+import { takeOwnBedBlastDamage } from '../utils/hitRecord.js';
 import { threatExposure } from '../utils/threatExposure.js';
 import { hideoutsFrom } from '../utils/huntCamp.js';
 import { scanLoadedBlocks } from '../utils/loadedBlockScan.js';
@@ -627,12 +628,18 @@ export async function runAct(bot: any, hands: ActHand[], stopIf?: ActStopIf, fac
   let fallStops = 4;
   /** A reflex gets the first word on a blow: the stop for hurt waits this long for one to act (the ledger's stop and the lease's cut come first). */
   const HURT_GRACE_MS = 250;
+  /** At or below this health the body's own bed blast stops the act like any blow (a blast is 4-5 health through armour in run 27). */
+  const OWN_BLAST_HP_FLOOR = 10;
   const acceptedNear = () => accepted.size > 0 && (Object.values(bot.entities ?? {}) as any[]).some(entity => entity?.position && entity !== bot.entity
     && accepted.has(String(entity.name ?? '').toLowerCase()) && entity.position.distanceTo(bot.entity.position) <= 6);
   const hurtOrFall = () => {
     const health = Number(bot.health ?? 20);
     // fill owns its HP floor and return budget, including during its go; a damage notice must not cut that return short.
     highWater = handNow?.do === 'fill' || ((handNow?.do === 'fight' || handNow?.do === 'attack') && acceptedNear()) ? health : Math.max(highWater, health);
+    // bed_reserve (11/29): the MOD's blast of the body's own bed is the hand's price, not a blow. Run 27 stopped three bookings on their
+    // first bed (20 → 15) and the dragon sat out the rest. Above OWN_BLAST_HP_FLOOR it is taken off; at or below, the stop is as before.
+    const ownBlast = takeOwnBedBlastDamage(bot);
+    if (ownBlast > 0 && handNow?.do === 'bed_reserve' && health > OWN_BLAST_HP_FLOOR) highWater = Math.max(health, highWater - ownBlast);
     if (highWater - health >= 4) {
       hurtAt ??= Date.now();
       if (Date.now() - hurtAt >= HURT_GRACE_MS && !reflexHeld(bot)) return stopWith(`被弾: 体力 ${Math.round(highWater)} → ${Math.round(health)}${shotAt()}`, 'damage_taken');

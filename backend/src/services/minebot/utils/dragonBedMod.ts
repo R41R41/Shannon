@@ -13,6 +13,8 @@
  *   burst_end  the booking ended (d: reason, fired, count, ticks, dragonHp0/1, playerHp0/1, playerDead, shots[])
  *   cancel_none  a cancel when nothing was booked
  */
+import { noteOwnBedBlast } from './hitRecord.js';
+
 export interface ModLine { ev: string; id: number | null; d: Record<string, any> }
 
 const PREFIX = '[dragonbed] ';
@@ -41,12 +43,21 @@ export class ModSession {
   disposed = false;
   /** The latest stand the MOD named, and whether the body is done walking to it. */
   stand: { x: number; y: number; z: number } | null = null;
-  readonly listener = (text: unknown) => {
-    const line = parseModLine(text);
+  readonly listener = (text: unknown, position?: unknown) => {
+    // A player's chat (mineflayer's 'chat') is never the MOD's: its lines are the server's system chat. A player saying a MOD line must not fire
+    // the booking's walk, nor count as the body's damage to the dragon (goal evidence, 11/29).
+    const line = position === 'chat' ? null : parseModLine(text);
     if (line) {
       if (line.ev === 'reserved') { this.id = line.id ?? this.id; this.lines.push(line); return; }
       if (line.ev === 'reserve_refused') { this.lines.push(line); return; }
-      if (this.id === null || line.id === this.id) this.lines.push(line);
+      if (this.id === null || line.id === this.id) {
+        // At once, not at the booking's 100 ms drain: the blast's hit and the act's hurt stop read it within a moment (run 27).
+        if (line.ev === 'bed') {
+          noteOwnBedBlast(this.bot, Number(line.d.playerDamage));
+          for (const heard of modBedHitListeners.get(this.bot) ?? []) { try { heard(Number(line.d.dragonDamage)); } catch { /* a listener's fault is its own */ } }
+        }
+        this.lines.push(line);
+      }
       return;
     }
     if (UNKNOWN_COMMAND.test(String(text ?? ''))) this.unknown = true;
@@ -59,6 +70,19 @@ export class ModSession {
   /** The lines that came since the last take, oldest first. */
   take(): ModLine[] { return this.lines.splice(0, this.lines.length); }
   dispose() { if (this.disposed) return; this.disposed = true; this.bot.removeListener?.('messagestr', this.listener); }
+}
+
+/**
+ * Who hears the MOD's `bed` lines of this body's own booking, with the damage the dragon took (goal evidence: the MOD's bed is the body's own,
+ * laid and woken as the player's action, but it passes neither `activateBlock` nor the bed-use watch, so run 27 killed the dragon and the body
+ * never counted a blow of its own). Returns the way to stop hearing.
+ */
+const modBedHitListeners = new WeakMap<object, Set<(dragonDamage: number) => void>>();
+export function onModBedHit(bot: object, heard: (dragonDamage: number) => void): () => void {
+  let set = modBedHitListeners.get(bot);
+  if (!set) { set = new Set(); modBedHitListeners.set(bot, set); }
+  set.add(heard);
+  return () => { modBedHitListeners.get(bot)?.delete(heard); };
 }
 
 /** When the MOD was found missing on this server connection (a later booking does not ask again until this passes). */

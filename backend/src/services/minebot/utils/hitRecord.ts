@@ -12,6 +12,13 @@ export const HIT_MAX = 20;
 /** A blow whose health update never came is closed with 0 after this long. */
 const SETTLE_MS = 1_500;
 
+/**
+ * The body's own bed blast (11/29): the dragonbed MOD lays and wakes the body's bed, and the blast names no attacker, so the hit read
+ * `environment` and the body said it was hurt by something it could not see (run 27). The MOD's `bed` line comes a moment after the
+ * blast's `damage_event`, so a blast relabels the unnamed hits within this window on both sides.
+ */
+export const OWN_BLAST_MS = 1_500;
+export const OWN_BED_BLAST = 'own_bed_explosion';
 export interface RecentHit { at: string; attackerId: number | null; attackerType: string; damage: number; life: number }
 interface Pending { hit: RecentHit; at: number }
 interface HitBot {
@@ -25,6 +32,9 @@ export class HitRecord {
   private hits: Array<{ hit: RecentHit; at: number }> = [];
   private pending: Pending[] = [];
   private lastHealth: number | null;
+  private ownBlasts: number[] = [];
+  /** The body's own blast damage not yet taken by the act's hurt stop (bedReserve's price, not a blow). */
+  private ownBlastDamage: Array<{ at: number; damage: number }> = [];
   constructor(private readonly bot: HitBot, private readonly now: () => number = Date.now) {
     this.lastHealth = typeof bot.health === 'number' ? bot.health : null;
     try { bot._client?.on?.('damage_event', (packet: any) => this.onDamage(packet)); } catch { /* a body without the packet */ }
@@ -39,7 +49,7 @@ export class HitRecord {
     // No attacker named: what the body's own state says hurt it (hot_floor@x,y,z, on_fire, wither…), never 'unknown' (run62).
     // An id no longer in the entity table (an arrow that landed, a mob that died) is `entity_gone`; the head adds ` #id` itself.
     const attackerType = entity ? String(entity.name ?? entity.type ?? 'entity_gone')
-      : id !== null ? 'entity_gone' : harmCause(this.bot as any);
+      : id !== null ? 'entity_gone' : this.ownBlastNear(t) ? OWN_BED_BLAST : harmCause(this.bot as any);
     const hit: RecentHit = { at: new Date(t).toISOString(), attackerId: id, attackerType, damage: 0, life: lifeOf(this.bot)?.number ?? 0 };
     this.hits.push({ hit, at: t });
     this.pending.push({ hit, at: t });
@@ -55,6 +65,21 @@ export class HitRecord {
       for (const entry of this.pending) entry.hit.damage = share;
       this.pending = [];
     }
+  }
+  private ownBlastNear(t: number): boolean { return this.ownBlasts.some(at => Math.abs(t - at) <= OWN_BLAST_MS); }
+  /** The MOD fired the body's own bed: the unnamed hits around it were that blast. `damage` is the MOD's own count of the health it took. */
+  noteOwnBlast(damage: number): void {
+    const t = this.now();
+    this.ownBlasts = [...this.ownBlasts.filter(at => t - at <= HIT_WINDOW_MS), t];
+    for (const entry of this.hits) if (entry.hit.attackerId === null && Math.abs(t - entry.at) <= OWN_BLAST_MS) entry.hit.attackerType = OWN_BED_BLAST;
+    if (Number.isFinite(damage) && damage > 0) this.ownBlastDamage.push({ at: t, damage });
+  }
+  /** The own-blast damage since the last take, within the window (older is dropped: it was felt and judged already). */
+  takeOwnBlastDamage(): number {
+    const t = this.now();
+    const sum = this.ownBlastDamage.filter(entry => t - entry.at <= OWN_BLAST_MS).reduce((total, entry) => total + entry.damage, 0);
+    this.ownBlastDamage = [];
+    return sum;
   }
   private trim(t: number): void {
     this.hits = this.hits.filter(entry => t - entry.at <= HIT_WINDOW_MS).slice(-HIT_MAX);
@@ -74,3 +99,6 @@ export function installHitRecord(bot: HitBot, now?: () => number): HitRecord {
   return made;
 }
 export function recentHitsOf(bot: object): RecentHit[] { return records.get(bot)?.recent() ?? []; }
+/** The dragonbed MOD's `bed` line for this body's own booking (dragonBedMod.ts): mark its blast as the body's own. */
+export function noteOwnBedBlast(bot: object, damage: number): void { records.get(bot)?.noteOwnBlast(damage); }
+export function takeOwnBedBlastDamage(bot: object): number { return records.get(bot)?.takeOwnBlastDamage() ?? 0; }
