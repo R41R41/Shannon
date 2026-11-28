@@ -46,6 +46,9 @@ export const SCOOP_PENDING_MS = 90_000;
 export const SCOOP_PENDING_TRIES = 3;
 export const SCOOP_GAP_MS = 2000;
 export const SCOOP_NEAR = 4;
+/** The fort's note is kept this long and tried this many times (the fight in the pond may last a minute before the water can be taken). */
+export const FORT_SCOOP_PENDING_MS = 600_000;
+export const FORT_SCOOP_PENDING_TRIES = 6;
 export const SCOOP_BUCKET_WAIT_MS = 3000;
 /** Cells of air between the feet and the floor with which the body still counts as standing without the water (a fall of three blocks costs nothing; one is kept for the feet's fraction and a body that is moving). */
 export const SCOOP_SAFE_DROP = 1;
@@ -80,7 +83,9 @@ export interface FallBody {
  * Water poured and not yet taken up: the cell of the source (over the ground it was poured on), when it was poured, the floor's tries since, when the last one began, and the hotbar slot the hand was on
  * before the clutch took the bucket (to be given back; absent when the bucket was in the hand already).
  */
-export interface PendingScoop { x: number; y: number; z: number; at: number; tries: number; lastAt?: number; hand?: number; handName?: string }
+export interface PendingScoop { x: number; y: number; z: number; at: number; tries: number; lastAt?: number; hand?: number; handName?: string;
+  /** The water of the water fort (utils/waterFortRun): a pond a body stood in, taken up when it is done, kept longer and taken from where the body stands in the water (`fortDry`). */
+  fort?: boolean }
 /** The last pour's target, send time, elapsed physics ticks (up to two), and actual target-cell confirmation. */
 export interface PourObservation { x: number; y: number; z: number; at: number; ticks: number; status: 'sent_unconfirmed' | 'water_observed' }
 /** The floor's fall history, recovery note, and bounded evidence of the last pour. */
@@ -201,7 +206,7 @@ export function groundUnder(read: BlockReader, at: { x: number; y: number; z: nu
 /**
  * Where the item `name` is that can be used at once: in the hand (`held`), or in a slot of the hotbar (`slot` 0 to 8: selecting it is one packet). Null for a pack slot or none: moving a stack is clicks.
  */
-function inHand(bot: FallBody, name: string): { held: boolean; slot: number } | null {
+export function inHand(bot: FallBody, name: string): { held: boolean; slot: number } | null {
   if (bot.heldItem?.name === name) return { held: true, slot: -1 };
   const item = bot.inventory?.items().find(entry => entry.name === name && typeof entry.slot === 'number' && entry.slot >= HOTBAR_FIRST && entry.slot <= HOTBAR_LAST);
   return item ? { held: false, slot: (item.slot as number) - HOTBAR_FIRST } : null;
@@ -261,7 +266,7 @@ export function clutchWanted(bot: FallBody, memory: FallMemory, now: number): st
  * The bucket used along the look, now: the packet carries the body's rotation (activateItemFacing says why), and nothing waits for a look to settle. Through the motor `port`: a body whose owner has
  * been taken (a stronger reflex holds it) sends nothing, the port throws there (independent review 2026-11-02, round 5: after the interruption the pour still went out through the bare bot).
  */
-function pourNow(port: FallBody, facing?: { yaw: number; pitch: number }): void {
+export function pourNow(port: FallBody, facing?: { yaw: number; pitch: number }): void {
   assertFallActive(port);
   const client = port._client, entity = port.entity;
   if (!client || !entity || !port.activateItem) return;
@@ -323,6 +328,14 @@ function fullCube(bot: FallBody, cell: Vec3): boolean {
     return Array.isArray(shapes) && shapes.some(box => Array.isArray(box) && box.length >= 6 && box[0] <= 0.001 && box[1] <= 0.001 && box[2] <= 0.001 && box[3] >= 0.999 && box[4] >= 0.999 && box[5] >= 0.999);
   } catch { return false; }
 }
+
+/** The fort's water may be taken where the body stands in it: the cell under the source is a full cube (the body stays on that floor without the water) and the body is no higher than a step above it. */
+function fortDry(bot: FallBody, pending: PendingScoop): boolean {
+  const at = bot.entity?.position;
+  if (!at) return false;
+  return fullCube(bot, new Vec3(pending.x, pending.y - 1, pending.z)) && Math.abs(at.y - pending.y) <= 1.2;
+}
+const dryEnough = (bot: FallBody, pending: PendingScoop): boolean => pending.fort ? fortDry(bot, pending) : standsDry(bot);
 
 const AIR_NAMES = new Set(['air', 'cave_air', 'void_air']);
 /**
@@ -388,7 +401,7 @@ async function takeUp(bot: FallBody, port: FallBody, memory: FallMemory, pending
     const source = sourceOf(bot, pending);
     if (!source) { delete memory.scoop; return { success: true, result: '汲み直す水の源がもう無い', scooped: false }; }
     // The water may be what holds the body up: the source is taken only where the body would stand without it (the note stays for a later try).
-    if (!standsDry(bot)) return { success: false, result: '水を抜くと足場が無い（水に支えられている）ので汲み直さない', scooped: false };
+    if (!dryEnough(bot, pending)) return { success: false, result: '水を抜くと足場が無い（水に支えられている）ので汲み直さない', scooped: false };
     try {
       if (bot.heldItem?.name !== 'bucket') {
         const empty = inHand(bot, 'bucket');
@@ -398,7 +411,7 @@ async function takeUp(bot: FallBody, port: FallBody, memory: FallMemory, pending
       assertFallActive(port); await port.lookAt?.(source.offset(0.5, 0.4, 0.5), true);
       if (interrupted(port)) return { ...TAKEN, scooped: false };
       // Asked again just before the use: the body and the water are not where they were a look ago.
-      if (!standsDry(bot) || !isSource(bot, source)) return { success: false, result: '汲む直前に足場か水が変わったので汲み直さない', scooped: false };
+      if (!dryEnough(bot, pending) || !isSource(bot, source)) return { success: false, result: '汲む直前に足場か水が変わったので汲み直さない', scooped: false };
       // The first source along the look is the one used: another one in the body's own cell would be taken instead of the note's. Not used then, and the note is dropped (once).
       if (!firstSourceIsOurs(bot, source)) { delete memory.scoop; return { success: false, result: '照準の先で最初の水の源が記録の水ではないので汲まない（メモは捨てた）', scooped: false }; }
       pourNow(port);
@@ -445,13 +458,13 @@ export function scoopWanted(bot: FallBody, memory: FallMemory, now: number): boo
   memoryInLife(bot, memory);
   const pending = memory.scoop, body = bot.entity;
   if (!pending || !body) { if (!pending) closeNoteLife(memory); return false; }
-  if (now - pending.at > SCOOP_PENDING_MS || pending.tries >= SCOOP_PENDING_TRIES) { delete memory.scoop; closeNoteLife(memory); return false; }
+  if (now - pending.at > (pending.fort ? FORT_SCOOP_PENDING_MS : SCOOP_PENDING_MS) || pending.tries >= (pending.fort ? FORT_SCOOP_PENDING_TRIES : SCOOP_PENDING_TRIES)) { delete memory.scoop; closeNoteLife(memory); return false; }
   if (!inHand(bot, 'bucket')) {
     // The server's word that the bucket is empty is on its way for a moment after the pour: the note is not dropped for want of the empty bucket before then.
     if (now - pending.at > SCOOP_BUCKET_WAIT_MS) { delete memory.scoop; closeNoteLife(memory); }
     return false;
   }
-  if ((bot.health ?? 20) <= 0 || !(body.onGround || body.isInWater) || !standsDry(bot)) return false;
+  if ((bot.health ?? 20) <= 0 || !(body.onGround || body.isInWater) || !dryEnough(bot, pending)) return false;
   if (pending.lastAt !== undefined && now - pending.lastAt < SCOOP_GAP_MS) return false;
   return Math.hypot(body.position.x - (pending.x + 0.5), body.position.y - pending.y, body.position.z - (pending.z + 0.5)) <= SCOOP_NEAR;
 }

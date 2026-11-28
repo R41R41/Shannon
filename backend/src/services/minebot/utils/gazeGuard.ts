@@ -1,5 +1,6 @@
 import { Vec3 } from 'vec3';
 import { eyeHeight } from './bodyPose.js';
+import { endDragonOf, isEnd } from './dragonState.js';
 
 const RANGE = 64;
 const MARGIN = 2;
@@ -15,8 +16,11 @@ export interface GazeSample {
   eyes: Vec3; creatures: Array<{ id?: number; eyes: Vec3; distance: number }>;
   target?: { id: number; part: string };
 }
+export interface GazeLease { until: number; ids: number[] }
 export interface GazeGuardState {
   enabled: boolean; averted: number;
+  /** Time-limited exemptions for named endermen only (a hand that must stare at one on purpose). Nothing else is ever exempt. */
+  leases?: Map<string, GazeLease>;
   bySource?: Partial<Record<GazeSource, number>>;
   attackAverted?: number; attackBlocked?: number; unresolved?: number;
   lastAverted?: GazeSample; lastAttackBlocked?: GazeSample;
@@ -73,6 +77,22 @@ export function avertedPitchInRange(eyes: Vec3, yaw: number, pitch: number, crea
   return candidates.sort((a, b) => Math.abs(a - wanted) - Math.abs(b - wanted) || a - b)[0] ?? null;
 }
 
+/** The pitch whose view vector is farthest outside every cone (most negative worst margin): straight down, straight up or a steep dip. */
+export function leastViolatingPitch(eyes: Vec3, yaw: number, creatures: GazeTarget[]): number {
+  let best = -HALF_PI, bestWorst = Infinity;
+  for (const pitch of [-HALF_PI, -1.2, HALF_PI, 1.2, -0.8]) {
+    const view = viewVector(yaw, pitch);
+    let worst = -Infinity;
+    for (const creature of creatures) {
+      const line = creature.eyes.minus(eyes), distance = line.norm();
+      if (distance < 1e-6) continue;
+      worst = Math.max(worst, view.dot(line) / distance - (1 - creature.tolerance / distance));
+    }
+    if (worst < bestWorst) { best = pitch; bestWorst = worst; }
+  }
+  return best;
+}
+
 export function avertedPitch(eyes: Vec3, yaw: number, pitch: number, creatures: GazeTarget[]): number {
   return avertedPitchInRange(eyes, yaw, pitch, creatures) ?? pitch;
 }
@@ -83,8 +103,34 @@ export function gazeEyes(bot: GazeBody, position = bot.entity?.position): Vec3 {
   return (position ?? new Vec3(0, 0, 0)).offset(0, height, 0);
 }
 
+export const GAZE_LEASE_MS = 3000;
+export function liveGazeLeases(state: GazeGuardState | undefined, now = Date.now()): Set<number> {
+  const ids = new Set<number>();
+  for (const [owner, lease] of state?.leases ?? []) {
+    if (lease.until <= now) state!.leases!.delete(owner);
+    else for (const id of lease.ids) ids.add(id);
+  }
+  return ids;
+}
+
+/** Why a deliberate stare is refused right now (the End with a living dragon: every enderman there is a danger), or null. */
+export function gazeSuspendRefusal(bot: unknown): string | null {
+  try { return isEnd(bot as any) && endDragonOf(bot as any) ? 'エンドで竜が生きている間は、エンダーマンの目を見ない' : null; } catch { return null; }
+}
+
+/** Let one named enderman be looked at for a short while (renew it each tick; it ends by itself). False: refused, keep the guard. */
+export function suspendGaze(bot: unknown, owner: string, id: number, ms = GAZE_LEASE_MS, now = Date.now()): boolean {
+  const state = (bot as GazeBody).gazeGuard;
+  if (!state) return true;
+  if (gazeSuspendRefusal(bot)) return false;
+  (state.leases ??= new Map()).set(owner, { until: now + ms, ids: [id] });
+  return true;
+}
+export function resumeGaze(bot: unknown, owner: string): void { (bot as GazeBody).gazeGuard?.leases?.delete(owner); }
+
 export function gazeTargets(bot: GazeBody): GazeTarget[] {
-  return Object.values(bot.entities ?? {}).filter(entity => entity?.name === 'enderman' && entity.position && entity !== bot.entity)
+  const exempt = liveGazeLeases(bot.gazeGuard);
+  return Object.values(bot.entities ?? {}).filter(entity => entity?.name === 'enderman' && entity.position && entity !== bot.entity && !exempt.has(entity.id))
     .map(entity => ({ id: entity.id, eyes: entity.position.offset(0, 2.55, 0), tolerance: 0.025,
       rangeDistance: bot.entity ? entity.position.distanceTo(bot.entity.position) : Infinity }));
 }
@@ -121,8 +167,15 @@ function recordAverted(bot: GazeBody, state: GazeGuardState, source: GazeSource,
 function guarded(bot: GazeBody, state: GazeGuardState, source: GazeSource, yaw: number, pitch: number, eyes = gazeEyes(bot)): GazeLook {
   const requested = { yaw, pitch };
   if (!state.enabled || !bot.entity) return requested;
-  const held = avertedPitchInRange(eyes, yaw, pitch, gazeTargets(bot));
-  if (held === null) { state.unresolved = (state.unresolved ?? 0) + 1; return requested; }
+  const targets = gazeTargets(bot);
+  const held = avertedPitchInRange(eyes, yaw, pitch, targets);
+  if (held === null) {
+    // No pitch at this yaw is clear. Fail closed: the least-bad pitch, never the dangerous one that was asked for.
+    state.unresolved = (state.unresolved ?? 0) + 1;
+    const least = leastViolatingPitch(eyes, yaw, targets);
+    if (least !== pitch) recordAverted(bot, state, source, requested, { yaw, pitch: least }, eyes);
+    return { yaw, pitch: least };
+  }
   if (held !== pitch) recordAverted(bot, state, source, requested, { yaw, pitch: held }, eyes);
   return { yaw, pitch: held };
 }
@@ -177,6 +230,15 @@ export function installGazeGuard(bot: GazeBody): void {
             pitch: Math.fround(-held.pitch * 180 / Math.PI) };
         }
         if (rotates || held.pitch !== requested.pitch) sent = held;
+      }
+      if (name === 'use_item' && bot.entity && state.enabled && data?.rotation && Number.isFinite(data.rotation.x) && Number.isFinite(data.rotation.y)) {
+        // Eating, a shield, a bow and a bucket send the look inside the packet itself: the same cone check applies to it.
+        const yaw = Math.PI - data.rotation.x * Math.PI / 180, pitch = -data.rotation.y * Math.PI / 180;
+        const held = guarded(bot, state, 'packet', yaw, pitch);
+        if (held.pitch !== pitch) {
+          data = { ...data, rotation: { x: data.rotation.x, y: Math.fround(-held.pitch * 180 / Math.PI) } };
+          bot.entity.pitch = held.pitch;
+        }
       }
       return write.call(this, name, data, ...rest);
     };

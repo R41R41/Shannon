@@ -1,3 +1,4 @@
+import { gazeSuspendRefusal, resumeGaze, suspendGaze } from './gazeGuard.js';
 import { Vec3 } from 'vec3';
 import pathfinder from 'mineflayer-pathfinder';
 import { ENDERMAN_ANGRY_STRIKE_HEIGHTS, ENDERMAN_EYE, ENDERMAN_LEGS, endermanLine, ENDERMAN_STARE_MS, atRoofCentre, endermanAngry, endermanStrikePoint, endermanView,
@@ -187,7 +188,6 @@ export class EndermanCamp {
   private staredSince = 0;
   private restares = 0;
   private blindSince = 0;
-  private guardWas: boolean | null = null;
   private replans = 0;
   private readonly targetId: number;
   private standing: Cell;
@@ -263,12 +263,12 @@ export class EndermanCamp {
     });
   }
 
-  /** The look held off the enderman's eyes by the body's gaze guard is let go while the hand stares, and put back. */
-  private guard(on: boolean): void {
-    const state = (this.ctx.bot as any).gazeGuard as { enabled: boolean } | undefined;
-    if (!state) return;
-    if (!on) { if (this.guardWas === null) this.guardWas = state.enabled; state.enabled = false; }
-    else if (this.guardWas !== null) { state.enabled = this.guardWas; this.guardWas = null; }
+  /** The look held off the target's eyes by the body's gaze guard is let go for that one enderman while the hand stares (a short lease that ends by itself), and put back.
+   * False: refused (the End with a living dragon), so the hand must not stare. */
+  private guard(on: boolean): boolean {
+    if (!on) return suspendGaze(this.ctx.bot, 'camp', this.targetId);
+    resumeGaze(this.ctx.bot, 'camp');
+    return true;
   }
   /** Put everything back (the hand's end). */
   release(): void { this.stopShift(); this.stopReach(); this.stopExit(); this.guard(true); }
@@ -552,7 +552,8 @@ export class EndermanCamp {
       if (!view.eyes.clear || now - this.blindSince > SIGHT_MS) await this.returnFromExit(live, now, 'not_visible');
       else if (this.staredSince && now - this.staredSince >= ENDERMAN_STARE_MS) await this.returnFromExit(live, now, 'stared');
       else {
-        this.staredSince ||= now; this.observation.stareAt ??= now; this.guard(false);
+        if (!this.guard(false)) { await this.returnFromExit(live, now, 'not_visible'); return { kind: 'wait' }; }
+        this.staredSince ||= now; this.observation.stareAt ??= now;
         try {
           const turned = await guard(this.ctx, Promise.resolve(bot.lookAt(live.position.offset(0, ENDERMAN_EYE, 0), true)), 300);
           if (!turned) await this.returnFromExit(live, now, 'not_visible');
@@ -787,10 +788,10 @@ export class EndermanCamp {
         if (now - this.staredSince >= ENDERMAN_STARE_MS + ANGER_ACK_MS) return this.failure('enderman_not_angry', 'not_provoked', `約0.5秒目を見ても敵対を確認できない（${box.toFixed(1)}m）。同じ場所で目を見続けない`, this.cell);
         return { kind: 'wait' };
       }
+      if (!this.guard(false)) return this.failure('enderman_provoke_refused', 'refused', `${gazeSuspendRefusal(bot)}。怒らせる手は使わない`, this.cell);
       this.blindSince = 0;
       this.staredSince ||= now;
       this.observation.stareAt ??= now;
-      this.guard(false);
       try { void Promise.resolve(bot.lookAt(live.position.offset(0, ENDERMAN_EYE, 0), true)).catch(() => undefined); } catch { /* the port is no longer ours */ }
       return { kind: 'wait' };
     }

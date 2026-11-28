@@ -80,7 +80,8 @@ class AttackNearest extends InstantSkill {
         }
 
         // 指定がない場合は敵対的なMobのみ
-        return hostileMobs.some((mob) => name.includes(mob));
+        // An enderman is never an unnamed target: it is struck only when named (or it has already struck, which the body's reflex handles).
+        return hostileMobs.some((mob) => mob !== 'enderman' && name.includes(mob));
       });
 
       if (!target) {

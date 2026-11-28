@@ -22,7 +22,7 @@ const log = createLogger('Minebot:ReflexLedger');
  * a rule that did not hold above the flee's health is a `melee_none` with decision=skip, and the low-health flee's own entry carries n4, n8 and decision=flee.
  * r9: on a floor the same kind also says a blow back ("打ち返した 2 回（iron_sword）・当たった 2・相手の残り体力 4"). run62 #5 adds the guarded step and two-high barrier; its pillar says "3段積んで上がった".
  */
-export type ReflexKind = 'retreat' | 'eat' | 'armor' | 'flee' | 'pickup' | 'budget' | 'shield' | 'fireball' | 'knock' | 'lava' | 'magma' | 'breath' | 'cover' | 'cover_none' | 'melee' | 'melee_none' | 'wall';
+export type ReflexKind = 'retreat' | 'eat' | 'armor' | 'flee' | 'pickup' | 'budget' | 'shield' | 'fireball' | 'knock' | 'lava' | 'magma' | 'breath' | 'cover' | 'cover_none' | 'melee' | 'melee_none' | 'wall' | 'fort' | 'anger';
 export type ReflexOutcome = 'done' | 'cut' | 'failed';
 export interface ReflexEntry {
   seq: number; at: number; kind: ReflexKind; detail: string; outcome: ReflexOutcome;

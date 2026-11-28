@@ -152,7 +152,7 @@ class AttackContinuously extends InstantSkill {
       const targetNames: string[] = rawInput === 'food_animals' || rawInput === 'food' || rawInput === 'livestock'
         ? foodAnimals
         : rawInput === 'hostile'
-          ? hostileMobs
+          ? hostileMobs.filter(mob => mob !== 'enderman')
           : rawInput
             ? rawInput.split(',').map(s => s.trim()).filter(Boolean)
             : [];
@@ -161,7 +161,7 @@ class AttackContinuously extends InstantSkill {
         if (targetNames.length > 0) {
           return targetNames.some(t => name.includes(t));
         }
-        return hostileMobs.some(mob => name.includes(mob));
+        return hostileMobs.some(mob => mob !== 'enderman' && name.includes(mob));
       };
       // A colour asked for: a sheep of another colour, or one already shorn, is not a target (other kinds are not affected).
       const matchesEntity = (entity: any): boolean => {

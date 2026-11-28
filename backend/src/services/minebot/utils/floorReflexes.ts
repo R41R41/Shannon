@@ -26,8 +26,11 @@ import { eyeOf, probeSight } from './probeTools.js';
 import { boundedMeleeBarrier } from './meleeBarrier.js';
 import { bodyOverlap } from './placeFacts.js';
 import { cloudReaches, cloudZoneAtCell, dragonHazards, exitsFireballLine, hazardCentres, lyingCloudZones, type Hazard } from './dragonDanger.js';
-import { isEnd } from './dragonState.js';
-import { carryBucket, carryWanted, clutchWanted, noteCarryTry, runFallClutch, scoopBack, scoopWanted, type FallMemory } from './fallClutch.js';
+import { endDragonOf, isEnd } from './dragonState.js';
+import { blackBoxOf } from './blackbox.js';
+import { viewVector } from './gazeGuard.js';
+import { runWaterFort } from './waterFortRun.js';
+import { carryBucket, carryWanted, clutchWanted, inHand as bucketInHand, noteCarryTry, runFallClutch, scoopBack, scoopWanted, type FallMemory } from './fallClutch.js';
 
 const log = createLogger('Minebot:FloorReflexes');
 
@@ -54,6 +57,15 @@ export const FLOOR_SCOOP_PRIORITY = 100;
 export const FLOOR_CARRY_PRIORITY = 100;
 const SCOOP_TIMEOUT_MS = 3000;
 const CARRY_TIMEOUT_MS = 3000;
+/** The water fort (11/29): over the planner's acts and the taking-up of water, under the meal, the flee, the retreat, the clutch and every dragon reflex (each of them cuts it and the water is taken up later). */
+export const FLOOR_FORT_PRIORITY = 150;
+const FORT_TIMEOUT_MS = 75_000;
+const FORT_GAP_MS = 20_000;
+const FORT_AFTER_MS = 3_000;
+const FORT_BEAT_MS = 1_500;
+const FORT_NEAR_M = 10;
+const FORT_FAR_M = 24;
+const FORT_CLOSING_MPS = 2;
 export const FLOOR_EAT_PRIORITY = 200;
 /** Between the retreat (350) and the meal (200): the low-health flee (default mode, P8). */
 export const FLOOR_FLEE_PRIORITY = 250;
@@ -272,6 +284,10 @@ export interface FloorState {
   dragonRises?: number[];
   /** The End: the highest y since the body last stood, when the water-bucket clutch last began, and the water it poured and has not yet taken up (utils/fallClutch). */
   fall?: FallMemory;
+  /** The water fort: running (its hand holds the body), its last sign of life, the earliest next start, and how far each angry enderman was a moment ago (to see one coming). */
+  fort?: { running: boolean; beat: number; nextAt: number; checkAt: number; seen: Map<number, { d: number; at: number }> };
+  /** Why endermen got angry: their flag a moment ago by id, and the body's look of the last two seconds. */
+  anger?: { seen: Map<number, boolean>; looks: Array<{ at: number; yaw: number; pitch: number }> };
 }
 
 /** Continue contracts (4): what the reflex goes on with after its cap; the holder in the control view while it lasts. */
@@ -3782,8 +3798,10 @@ export function installFloorReflexes(bot: FloorBody, config: FloorConfig = floor
   const scoopTick = (): boolean => {
     const memory = state.fall;
     if (!memory?.scoop) return false;
-    if (!config.retreat || !isEnd(bot)) { delete memory.scoop; return false; }
+    if (!config.retreat || (!isEnd(bot) && !memory.scoop.fort)) { delete memory.scoop; return false; }
     const t = now();
+    // The fort's water keeps an enderman that is after the body at the shore: not taken up while one is near.
+    if (memory.scoop.fort && fortEnemies(t).length) return false;
     // No reflex holds the body or is between two hands (a flee, a fight with a melee enemy, the continuation of a shield or a step back), and no handover is reserved for the act that is to come.
     if (reflexHeld(bot) || bridgeOf(bot, t) || meleeEpisode(bot, t) || reservationOf(bot)) return false;
     let wanted = false;
@@ -3822,7 +3840,121 @@ export function installFloorReflexes(bot: FloorBody, config: FloorConfig = floor
       .catch(() => undefined);
     return true;
   };
+  /** The angry endermen (flag, or one that just struck) within `range` of the body. */
+  const fortEnemies = (t: number, range = FORT_FAR_M): FloorEntity[] => {
+    const at = bot.entity?.position;
+    if (!at) return [];
+    return Object.values(bot.entities ?? {}).filter(e => e?.name === 'enderman' && e.position && e.position.distanceTo(at) <= range
+      && (isAngry(e as never, bot.registry) || (typeof e.id === 'number' && (state.hitBy ?? []).some(hit => hit.id === e.id && t - hit.at <= HIT_BY_MS))));
+  };
+  const fortHolds = (t: number): boolean => !!state.fort?.running && t - state.fort.beat < FORT_BEAT_MS;
+  /**
+   * The water fort (owner's order, 11/29): an enderman that is after the body is near or coming, a bucket of water is in the hand or the hotbar, and nothing stronger holds the body: the water is poured on
+   * flat ground where it spreads, the body fights from the pond out of the enderman's reach, and the water is taken up again (utils/waterFortRun). While it lives the other near-enemy hands (the engagement
+   * rule, the melee hand, the flee) do not take the body out of the water; the dragon's reflexes, the clutch, the retreat and the meal stay over it.
+   */
+  const fortTick = (): boolean => {
+    if (!config.flee) return false;
+    const fort = state.fort ??= { running: false, beat: 0, nextAt: 0, checkAt: 0, seen: new Map() };
+    const t = now(), body = bot.entity;
+    if (fort.running || t < fort.nextAt || t < fort.checkAt || state.busy || !body || (bot.health ?? 0) <= 0) return false;
+    fort.checkAt = t + 100;
+    if (!body.onGround && !body.isInWater) return false;
+    if (/nether/u.test(String((bot as { game?: { dimension?: string } }).game?.dimension ?? ''))) return false;
+    if (hasActiveSafetyLease(bot) || escapeRunning(bot) || bot.lavaReflex?.engaged === true || bot.breathingReflex?.engaged === true || isHeadCombatRunning(bot)) return false;
+    let threatened = false;
+    for (const enemy of fortEnemies(t)) {
+      const id = enemy.id, d = enemy.position.distanceTo(body.position);
+      if (typeof id !== 'number') continue;
+      const prev = fort.seen.get(id);
+      const closing = prev && t - prev.at >= 250 ? (prev.d - d) / ((t - prev.at) / 1000) : 0;
+      if (!prev || t - prev.at >= 250) fort.seen.set(id, { d, at: t });
+      if (d <= FORT_NEAR_M || closing >= FORT_CLOSING_MPS) threatened = true;
+    }
+    if (fort.seen.size > 64) fort.seen.clear();
+    if (!threatened) return false;
+    if (!bucketInHand(bot as never, 'water_bucket')) return false;
+    try { if (isEnd(bot) && dragonHazards(bot, { now: t }).length) return false; } catch { return false; }
+    const memory = state.fall ??= {};
+    fort.running = true; fort.beat = t;
+    const port = createMotorPort(bot);
+    log.warn('🌊 怒ったエンダーマンに襲われる: 水を置いて池の中で戦う');
+    const handle = ledger.begin('fort', 'エンダーマンに襲われたので、水を置いてその中で戦う', 200);
+    const deps = {
+      delay: (ms: number) => abortableDelay(port, ms),
+      aborted: () => actionSignal(port as never)?.aborted === true,
+      taken: rethrowIfTaken,
+      blade: bestBlade as never,
+      bladeWaitMs,
+      hazard: () => { try { return isEnd(bot) && dragonHazards(bot, { now: now() }).length > 0; } catch { return true; } },
+      angry: (entity: { id?: number }) => fortEnemies(now(), 100).some(e => e === entity || (e.id !== undefined && e.id === entity.id)),
+      beat: () => { fort.beat = now(); },
+    };
+    void take('floor-fort', FLOOR_FORT_PRIORITY, FORT_TIMEOUT_MS, async () => {
+      const result = await runWaterFort(bot as never, port as never, memory, deps as never);
+      return { success: result.success, result: result.result };
+    }).then(result => {
+      const done = result as { success?: boolean; failureType?: string; result?: string } | undefined;
+      const cut = done?.failureType === 'interrupted';
+      handle.detail = (cut ? `エンダーマンに襲われたので水を置いたが、途中で強い反射に取られた（${memory.scoop?.fort ? '水は残した：あとで拾う' : '水は残っていない'}）` : String(done?.result ?? '水の砦が終わった')).slice(0, 200);
+      ledger.end(handle, done?.success ? 'done' : cut ? 'cut' : 'failed');
+      fort.nextAt = now() + (done?.success ? FORT_AFTER_MS : FORT_GAP_MS);
+    }, () => { ledger.end(handle, 'failed'); fort.nextAt = now() + FORT_GAP_MS; })
+      .catch(() => undefined)
+      .finally(() => { fort.running = false; });
+    return true;
+  };
+  /** Why an enderman became angry, told once in the ledger (plain words) and kept in the black box: its flag turning on, and what the body had done a moment before (looked into its eyes, struck it) or nothing known. */
+  const angerWatch = (): void => {
+    const body = bot.entity;
+    if (!body) return;
+    const t = now(), watch = state.anger ??= { seen: new Map(), looks: [] };
+    const last = watch.looks[watch.looks.length - 1];
+    if (!last || t - last.at >= 100) {
+      watch.looks.push({ at: t, yaw: body.yaw ?? 0, pitch: body.pitch ?? 0 });
+      while (watch.looks.length > 30 || (watch.looks[0] && t - watch.looks[0].at > 2500)) watch.looks.shift();
+    }
+    const told: string[] = [];
+    for (const e of Object.values(bot.entities ?? {})) {
+      if (e?.name !== 'enderman' || typeof e.id !== 'number' || !e.position) continue;
+      const angry = isAngry(e as never, bot.registry), was = watch.seen.get(e.id);
+      watch.seen.set(e.id, angry);
+      if (!angry || was === true) continue;
+      const distance = e.position.distanceTo(body.position);
+      const blow = blackBoxOf(bot)?.lastBlowAt(e.id) ?? null;
+      const struck = blow !== null && t - blow <= 4000;
+      const eyes = e.position.offset(0, 2.55, 0);
+      let eye = false;
+      for (const sample of watch.looks) {
+        if (t - sample.at > 2000) continue;
+        for (const height of [1.62, 1.27]) {
+          const line = eyes.minus(body.position.offset(0, height, 0)), length = line.norm();
+          if (length > 64 || length < 1e-6) continue;
+          if (viewVector(sample.yaw, sample.pitch).dot(line) / length > 1 - 0.05 / length) eye = true;
+        }
+      }
+      let dragonNear = false;
+      try { const dragon = endDragonOf(bot as never); dragonNear = !!dragon && dragon.position.distanceTo(e.position) <= 25; } catch { dragonNear = false; }
+      const cause = struck ? 'struck' : eye ? 'eye' : 'unknown';
+      const words = struck ? `こちらが先に打った（${((t - blow!) / 1000).toFixed(1)}秒前）`
+        : eye ? '目を合わせた疑い（視線が目の方向に入っていた）'
+          : `不明（目も合わせず打ってもいない${dragonNear ? '・竜が近くにいる' : ''}${was === undefined ? '・初めて見た時には既に怒っていた' : ''}）`;
+      told.push(`#${e.id}（${distance.toFixed(0)}m）${words}`);
+      const guard = (bot as { gazeGuard?: { enabled?: boolean; averted?: number; unresolved?: number; attackBlocked?: number } }).gazeGuard;
+      blackBoxOf(bot)?.note('anger', { id: e.id, distance: Math.round(distance * 10) / 10, cause, firstSight: was === undefined, dragonNear,
+        yaw: Math.round((body.yaw ?? 0) * 1000) / 1000, pitch: Math.round((body.pitch ?? 0) * 1000) / 1000,
+        gaze: guard ? { on: guard.enabled, averted: guard.averted, unresolved: guard.unresolved, attackBlocked: guard.attackBlocked } : null });
+      if (told.length >= 6) break;
+    }
+    if (watch.seen.size > 300) watch.seen.clear();
+    if (told.length) {
+      const text = `エンダーマンが怒った。原因: ${told.slice(0, 3).join('、')}${told.length > 3 ? `、ほか${told.length - 3}体` : ''}`.slice(0, 200);
+      log.info(`😠 ${text}`);
+      try { ledger.note('anger', text); } catch { /* a report */ }
+    }
+  };
   bot.on('physicsTick', () => {
+    try { angerWatch(); } catch { /* a report must not change what the reflex did */ }
     // r7: the health seen tick by tick (the cover goes on while it falls).
     const health = bot.health ?? 20, seen = state.healthSeen;
     if (!seen) state.healthSeen = { last: health, fellAt: -Infinity };
@@ -3870,6 +4002,8 @@ export function installFloorReflexes(bot: FloorBody, config: FloorConfig = floor
       }
     }
     if (state.retreat.engaged || state.busy) return;
+    // The pond is the body's: what comes below keeps to it (a hand that walks toward an enemy would take the body out of the water).
+    if (fortHolds(now())) return;
     // The End: out of the dragon's breath, fireball line and perch boxes, whatever the planner is doing (a fight with the dragon included).
     if (dragonTick()) return;
     // The planner's own fight (combat, combat-engage, attack-nearest, attack-continuously) holds the body: the floor neither runs from it
@@ -3891,6 +4025,8 @@ export function installFloorReflexes(bot: FloorBody, config: FloorConfig = floor
     if (burningLow && coverTick()) return;
     if (!isHeadCombatRunning(bot) && contactShooterNear(bot) && meleeTick()) return;
     if (coverTick()) return;
+    // The water fort: an angry enderman is near or coming and a bucket of water is carried (owner, 11/29).
+    if (fortTick()) return;
     // Owner decision 11/10: inside the engagement rule the body strikes first, at any health, before the flee and the guarded hands below.
     if (engageTick()) return;
     // r8: a melee enemy near, at the rim of a drop (or hurting the body on a floor): one minimal hand, before the flee and the last stand.

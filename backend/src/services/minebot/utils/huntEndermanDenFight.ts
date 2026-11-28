@@ -1,3 +1,4 @@
+import { gazeSuspendRefusal, resumeGaze, suspendGaze } from './gazeGuard.js';
 import { Vec3 } from 'vec3';
 import { nativeActionHost } from '../execution/ActionExecution.js';
 import { endermanAngry, ENDERMAN_EYE, looksAtEyes } from './huntEnderman.js';
@@ -64,7 +65,6 @@ export class EndermanDenFight {
   private readonly began = Date.now();
   private readonly floorHp: number;
   private lastHealth: number;
-  private guardWas: boolean | null = null;
   private blindAt: number | null = null;
   private stareAt: number | null = null;
   private arrived = false;
@@ -133,11 +133,10 @@ export class EndermanDenFight {
   private keysOff(): void {
     for (const name of ['forward', 'back', 'left', 'right', 'sprint', 'jump', 'sneak']) try { this.bot.setControlState(name, false); } catch { /* the motor lease may be over */ }
   }
-  private gaze(on: boolean): void {
-    const state = this.bot.gazeGuard;
-    if (!state) return;
-    if (!on) { this.guardWas ??= state.enabled; state.enabled = false; }
-    else if (this.guardWas !== null) { state.enabled = this.guardWas; this.guardWas = null; }
+  private gaze(on: boolean): boolean {
+    if (!on) return suspendGaze(this.bot, 'den', this.targetId);
+    resumeGaze(this.bot, 'den');
+    return true;
   }
   release(): void {
     this.gaze(true); this.keysOff(); this.sampleHealth();
@@ -288,7 +287,7 @@ export class EndermanDenFight {
           if (Object.values(this.bot.entities).some(e => e.id !== live.id && e.name === 'enderman' && e.isValid !== false && looksAtEyes(from, yaw, pitch, e.position))) {
             return this.failure('den_gaze_conflict', '指定個体の目の線に別のエンダーマンもいる');
           }
-          this.gaze(false);
+          if (!this.gaze(false)) return this.failure('enderman_provoke_refused', `${gazeSuspendRefusal(this.bot)}。怒らせる手は使わない`);
           await this.protectedWork(ctx => guard(ctx, this.bot.lookAt(eye, true), 300));
           return { kind: 'wait' };
         }

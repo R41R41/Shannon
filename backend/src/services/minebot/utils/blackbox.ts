@@ -4,6 +4,7 @@ import { performance } from 'node:perf_hooks';
 import { promisify } from 'node:util';
 import { gzip } from 'node:zlib';
 import { createLogger } from '../../../utils/logger.js';
+import { isAngry } from './hostileMobHints.js';
 
 const log = createLogger('Minebot:BlackBox');
 const gzipAsync = promisify(gzip);
@@ -36,10 +37,11 @@ const RUN_FILES_MAX = 400, RUN_BYTES_MAX = 150_000_000, ALL_BYTES_MAX = 1_500_00
 const CONTROLS = ['forward', 'back', 'left', 'right', 'jump', 'sprint', 'sneak'] as const;
 
 type Num = number;
-/** [t, x, y, z, vx, vy, vz, onGround(0|1), controls bits, health] */
-export type TickRow = [Num, Num, Num, Num, Num, Num, Num, 0 | 1, Num, Num];
+/** [t, x, y, z, vx, vy, vz, onGround(0|1), controls bits, health, yaw, pitch] (the look is last: the cause of an enderman's anger is read from it) */
+export type TickRow = [Num, Num, Num, Num, Num, Num, Num, 0 | 1, Num, Num, Num, Num];
 export interface BoxEvent { t: number; k: string; [key: string]: unknown }
-export interface NearRow { t: number; c: Array<[number, string, number, number, number, number | null]> }
+/** [id, kind, x, y, z, health, angry (1: its anger flag is set, 0: not, absent for other kinds)] */
+export interface NearRow { t: number; c: Array<[number, string, number, number, number, number | null, (0 | 1)?]> }
 export interface BlackBoxStats { ticks: number; meanUs: number; p99Us: number; maxUs: number; nearMeanUs: number }
 export interface BlackBoxDump {
   v: 1; id: string; kind: string; at: string; reason: string; task: string | null; serverId: string | null; dimension: string | null;
@@ -68,6 +70,7 @@ export class BlackBox {
   private readonly events: BoxEvent[] = [];
   private readonly near: NearRow[] = [];
   private tickCount = 0;
+  private readonly blowAt = new Map<number, number>();
   private readonly costs = new Float64Array(2048);
   private costIndex = 0;
   private costSum = 0;
@@ -81,8 +84,12 @@ export class BlackBox {
 
   constructor(private readonly bot: any, readonly root: string, private readonly now: () => number = Date.now) {}
 
+  /** When the body last struck this creature (its own blow, by id), or null. */
+  lastBlowAt(id: number): number | null { return this.blowAt.get(id) ?? null; }
+
   /** One event into the ring (any module may add one: `blackBoxOf(bot)?.note(...)`). */
   note(kind: string, data: Record<string, unknown> = {}): void {
+    if (kind === 'blow' && typeof data.id === 'number') { this.blowAt.set(data.id, this.now()); if (this.blowAt.size > 200) this.blowAt.delete(this.blowAt.keys().next().value as number); }
     this.events.push({ t: this.now(), k: kind, ...data });
     if (this.events.length > EVENTS_MAX) this.events.splice(0, this.events.length - EVENTS_MAX);
   }
@@ -109,7 +116,8 @@ export class BlackBox {
     let bits = 0;
     for (let i = 0; i < CONTROLS.length; i++) { try { if (bot.controlState?.[CONTROLS[i]!]) bits |= 1 << i; } catch { /* unread */ } }
     const p = entity.position, v = entity.velocity ?? { x: 0, y: 0, z: 0 };
-    this.ticks.push([t, r3(p.x), r3(p.y), r3(p.z), r3(v.x), r3(v.y), r3(v.z), entity.onGround ? 1 : 0, bits, typeof bot.health === 'number' ? r2(bot.health) : -1]);
+    this.ticks.push([t, r3(p.x), r3(p.y), r3(p.z), r3(v.x), r3(v.y), r3(v.z), entity.onGround ? 1 : 0, bits, typeof bot.health === 'number' ? r2(bot.health) : -1,
+      typeof entity.yaw === 'number' ? r3(entity.yaw) : 0, typeof entity.pitch === 'number' ? r3(entity.pitch) : 0]);
     this.tickCount++;
     if (this.tickCount % NEAR_EVERY_TICKS === 0) {
       const nearStarted = performance.now();
@@ -118,7 +126,7 @@ export class BlackBox {
         if (!other?.position || other === entity || other.type === 'object' && other.name === 'item' && other.position.distanceTo(p) > 6) continue;
         if (other.position.distanceTo(p) > NEAR_RANGE) continue;
         rows.push([Number(other.id), String(other.name ?? other.username ?? other.type ?? '?'), r2(other.position.x), r2(other.position.y), r2(other.position.z),
-          typeof other.health === 'number' ? r2(other.health) : null]);
+          typeof other.health === 'number' ? r2(other.health) : null, ...(other.name === 'enderman' ? [isAngry(other, bot.registry) ? 1 : 0] as [0 | 1] : [])]);
       }
       this.near.push({ t, c: rows.slice(0, 40) });
       const nearCost = performance.now() - nearStarted;
