@@ -206,11 +206,11 @@ describe('an enderman whose eyes the own cap hid from every step out is not pick
 
 describe("fight's eyes-not-in-the-line stop reads 届かない, not dig's 掘れない (end1109p05 replay r4: the head dug its own cap)", () => {
   it("gives the word 届かない to eyes_not_visible and keeps 掘れない for a dig's not_visible", () => {
-    expect(closedWord('eyes_not_visible')).toBe('届かない');
+    expect(closedWord('eyes_not_visible')).toBe('対象に届かない');
     expect(closedWord('not_visible')).toBe('掘れない');
-    expect(closedWord('enderman_did_not_arrive')).toBe('届かない');
+    expect(closedWord('enderman_did_not_arrive')).toBe('対象に届かない');
     expect(closedWord('build_stalled')).toBe('時間切れ');
-    expect(stoppedLine('eyes_not_visible', 'fight 止まった not_visible: enderman #4 この屋根の下からは #4 を狙えない')).toMatch(/^届かない: /u);
+    expect(stoppedLine('eyes_not_visible', 'fight 止まった not_visible: enderman #4 この屋根の下からは #4 を狙えない')).toMatch(/^対象に届かない: /u);
   });
 });
 

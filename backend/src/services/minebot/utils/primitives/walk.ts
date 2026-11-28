@@ -116,16 +116,16 @@ export function whyBlocked(bot: any, from: Cell, to: Cell): { reason: string; te
       const over = readCell(bot, nx, y + 2, nz), above = readCell(bot, x, y + 2, z);
       if (rise === 1 && passable(head) && passable(over) && passable(above)) {
         // r7: a fence or a wall is not climbed; nor a block a cell up from a low floor (a slab: 1.5) — the route search's own limits.
-        if (isTall(feet)) return { reason: 'wall', text: `壁: (${nx},${y},${nz}) ${feet.name} は高さ 1.5（柵・塀は上れない）（一歩ではない）`, at: { x: nx, y, z: nz } };
+        if (isTall(feet)) return { reason: 'wall', text: `壁: (${nx},${y},${nz}) ${feet.name} は高さ 1.5（柵・塀は上れない）（歩いて進めない）`, at: { x: nx, y, z: nz } };
         const climb = climbRise(reader(bot), x, y, z, nx, nz);
         if (climb > MAX_CLIMB + 1e-9) {
-          return { reason: 'wall', text: `壁: 上り ${climb.toFixed(1)}（今の床 (${x},${y - 1},${z}) ${readCell(bot, x, y - 1, z)?.name ?? '?'} の上から (${nx},${y},${nz}) ${feet.name} の上まで。walk の上りは ${MAX_CLIMB} まで）（一歩ではない）`, at: { x: nx, y, z: nz } };
+          return { reason: 'wall', text: `壁: 上り ${climb.toFixed(1)}（今の床 (${x},${y - 1},${z}) ${readCell(bot, x, y - 1, z)?.name ?? '?'} の上から (${nx},${y},${nz}) ${feet.name} の上まで。walk の上りは ${MAX_CLIMB} まで）（歩いて進めない）`, at: { x: nx, y, z: nz } };
         }
         x = nx; z = nz; y = y + 1; continue;
       }
       const why = rise >= 2 ? `段差 ${rise >= 4 ? '4 以上' : rise}（(${nx},${y},${nz}) ${feet.name}${rise >= 2 ? ` と (${nx},${y + 1},${nz}) ${head.name}` : ''}。walk の上りは 1 まで）`
         : !passable(over) ? `段の上 (${nx},${y + 2},${nz}) が ${over?.name ?? '未ロード'} で頭がつかえる` : `跳ぶ所の頭上 (${x},${y + 2},${z}) が ${above?.name ?? '未ロード'}`;
-      return { reason: 'wall', text: `壁: ${why}（一歩ではない）`, at: { x: nx, y, z: nz } };
+      return { reason: 'wall', text: `壁: ${why}（歩いて進めない）`, at: { x: nx, y, z: nz } };
     }
     if (!passable(head)) return { reason: 'low_ceiling', text: `頭の高さ (${nx},${y + 1},${nz}) が ${head.name} で通れない`, at: { x: nx, y: y + 1, z: nz } };
     if (feet.name === 'water' || head.name === 'water') { x = nx; z = nz; continue; }

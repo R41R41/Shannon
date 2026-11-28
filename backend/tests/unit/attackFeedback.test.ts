@@ -93,10 +93,10 @@ it("words an eat whose food did not go down as 時間切れ, not 無い (S1 lab 
   expect(closedWord('not_eaten')).toBe('時間切れ');
   expect(closedWord('missing_item')).toBe('無い');
   // end1126b: the roof camp's stops were read as 無い, like "no way".
-  expect(closedWord('enderman_not_visible')).toBe('届かない');
+  expect(closedWord('enderman_not_visible')).toBe('対象に届かない');
   expect(closedWord('support_not_removed')).toBe('掘れない');
   expect(closedWord('roof_incomplete')).toBe('置けない');
-  expect(closedWord('moved')).toBe('一歩ではない');
+  expect(closedWord('moved')).toBe('歩いて進めない');
 });
 
 it('stops chasing a blaze 10 m from where the chase began, and keeps after a wither skeleton (end1108h16: a chase and shots took her 15 to 36 m off the spawner)', async () => {
@@ -122,7 +122,7 @@ it('stops chasing a blaze 10 m from where the chase began, and keeps after a wit
   const blaze = await run('blaze');
   expect(blaze.reason).toBe('leash');
   expect(blaze.text).toContain('を追うのをやめた: 追い始めた所から');
-  expect(closedWord('leash')).toBe('届かない');
+  expect(closedWord('leash')).toBe('対象に届かない');
   expect((await run('wither_skeleton')).reason).toBe('cannot_reach');
 });
 

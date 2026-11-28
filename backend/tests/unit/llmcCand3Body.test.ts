@@ -23,12 +23,12 @@ describe('stoppedLine: the root of the stop comes first and is not cut; the expl
   it('without a cause the line is what it was (160 at most, the cell at the back)', () => {
     const line = stoppedLine('wall', 'あ'.repeat(300), 'stone', undefined, '（同じ所・同じ理由で2回目）');
     expect(line.length).toBe(LINE_MAX);
-    expect(line.startsWith('一歩ではない: ')).toBe(true);
+    expect(line.startsWith('歩いて進めない: ')).toBe(true);
     expect(line.endsWith('（同じ所・同じ理由で2回目）。そのマスは stone')).toBe(true);
   });
-  it('with a cause: 一歩ではない（元: …）: text; 260 at most; the cause whole', () => {
+  it('with a cause: 歩いて進めない（元: …）: text; 260 at most; the cause whole', () => {
     const line = stoppedLine('stuck', '4秒進めず止まった（今 (1,64,0)）。' + 'あ'.repeat(400), 'air', '経路探索は道を見つけたが体は進まなかった・水の中・今のマスが水の流れ 5', '（同じ所・同じ理由で3回目）');
-    expect(line.startsWith('一歩ではない（元: 経路探索は道を見つけたが体は進まなかった・水の中・今のマスが水の流れ 5）: 4秒進めず止まった')).toBe(true);
+    expect(line.startsWith('歩いて進めない（元: 経路探索は道を見つけたが体は進まなかった・水の中・今のマスが水の流れ 5）: 4秒進めず止まった')).toBe(true);
     expect(line.length).toBe(LINE_MAX_WITH_CAUSE);
     expect(line.endsWith('（同じ所・同じ理由で3回目）。そのマスは air')).toBe(true);
   });
@@ -67,7 +67,7 @@ describe('run 37: the six walks that did not move, as the act\'s line now reads 
     bot.entity.isInWater = true;
     const line = await lineOf(bot);
     // Run 5 (11/11): with no block to lay, the stream hint (what stops it) comes first in the cause; the walk's own causes follow whole.
-    expect(line.startsWith('一歩ではない（元: 流れは dirt か cobblestone を 1 個持てば止められる（上流のマスに置く）・')).toBe(true);
+    expect(line.startsWith('歩いて進めない（元: 流れは dirt か cobblestone を 1 個持てば止められる（上流のマスに置く）・')).toBe(true);
     expect(line).toContain('経路探索は道を見つけたが体は進まなかった・水の中・今のマスが水の流れ 5）: ');
     expect(line.length).toBeLessThanOrEqual(LINE_MAX_WITH_CAUSE);
   }, 20000);
@@ -76,7 +76,7 @@ describe('run 37: the six walks that did not move, as the act\'s line now reads 
     const bot = stuckBody((x, y, z) => (x === 1 && z === 0 && y === 64 ? door('lower') : x === 1 && z === 0 && y === 65 ? door('upper') : floor(x, y)), [new Vec3(1, 64, 0), new Vec3(2, 64, 0), new Vec3(3, 64, 0)]);
     bot.activateBlock = vi.fn(async () => { throw new Error('no reach'); });
     const line = await lineOf(bot);
-    expect(line.startsWith('一歩ではない（元: ')).toBe(true);
+    expect(line.startsWith('歩いて進めない（元: ')).toBe(true);
     expect(line.slice(0, 120)).toContain('次のマスが閉じた oak_door');
     expect(line.slice(0, 120)).toContain('扉を開けようとして失敗');
     expect(line.slice(0, 120)).toContain('経路探索は道を見つけたが体は進まなかった');
@@ -86,7 +86,7 @@ describe('run 37: the six walks that did not move, as the act\'s line now reads 
     const trapdoor = { name: 'oak_trapdoor', boundingBox: 'block', getProperties: () => ({ open: false, half: 'bottom', facing: 'east', waterlogged: false }) };
     const bot = stuckBody((x, y, z) => (x === 1 && y === 64 && z === 0 ? trapdoor : floor(x, y)), [], 'noPath');
     const line = await lineOf(bot);
-    expect(line.startsWith('一歩ではない（元: 経路探索は道が見つからないと答えた・次のマスが閉じた oak_trapdoor）: ')).toBe(true);
+    expect(line.startsWith('歩いて進めない（元: 経路探索は道が見つからないと答えた・次のマスが閉じた oak_trapdoor）: ')).toBe(true);
   }, 20000);
 
   it('a block at the head of the next cell (the stairs of a house): named in the root', async () => {

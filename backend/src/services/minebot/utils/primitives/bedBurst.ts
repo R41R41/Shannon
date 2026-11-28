@@ -40,7 +40,9 @@ export async function bedBurst(ctx: StepContext, args: BedBurstArgs): Promise<St
   const seatedWhy: Record<string, number> = {};
   let lastHazard: string | undefined;
   let diagnostic: (stage: string, code: string, extra?: () => Record<string, unknown>) => void = () => {};
-  const result = (done: number, code: string, unknown = false): StepOutcome => { diagnostic('finish', code, () => ({ done, changedBy, refusal: lastHazard, seatedWhy: { ...seatedWhy } })); return { ok: true, ...(unknown ? { goal: 'unknown' as const } : {}), code,
+  // 11/28 (H4): a burst that could not confirm one explosion is not a success: it fails with its stop code as the reason (a use it could not see the end of keeps its goal 'unknown'), and keepsGoing lets the hands after it (the retreat) still run, as they did when this said ok.
+  const result = (done: number, code: string, unknown = false): StepOutcome => { diagnostic('finish', code, () => ({ done, changedBy, refusal: lastHazard, seatedWhy: { ...seatedWhy } }));
+    return { ok: done > 0, ...(unknown ? { goal: 'unknown' as const } : {}), ...(done > 0 ? {} : { reason: code, keepsGoing: true }), code,
     text: `ベッド爆破: 爆発を確かめられたのは ${done} 回（頼まれたのは最大 ${args.count} 回）。止まった理由: ${bedBurstStopWords(code)}`, at: args.at[1], progress: { unit: 'item', done, left: null } }; };
   if (!isEnd(host) || dragon?.name !== 'ender_dragon' || ![2, 3].includes(startPhase ?? -1)) return { ok: false, reason: 'not_this_landing', text: 'bed_burst: 指定した竜は今、降りてくる途中（phase 2）でも着陸の途中（phase 3）でもない。だから起爆できない' };
   if (host.version !== '1.21.11') return { ok: false, reason: 'unsupported_bed_protocol', text: 'bed_burst: 1.21.11で検証された送信形式が必要' };

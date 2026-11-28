@@ -653,7 +653,8 @@ export async function runAct(bot: any, hands: ActHand[], stopIf?: ActStopIf, fac
       const entries = ledger?.entriesSince(mark).filter(entry => !LEDGER_QUIET.has(entry.kind)) ?? [];
       // r6 (run 29): a reflex's note does not stop a hand that is laying blocks (it may be what walls the threat off); the act stops when
       // that hand is over. A reflex that takes the body still cuts it at once (its lease aborts the action: onCut).
-      if (entries.length && handNow?.do !== 'fill' && !LAYING_HANDS.has(String(host.actHandNow ?? ''))) return stopWith(entries.map(entry => entry.detail).join('、'), 'reflex');
+      // bed_reserve (11/28): a reflex's note alone does not end the booking (a reflex that takes the body cuts the act through its lease, and the booking waits for it: bedReserve, NativeCommonFcaBody).
+      if (entries.length && handNow?.do !== 'fill' && handNow?.do !== 'bed_reserve' && !LAYING_HANDS.has(String(host.actHandNow ?? ''))) return stopWith(entries.map(entry => entry.detail).join('、'), 'reflex');
       // An accepted kind is not counted (the contract's 1.4): the act is there to fight it.
       const near = typeof stopIf?.hostileWithin === 'number' ? (Object.values(bot.entities ?? {}) as any[]).filter(entity => entity?.position && entity !== bot.entity
         && !accepted.has(String(entity.name ?? '').toLowerCase()) && entity.position.distanceTo(bot.entity.position) <= stopIf.hostileWithin! && isThreat(bot, entity) && !sealed(entity)) : [];
@@ -908,7 +909,7 @@ export async function runAct(bot: any, hands: ActHand[], stopIf?: ActStopIf, fac
         continue;
       }
       // A hand that fails by itself may let the act go on (onFail); what stops the act from outside its hands (the signal aborted) and a full pack never do.
-      const goesOn = !control.signal.aborted && outcome.reason !== 'inventory_full' && handContinuesOnFail(hand);
+      const goesOn = !control.signal.aborted && outcome.reason !== 'inventory_full' && (handContinuesOnFail(hand) || outcome.keepsGoing === true);
       if (goesOn) report.failureType ??= outcome.reason ?? 'failed';
       else if (!actFailed) {
         report.failureType = outcome.reason ?? 'failed';

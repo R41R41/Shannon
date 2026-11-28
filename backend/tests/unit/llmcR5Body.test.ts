@@ -63,7 +63,7 @@ describe('walk: over only when the feet are at the target (run 28: "着いた（
     const out = await walk(ctx(bot), { to: { x: 2, y: 64, z: 0 } });
     expect(out.ok).toBe(false);
     expect(out.reason).toBe('not_arrived');
-    expect(closedWord(out.reason)).toBe('一歩ではない');
+    expect(closedWord(out.reason)).toBe('歩いて進めない');
     expect(out.text).toContain('(2,64,0) に着いていない（今 (0,64,0)');
     expect(out.text).toContain('的まで 2.0m');
     expect(out.text).toContain('頭の高さ (1,65,0) が stone');

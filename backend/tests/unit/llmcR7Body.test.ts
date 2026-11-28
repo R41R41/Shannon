@@ -340,7 +340,7 @@ describe.skipIf(!L)('the walk\'s rules read fences, slabs and carpets as the rou
     expect(probe.reachable).toBe(false);
     expect(probe.text).toContain('(4,64,0) は nether_brick_fence（高さ 1.5。柵・塀は上れず、上にも立てない）');
     // The walk's own reading of the straight line says the same.
-    expect(walkModule.whyBlocked(bot, { x: 1, y: 64, z: 0 }, { x: 8, y: 64, z: 0 })?.text).toBe('壁: (4,64,0) nether_brick_fence は高さ 1.5（柵・塀は上れない）（一歩ではない）');
+    expect(walkModule.whyBlocked(bot, { x: 1, y: 64, z: 0 }, { x: 8, y: 64, z: 0 })?.text).toBe('壁: (4,64,0) nether_brick_fence は高さ 1.5（柵・塀は上れない）（歩いて進めない）');
   });
 
   it('a slab, then a block a cell up: the route search does not climb 1.5 from the slab, and neither does probe path', async () => {

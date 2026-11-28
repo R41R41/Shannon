@@ -1522,7 +1522,7 @@ export function lastStandChoice(bot: FloorBody, skip?: LastStand['kind'], cause:
       // its health (a step left is for the flee, which had just refused). The blade at the nearest in reach, a group too (not a heavy one).
       const hand = choice.hand ?? (heavyRefused(melee) ? null : lastBlow(bot, melee, items));
       return hand ? { kind: 'melee', hand,
-        detail: `${lead} ${hand.detail}。足場: ${footingWords(choice.footing)} ${where}${fact}` } : null;
+        detail: `${lead} ${hand.detail}。足元の床: ${footingWords(choice.footing)} ${where}${fact}` } : null;
     }
   }
   // (a) A threat in arm's reach that can get at the body. A lit creeper is never hit (the blast is the danger); an unlit one may be (the knock helps).
@@ -1544,7 +1544,7 @@ export function lastStandChoice(bot: FloorBody, skip?: LastStand['kind'], cause:
       try {
         const threats = meleeThreatsNear(bot);
         const choice = threats.length ? meleeChoice(bot, threats, { hands: 0, beingHit: true }) : null;
-        if (choice?.hand) return { kind: 'melee', hand: choice.hand, detail: `${lead} ${choice.hand.detail}。足場: ${footingWords(choice.footing)} ${where}${fact}` };
+        if (choice?.hand) return { kind: 'melee', hand: choice.hand, detail: `${lead} ${choice.hand.detail}。足元の床: ${footingWords(choice.footing)} ${where}${fact}` };
       } catch { /* no hand */ }
     }
     return null;
@@ -3424,7 +3424,7 @@ export function installFloorReflexes(bot: FloorBody, config: FloorConfig = floor
       if (t - (state.meleeNotedAt ?? -Infinity) < MELEE_NOTE_GAP_MS) return;
       state.meleeNotedAt = t;
       const footing = footingWords(choice.footing);
-      try { ledger.end(Object.assign(ledger.begin('melee_none', '', MELEE_DETAIL_MAX), { detail: `${who}: ${text}${footing ? `。足場: ${footing}` : ''}`.slice(0, MELEE_DETAIL_MAX) }), 'failed'); } catch { /* a report */ }
+      try { ledger.end(Object.assign(ledger.begin('melee_none', '', MELEE_DETAIL_MAX), { detail: `${who}: ${text}${footing ? `。足元の床: ${footing}` : ''}`.slice(0, MELEE_DETAIL_MAX) }), 'failed'); } catch { /* a report */ }
     };
     const striking = choice.hand?.kind === 'hit';
     if (striking ? hits >= MELEE_MAX_HITS : hands >= MELEE_MAX_HANDS) {
@@ -3472,7 +3472,7 @@ export function installFloorReflexes(bot: FloorBody, config: FloorConfig = floor
           const still = meleeThreatsNear(bot);
           nearest = still.length ? ` 今${still[0].distance.toFixed(1)}m` : ' 4m内に居ない';
         } catch { /* the line stands without it */ }
-        handle.detail = `${who}: ${said}${failed}。足場: ${footing || '空所なし'}${nearest} 体力${Math.round((bot.health ?? 0) * 10) / 10}`.slice(0, MELEE_DETAIL_MAX);
+        handle.detail = `${who}: ${said}${failed}。足元の床: ${footing || '空所なし'}${nearest} 体力${Math.round((bot.health ?? 0) * 10) / 10}`.slice(0, MELEE_DETAIL_MAX);
         ledger.end(handle, done ? 'done' : (result as { failureType?: string } | undefined)?.failureType === 'interrupted' ? 'cut' : 'failed');
       }, () => { ledger.end(handle, 'failed'); })
       .catch(() => undefined)

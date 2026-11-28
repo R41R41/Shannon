@@ -4,7 +4,7 @@
  */
 export const MINE_MAKE_SMELT_WORDS: Record<string, string> = {
   // mine
-  no_block: '無い', no_tool: '掘れない', tool_broke: '掘れない', full: '満杯', unreachable: '届かない', limit_time: '時間切れ', limit_dig: '掘れない', danger: '溶岩が流れ込む',
+  no_block: '無い', no_tool: '掘れない', tool_broke: '掘れない', full: '満杯', unreachable: '対象に届かない', limit_time: '時間切れ', limit_dig: '掘れない', danger: '溶岩が流れ込む',
   // make
   missing: '無い', no_table: '無い', no_recipe: '無い', craft_failed: '無い',
   // smelt

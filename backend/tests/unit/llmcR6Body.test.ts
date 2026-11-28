@@ -85,7 +85,7 @@ describe('attack hold: 8 s with nothing in reach and sight is 届かない, with
     const json = JSON.parse((await running).result);
     expect(json).toMatchObject({ ok: false, stoppedBy: 'failure' });
     const line: string = json.lines[0].line;
-    expect(line.startsWith('届かない: 8秒、打てる所')).toBe(true);
+    expect(line.startsWith('対象に届かない: 8秒、打てる所')).toBe(true);
     expect(line).toContain('最寄り blaze #9 (0,70,0) 上6・目から');
     expect(line).toContain('見えない：間に (0,66,0) stone ほか 1');
     expect(line).toContain('0回打った');

@@ -12,7 +12,9 @@ vi.mock('../../src/services/minebot/utils/primitives/place.js', async original =
 vi.mock('../../src/services/minebot/utils/primitives/bedBurst.js', async original => ({ ...await original<any>(), bedBurst: mocks.burst }));
 vi.mock('../../src/services/minebot/utils/bedBurstRuntime.js', () => ({ bedBurstWorld: () => ({ dragon: () => mocks.receipt.current }) }));
 
-import { bedReserve, cancelBedReserve } from '../../src/services/minebot/utils/primitives/bedReserve.js';
+import { bedReserve, cancelBedReserve, dropBedReserve, resumeBedReserve, suspendedBedReserve } from '../../src/services/minebot/utils/primitives/bedReserve.js';
+import { isBedReserveOnly } from '../../src/services/minebot/integration/commonFca/nativeBody.js';
+import { StepStopped } from '../../src/services/minebot/utils/primitives/common.js';
 import { landingEtaSeconds, landingZone, landingZoneHit, routeThroughZone, windowVerdict } from '../../src/services/minebot/utils/dragonLandingZone.js';
 import { bedBurstStopWords } from '../../src/services/minebot/utils/bedBurst.js';
 import { handProblem } from '../../src/services/minebot/utils/actHandRules.js';
@@ -245,5 +247,114 @@ describe('what the head is told is plain (11/28: "新設黒曜石6/12" was read 
     }
     expect(bedBurstStopWords('something_new')).toBe('理由の語 something_new');
     expect(bedBurstStopWords('packet_write_failed:Error')).toMatch(/通信/u);
+  });
+});
+
+describe('a reflex that takes the body (11/28): the booking waits for it and goes on with what is left', () => {
+  const settle = (ms = 250) => new Promise(resolve => setTimeout(resolve, ms));
+
+  it('a reflex stop while the booking watches ends the act with a plain word of what is left, and keeps the booking for the body to start again', async () => {
+    const f = fixture(0); wire(); const control = new AbortController();
+    const run = bedReserve({ ...f.ctx, stop: control.signal } as any, { count: 4, seconds: 60 });
+    await settle(200);
+    control.abort('interrupted_by_reflex');
+    const error: any = await run.catch(e => e);
+    expect(error).toBeInstanceOf(StepStopped);
+    expect(error.name).toBe('StepStopped');
+    expect(error.summary).toMatch(/反射のため止まった。残りは 4 回・あと約 [0-9]+ 秒。体は反射が終わった後に自分で見張りへ戻る/u);
+    expect(error.progress).toEqual({ unit: 'item', done: 0, left: 4 });
+    expect(suspendedBedReserve(f.bot)).toMatchObject({ left: 4, fired: 0 });
+    dropBedReserve(f.bot);
+    expect(suspendedBedReserve(f.bot)).toBeNull();
+  });
+
+  it('the body starts it again after the reflex: the same booking goes on (the count, the time), fires at the next descent and tells that a reflex stopped it', async () => {
+    const f = fixture(0); wire(undefined, 3); const control = new AbortController();
+    const first = bedReserve({ ...f.ctx, stop: control.signal } as any, { count: 3, seconds: 60 });
+    await settle(200);
+    control.abort('interrupted_by_reflex');
+    await first.catch(() => undefined);
+    expect(resumeBedReserve(f.bot)).toBe(true);
+    f.dragon.metadata[16] = 2; mocks.receipt.current = { approach: 1, history: farHistory, uses: 0, lastUse: null };
+    const out = await bedReserve(f.ctx as any, { count: 5, seconds: 5 });
+    expect(out.ok).toBe(true);
+    expect(out.code).toBe('reserve_done');
+    expect(out.text).toMatch(/予約は 3 回まで/u);
+    expect(out.text).toMatch(/反射が体を動かしたのは 1 回/u);
+    expect(calls).toEqual(['go', 'place obsidian×4', 'bed_burst #43 3']);
+  });
+
+  it('a reflex in the middle of a descent: what was done stays, the descent is tried again after the reflex while the dragon is still coming down', async () => {
+    const f = fixture(2); wire(); mocks.receipt.current = { approach: 1, history: farHistory, uses: 0, lastUse: null };
+    mocks.go.mockImplementationOnce(async () => { calls.push('go'); throw new StepStopped('interrupted_by_reflex'); });
+    const first: any = await bedReserve(f.ctx as any, { count: 3, seconds: 60 }).catch(e => e);
+    expect(first).toBeInstanceOf(StepStopped);
+    expect(first.summary).toMatch(/残りは 3 回/u);
+    expect(resumeBedReserve(f.bot)).toBe(true);
+    const out = await bedReserve(f.ctx as any, { count: 3, seconds: 60 });
+    expect(out.ok).toBe(true);
+    expect(calls).toEqual(['go', 'go', 'place obsidian×4', 'bed_burst #43 3']);
+    expect(out.text).toMatch(/反射が体を動かしたため、この降下は途中で止まった/u);
+    expect(out.text).toMatch(/撃った回数 3/u);
+  });
+
+  it('a walk that returns "not ok" because the act was stopped from above is a stop, not a failed walk', async () => {
+    const f = fixture(2); wire(); const control = new AbortController();
+    mocks.receipt.current = { approach: 1, history: farHistory, uses: 0, lastUse: null };
+    mocks.go.mockImplementationOnce(async () => { control.abort('interrupted_by_reflex'); return { ok: false, text: '止められた' }; });
+    const error: any = await bedReserve({ ...f.ctx, stop: control.signal } as any, { count: 3, seconds: 60 }).catch(e => e);
+    expect(error).toBeInstanceOf(StepStopped);
+    expect(suspendedBedReserve(f.bot)).toMatchObject({ left: 3 });
+    dropBedReserve(f.bot);
+  });
+
+  it('a stop that is not a reflex (a cancel by the head, stopIf, a hit) ends the booking: nothing is kept', async () => {
+    for (const reason of ['cancelled', 'stop_if_hp', 'damage_taken']) {
+      const f = fixture(0); const control = new AbortController();
+      const run = bedReserve({ ...f.ctx, stop: control.signal } as any, { count: 3, seconds: 60 });
+      await settle(150);
+      control.abort(reason);
+      const error: any = await run.catch(e => e);
+      expect(error.summary).toBeUndefined();
+      expect(suspendedBedReserve(f.bot)).toBeNull();
+      expect(resumeBedReserve(f.bot)).toBe(false);
+    }
+  });
+
+  it('a booking that is cut with too little time left is not kept (a descent cannot be made in it); one that was cancelled is let go at once', async () => {
+    const f = fixture(0); const control = new AbortController();
+    const run = bedReserve({ ...f.ctx, stop: control.signal } as any, { count: 3, seconds: 10 });
+    await settle(2300);
+    control.abort('interrupted_by_reflex');
+    await run.catch(() => undefined);
+    expect(suspendedBedReserve(f.bot)).toBeNull();
+    const g = fixture(0); const second = new AbortController();
+    const again = bedReserve({ ...g.ctx, stop: second.signal } as any, { count: 3, seconds: 60 });
+    await settle(150);
+    second.abort('interrupted_by_reflex');
+    await again.catch(() => undefined);
+    expect(cancelBedReserve(g.bot)).toMatchObject({ ok: true, text: expect.stringMatching(/取り消した/u) });
+    expect(suspendedBedReserve(g.bot)).toBeNull();
+  });
+
+  it('a new booking by the head is a new one (a cut one is not carried over without the body), and a live one still refuses a second', async () => {
+    const f = fixture(0); const control = new AbortController();
+    const run = bedReserve({ ...f.ctx, stop: control.signal } as any, { count: 4, seconds: 60 });
+    await settle(150);
+    control.abort('interrupted_by_reflex');
+    await run.catch(() => undefined);
+    const fresh = bedReserve({ ...f.ctx } as any, { count: 2, seconds: 1 });
+    const twice = await bedReserve({ ...f.ctx } as any, { count: 2, seconds: 1 });
+    expect(twice).toMatchObject({ ok: false, reason: 'already_reserved' });
+    const out = await fresh;
+    expect(out.text).toMatch(/予約は 2 回まで/u);
+  });
+
+  it('only an act that is the booking alone is started again by the body', () => {
+    expect(isBedReserveOnly([[{ do: 'bed_reserve', count: 5, seconds: 120 }]])).toBe(true);
+    expect(isBedReserveOnly({ hands: [{ do: 'bed_reserve' }] })).toBe(true);
+    expect(isBedReserveOnly([[{ do: 'bed_reserve', on: false }]])).toBe(false);
+    expect(isBedReserveOnly([[{ do: 'go', goals: [] }, { do: 'bed_reserve' }]])).toBe(false);
+    expect(isBedReserveOnly([[{ do: 'bed_burst' }]])).toBe(false);
   });
 });

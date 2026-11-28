@@ -85,47 +85,49 @@ export function takeActReport(bot: object, since: number): ActReport | null {
 }
 
 /**
- * The contract's closed words for a stop, from a part's reason code: the first word of a stopped line (`届かない`, `一歩ではない`,
+ * The contract's closed words for a stop, from a part's reason code: the first word of a stopped line (`対象に届かない`, `歩いて進めない`,
  * `掘れない`, `置けない`, `無い`, `満杯`, `見られる`, `守られた物`, `溶岩が流れ込む`, `足場が無い`, `時間切れ`, `反射`, `stopIf`, `上から落ちる`).
  */
 const CLOSED: Record<string, string> = {
-  out_of_reach: '届かない', cannot_reach: '届かない', not_opened: '届かない',
+  out_of_reach: '対象に届かない', cannot_reach: '対象に届かない', not_opened: '対象に届かない',
   // end1108h16 (11/8): a blaze chase past its leash (12 m from the spawner, or 10 m from where it began).
-  leash: '届かない',
+  leash: '対象に届かない',
   // the End (2026-11-02): the dragon is not on its perch / the perch ended; a crystal too near or too far to shoot, or no clear line to it.
-  not_perched: '届かない', perch_over: '時間切れ', too_close: '届かない', too_far: '届かない', line_blocked: '届かない', perched_immune: '届かない',
-  wall: '一歩ではない', low_ceiling: '一歩ではない', drop: '一歩ではない', lava: '一歩ではない', no_path: '一歩ではない', stuck: '一歩ではない',
-  target_solid: '一歩ではない', walk_failed: '一歩ではない', ceiling: '一歩ではない', unloaded: '一歩ではない',
+  not_perched: '対象に届かない', perch_over: '時間切れ', too_close: '対象に届かない', too_far: '対象に届かない', line_blocked: '対象に届かない', perched_immune: '対象に届かない',
+  wall: '歩いて進めない', low_ceiling: '歩いて進めない', drop: '歩いて進めない', lava: '歩いて進めない', no_path: '歩いて進めない', stuck: '歩いて進めない',
+  target_solid: '歩いて進めない', walk_failed: '歩いて進めない', ceiling: '歩いて進めない', unloaded: '歩いて進めない',
   // r5 (2026-10-22): a walk that ended short of its target, a target no body stands in, a shut iron door in the way; a dig the eye cannot see.
-  not_arrived: '一歩ではない', target_unstandable: '一歩ではない', iron_door: '一歩ではない',
+  not_arrived: '歩いて進めない', target_unstandable: '歩いて進めない', iron_door: '歩いて進めない',
   // obsidian and portal (2026-10-26): their lines carry the contract's own code; these words only count where they stopped.
-  unreachable: '届かない', lava_danger: '溶岩が流れ込む', blocked: '置けない', ignite_failed: '置けない',
+  unreachable: '対象に届かない', lava_danger: '溶岩が流れ込む', blocked: '置けない', ignite_failed: '置けない',
   unbreakable: '掘れない', water_behind: '掘れない', no_harvest_tool: '掘れない', dig_unconfirmed: '掘れない', dig_failed: '掘れない', not_visible: '掘れない',
   // end1109p05 (11/9): fight's not_visible is an enderman's eyes out of the line (the roof's own cap), not a dig: read as 掘れない the head dug
   // its own cap (replay r4). act.ts gives fight's stop this reason for the word only; the outcome keeps not_visible.
-  eyes_not_visible: '届かない',
+  eyes_not_visible: '対象に届かない',
   // end1109p05: an angry enderman that does not come up to the roof (15 stops) and a roof not done in time (3) both read 無い, which says nothing.
-  enderman_did_not_arrive: '届かない', build_stalled: '時間切れ',
+  enderman_did_not_arrive: '対象に届かない', build_stalled: '時間切れ',
   // end1126b (11/26): the roof camp's and fight's other stops read 無い too ("(x,y,z) 無い ×2"), which the head could not tell from "no way". Existing words only.
-  enderman_not_visible: '届かない', not_provoked: '届かない',
+  enderman_not_visible: '対象に届かない', not_provoked: '対象に届かない',
   support_not_removed: '掘れない', support_changed: '掘れない', support_unsafe: '掘れない',
-  roof_incomplete: '置けない', roof_failed: '置けない', no_site: '置けない', moved: '一歩ではない',
+  roof_incomplete: '置けない', roof_failed: '置けない', no_site: '置けない', moved: '歩いて進めない',
   occupied: '置けない', body_in_cell: '置けない', creature_in_cell: '置けない', nothing_to_set_against: '置けない', not_placed: '置けない',
   not_set: '置けない', already_filled: '置けない', not_poured: '置けない', not_lit: '置けない', not_filled: '置けない', no_floor: '足場が無い',
   // 1127b: a heap thrown that the body could not walk away from (it takes it back): the walk away did not happen.
-  pickup_again: '一歩ではない',
+  pickup_again: '歩いて進めない',
   inventory_full: '満杯', threat_exposed: '見られる', protected: '守られた物', last_pickaxe_kept: '守られた物', lava_behind: '溶岩が流れ込む', footing: '足場が無い',
+  // bed_burst (11/28, H4): a burst that confirmed no explosion fails with its stop code; the two stops that are the window's own time read as time.
+  landing_window_ended: '時間切れ', landing_time_limit: '時間切れ',
   timeout: '時間切れ', time_up: '時間切れ', reflex: '反射', interrupted_by_reflex: '反射', stop_if: 'stopIf',
   // eat (S1 lab 11/8): food still in the pack that did not go down in the wait is not '無い'.
   not_eaten: '時間切れ',
   no_progress: '進まない', damage_taken: '被弾', fell: '落下',
   breathing_work: '呼吸不足',
   // go (2026-10-26): its stops carry the contract's own code in the line; these words only count where it stopped.
-  no_tool: '掘れない', limit_dig: '掘れない', no_blocks: '置けない', limit_place: '置けない', limit_time: '時間切れ', dead_end: '一歩ではない', unsafe: '一歩ではない', not_loaded: '一歩ではない',
+  no_tool: '掘れない', limit_dig: '掘れない', no_blocks: '置けない', limit_place: '置けない', limit_time: '時間切れ', dead_end: '歩いて進めない', unsafe: '歩いて進めない', not_loaded: '歩いて進めない',
   // run 41 fixes (2026-10-27): the search ran out of its time (no way known, nor none); a floor lower than the feet cell; a dig under a block that falls.
   search_timeout: '時間切れ', low_floor: '足場が無い', falling_above: '上から落ちる',
   // vertical (continue contracts 6): its lines carry the contract's own code; these words only count where it stopped (lava, no_floor, limit_* are above).
-  world_limit: '一歩ではない', displaced: '一歩ではない', no_foothold: '足場が無い', water: '一歩ではない', cannot_dig: '掘れない', no_place: '置けない', seal_failed: '置けない', place_unconfirmed: '置けない',
+  world_limit: '歩いて進めない', displaced: '歩いて進めない', no_foothold: '足場が無い', water: '歩いて進めない', cannot_dig: '掘れない', no_place: '置けない', seal_failed: '置けない', place_unconfirmed: '置けない',
   ...MINE_MAKE_SMELT_WORDS,
 };
 export function closedWord(reason: string | undefined): string {
@@ -143,7 +145,7 @@ export const LINE_MAX_WITH_CAUSE = 260;
 export const CAUSE_MAX = 110;
 
 /**
- * A stopped hand's line: the closed word first, then (mb-llmc-cand 3, run 37) the root of the stop when the hand knows it — `一歩ではない（元: 経路探索は
+ * A stopped hand's line: the closed word first, then (mb-llmc-cand 3, run 37) the root of the stop when the hand knows it — `歩いて進めない（元: 経路探索は
  * 道を見つけたが体は進まなかった・水の流れ 5）` —, then the place and what happened, then (what is cut first, from the back) what the cell holds
  * now and the count of the same stop. Run 37 put the root at the back of a long text and 4 of 6 "4 秒進めず" lines were cut before it.
  */

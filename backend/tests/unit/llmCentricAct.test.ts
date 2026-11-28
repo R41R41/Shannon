@@ -55,7 +55,7 @@ describe('act: the hands and where they stop', () => {
     const json = parse(result);
     expect(json).toMatchObject({ ok: false, done: 0, of: 2, partial: false, stoppedBy: 'failure' });
     expect(json.lines[0]).toMatchObject({ status: 'stopped', where: { x: 9, y: 63, z: 0 } });
-    expect(json.lines[0].line.startsWith('届かない: (9,63,0)（自分から東9・下1）')).toBe(true);
+    expect(json.lines[0].line.startsWith('対象に届かない: (9,63,0)（自分から東9・下1）')).toBe(true);
     expect(json.lines[0].line.endsWith('そのマスは stone')).toBe(true);
     expect(json.lines[0].line.length).toBeLessThanOrEqual(160);
     // Continue contracts (1): every line carries its two axes; a hand the act never reached is not started and not run.
@@ -160,7 +160,7 @@ describe('act: the hands and where they stop', () => {
       expect(went.stoppedBy).toBeUndefined();
       expect(went.lines.map((line: any) => line.status)).toEqual(['failed', 'done']);
       expect(went.lines[0]).toMatchObject({ where: { x: 9, y: 63, z: 0 } });
-      expect(went.lines[0].line.startsWith('届かない: (9,63,0)（自分から東9・下1）')).toBe(true);
+      expect(went.lines[0].line.startsWith('対象に届かない: (9,63,0)（自分から東9・下1）')).toBe(true);
       expect(went.lines[0].line.endsWith('そのマスは stone')).toBe(true);
     });
 

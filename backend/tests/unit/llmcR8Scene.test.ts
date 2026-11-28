@@ -115,12 +115,12 @@ describe('run 32\'s bridge: a wither skeleton comes along a bridge one block wid
     expect(bot.__placed).toEqual(['226,55,0', '226,56,0']);
     const lines = meleeLines(ledger);
     expect(lines.filter(entry => entry.kind === 'melee')).toHaveLength(2);
-    expect(lines[0].detail).toMatch(/^近接の wither_skeleton #12 3\.6m: 間 \(226,55,0\) に netherrack を置いた。足場: 幅 1 の橋・左右とも空所（落差 26、下は溶岩） 今3\.6m 体力15\.5$/u);
+    expect(lines[0].detail).toMatch(/^近接の wither_skeleton #12 3\.6m: 間 \(226,55,0\) に netherrack を置いた。足元の床: 幅 1 の橋・左右とも空所（落差 26、下は溶岩） 今3\.6m 体力15\.5$/u);
     expect(lines[1].detail).toContain('間 (226,56,0) に netherrack を置いた');
     // Then the facts: nothing more to make (the cell between is walled; no cell to step back to), told once, not an act-stopping hand.
     const none = lines.filter(entry => entry.kind === 'melee_none');
     expect(none).toHaveLength(1);
-    expect(none[0].detail).toMatch(/^近接の wither_skeleton #12 3\.6m: 動ける手が無い（敵との間は既に塞がっている・下がる所が無い）。足場: 幅 1 の橋/u);
+    expect(none[0].detail).toMatch(/^近接の wither_skeleton #12 3\.6m: 動ける手が無い（敵との間は既に塞がっている・下がる所が無い）。足元の床: 幅 1 の橋/u);
     // At 6.6 the flee was refused ("no way") and the last stand had no pillar to make: told as a fact, nothing done.
     expect(ledger.entriesSince(-1).some(entry => entry.detail.includes('1段積んで上がった'))).toBe(false);
   });
@@ -129,7 +129,7 @@ describe('run 32\'s bridge: a wither skeleton comes along a bridge one block wid
     const near = scene(bridge, tip, { health: 6.6, items: [COBBLE], mobs: { 12: mob(12, 'wither_skeleton', 229.1, 55, 0.5) } });
     const stand = reflexes.lastStandChoice(near.bot);
     expect(stand?.kind).toBe('melee');
-    expect(stand.detail).toMatch(/^低体力で逃げ道なし: 間 \(226,55,0\) に cobblestone を置いた。足場: 幅 1 の橋・左右とも空所（落差 26、下は溶岩） \(225,55,0\) 体力6\.6。届く: wither_skeleton #12 3\.6m 見える$/u);
+    expect(stand.detail).toMatch(/^低体力で逃げ道なし: 間 \(226,55,0\) に cobblestone を置いた。足元の床: 幅 1 の橋・左右とも空所（落差 26、下は溶岩） \(225,55,0\) 体力6\.6。届く: wither_skeleton #12 3\.6m 見える$/u);
     expect(reflexes.lastStandChoice(near.bot, 'melee')).toBeNull();
     // 6 m away (the first sight of run 32): no melee enemy within four metres; before r8 this was a pillar.
     const far = scene(bridge, tip, { health: 6.6, items: [COBBLE], mobs: { 12: mob(12, 'wither_skeleton', 231.5, 55, 0.5) } });
@@ -141,7 +141,7 @@ describe('run 32\'s bridge: a wither skeleton comes along a bridge one block wid
     const { bot, ledger } = scene(bridge, new Vec3(240.5, 55, 0.5), { health: 15.5, items: [], mobs: { 12: mob(12, 'wither_skeleton', 243.5, 55, 0.5) }, now: () => clock.at });
     await rounds(bot, clock, 1);
     expect(meleeLines(ledger)[0]).toMatchObject({ kind: 'melee', outcome: 'done' });
-    expect(meleeLines(ledger)[0].detail).toMatch(/^近接の wither_skeleton #12 3\.0m: 敵から離れる向きへ西1へ動いた \(240,55,0\)→\(239,55,0\)。足場: 幅 1 の橋・左右とも空所（落差 26、下は溶岩） 今4\.0m 体力15\.5$/u);
+    expect(meleeLines(ledger)[0].detail).toMatch(/^近接の wither_skeleton #12 3\.0m: 敵から離れる向きへ西1へ動いた \(240,55,0\)→\(239,55,0\)。足元の床: 幅 1 の橋・左右とも空所（落差 26、下は溶岩） 今4\.0m 体力15\.5$/u);
     expect(bot.entity.position.x).toBe(239.5);
     expect(bot.__jumped).toBe(false);
   });
@@ -154,7 +154,7 @@ describe('run 32\'s bridge: a wither skeleton comes along a bridge one block wid
     const json = JSON.parse((await acting).result);
     expect(json).toMatchObject({ ok: false, stoppedBy: 'reflex' });
     expect(json.stoppedWhy).toContain('近接の wither_skeleton #12 3.6m: 間 (226,55,0) に netherrack を置いた');
-    expect(json.stoppedWhy).toContain('足場: 幅 1 の橋・左右とも空所');
+    expect(json.stoppedWhy).toContain('足元の床: 幅 1 の橋・左右とも空所');
   });
 });
 
@@ -164,7 +164,7 @@ describe('the melee hand\'s conditions', () => {
     // On the ledge's edge row (z 0), a zombie along the edge 3 m east: the row behind (z 1) has no void round it.
     const { bot, ledger } = scene(ledge, new Vec3(5.5, 55, 0.5), { health: 15.5, mobs: { 2: mob(2, 'zombie', 8.5, 55, 0.5) }, now: () => clock.at });
     await rounds(bot, clock, 1);
-    expect(meleeLines(ledger)[0].detail).toMatch(/^近接の zombie #2 3\.0m: 空所から離れる向きへ西1南1へ動いた \(5,55,0\)→\(4,55,1\)。足場: 空所なし 4m内に居ない 体力15\.5$/u);
+    expect(meleeLines(ledger)[0].detail).toMatch(/^近接の zombie #2 3\.0m: 空所から離れる向きへ西1南1へ動いた \(5,55,0\)→\(4,55,1\)。足元の床: 空所なし 4m内に居ない 体力15\.5$/u);
   });
 
   it('on a floor with no rim nothing is done unless the body was hurt just now (and then a step away, never to a rim); not at the flee\'s health', async () => {

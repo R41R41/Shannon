@@ -456,7 +456,7 @@ export interface MapStop {
   kind: string;
   from?: Cell;
   at: Cell;
-  /** The reason in the contract's closed words (一歩ではない, 届かない ...). */
+  /** The reason in the contract's closed words (歩いて進めない, 対象に届かない ...). */
   reason: string;
   count: number;
   firstAt: number;
@@ -537,7 +537,7 @@ export function peekMapStop(bot: MapBody, stop: { kind: string; from?: Cell; at:
   return entry && now - entry.lastAt <= STOP_MS ? entry.count : 0;
 }
 
-/** The recent stops, newest first, in the contract's form: "(201,45,277)→(201,48,277) 一歩ではない ×7 23秒前". */
+/** The recent stops, newest first, in the contract's form: "(201,45,277)→(201,48,277) 歩いて進めない ×7 23秒前". */
 export function recentStopLines(bot: MapBody, now = Date.now(), limit = STOPS_SHOWN): string[] {
   const memory = mapMemoryOf(bot);
   return [...memory.stops.values()].filter(stop => now - stop.lastAt <= STOP_MS).sort((a, b) => b.lastAt - a.lastAt).slice(0, limit)

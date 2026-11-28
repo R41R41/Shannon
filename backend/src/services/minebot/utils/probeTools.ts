@@ -710,7 +710,7 @@ export interface AroundAnswer {
   water?: AroundWater;
   /**
    * r8 (run 32): the cells round the feet that fall three or more or end in lava (utils/voidFooting). Absent when there is none. `text` is the
-   * line the answer's text begins with ("足場: 幅 1 の橋・左右とも空所（落差 28、下は溶岩）。押されたら落ちる"): the map shows no fall deeper than five.
+   * line the answer's text begins with ("足元の床: 幅 1 の橋・左右とも空所（落差 28、下は溶岩）。敵に押されると落ちる"): the map shows no fall deeper than five.
    */
   footing?: { voids: number; deepest: number; lava: boolean; bridge: boolean; pillar: boolean; text: string };
 }
@@ -798,7 +798,7 @@ export function probeAround(read: BlockReader, position: { x: number; y: number;
   const hostile = creatures.filter(c => c.hostile);
   // r8: the footing under her, first: what a push from a creature beside her would drop her from (the map shows no fall deeper than five).
   const rim = footingAt(read, feet);
-  const footing = rim.count ? { voids: rim.count, deepest: rim.deepest, lava: rim.lava, bridge: rim.bridge, pillar: rim.pillar, text: `足場: ${footingWords(rim)}。押されたら落ちる` } : undefined;
+  const footing = rim.count ? { voids: rim.count, deepest: rim.deepest, lava: rim.lava, bridge: rim.bridge, pillar: rim.pillar, text: `足元の床: ${footingWords(rim)}。敵に押されると落ちる` } : undefined;
   const text = [
     footing ? `${footing.text}。` : '',
     dangers.some(d => d.kind !== 'water') ? `危ない：${dangers.filter(d => d.kind !== 'water').map(words).join('／')}。` : '',

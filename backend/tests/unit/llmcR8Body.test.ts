@@ -78,10 +78,10 @@ describe('lava beside the feet', () => {
 });
 
 describe('probe around says the footing first, and what a drop ends on', () => {
-  it('on the bridge: "足場: 幅 1 の橋・左右とも空所（落差 26、下は溶岩）。押されたら落ちる" before the dangers, and the footing as a field', () => {
+  it('on the bridge: "足元の床: 幅 1 の橋・左右とも空所（落差 26、下は溶岩）。敵に押されると落ちる" before the dangers, and the footing as a field', () => {
     const answer = probeAround(reader(bridge), { x: 240.5, y: 55, z: 0.5 }, [], 8);
     expect(answer.footing).toMatchObject({ voids: 6, deepest: 26, lava: true, bridge: true });
-    expect(answer.text.startsWith('足場: 幅 1 の橋・左右とも空所（落差 26、下は溶岩）。押されたら落ちる。')).toBe(true);
+    expect(answer.text.startsWith('足元の床: 幅 1 の橋・左右とも空所（落差 26、下は溶岩）。敵に押されると落ちる。')).toBe(true);
     expect(answer.dangers.filter(danger => danger.kind === 'drop').every(danger => danger.bottom === 'lava')).toBe(true);
     expect(answer.text).toContain('（落差 26、底は溶岩）');
   });

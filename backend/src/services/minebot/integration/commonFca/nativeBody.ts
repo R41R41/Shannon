@@ -35,6 +35,7 @@ import { installLife, type LifeKeeper } from '../../utils/life.js';
 import { freeSlots } from '../../utils/primitives/common.js';
 import { findEntity, isDying } from '../../utils/primitives/use.js';
 import { endermanStuckAway } from '../../utils/primitives/fight.js';
+import { dropBedReserve, resumeBedReserve, suspendedBedReserve } from '../../utils/primitives/bedReserve.js';
 import { FIGHT_THREAT_RANGE_M } from './bodyQueue.js';
 import { deathLedgerOf } from '../../utils/deathLedger.js';
 import { lapseOf, madenessOf, type BodyNow, type Lapse } from './lapse.js';
@@ -101,6 +102,13 @@ const RECEIPT_MARGIN_MS = 1500;
 const REFLEX_POLL_MS = 20;
 const REFLEX_GRACE_MS = 80;
 const REFLEX_MIN_RUN_MS = 1000;
+/** Whether the act is the booking alone (one `bed_reserve` hand that books, not the one that cancels): the only act the body starts again by itself after a reflex. */
+export function isBedReserveOnly(args: unknown): boolean {
+  const hands = Array.isArray(args) ? args[0] as Array<{ do?: unknown; on?: unknown }> | undefined : (args as { hands?: Array<{ do?: unknown; on?: unknown }> } | undefined)?.hands;
+  return Array.isArray(hands) && hands.length === 1 && hands[0]?.do === 'bed_reserve' && hands[0]?.on !== false;
+}
+/** bed_reserve (11/28): a booking a reflex cut off is started again after the reflex at most this many times in one command. */
+const BED_RESUME_MAX = 6;
 /** No command for this long, the dragon's focus goes back to the ordinary one (decisions between commands take seconds). */
 const DRAGON_CATALOG_IDLE_MS = 90_000;
 /**
@@ -539,19 +547,43 @@ export class NativeCommonFcaBody implements CommonFcaActuator {
       try {
       const actStartedAt = Date.now();
       // Continue contracts (3, 8): what the act knows of the command (ids for its events, where each hand began, the lapses before each hand).
-      if (capability === 'act') {
+      const beginActContext = () => {
         setActContext(this.bot, { command: command.id, ...(command.queue?.item ? { item: command.queue.item } : {}), ...(command.queue?.queue ? { queue: command.queue.queue } : {}),
           life: Number(command.context?.life ?? this.life.number), ...(this.headBoot ? { headBoot: this.headBoot } : {}), bodyBoot: BODY_BOOT,
           onHandStart: info => this.recordHandStart(command, info),
           lapse: first => { const bad = this.lapseOf(command, first); return bad ? { code: bad.code, why: bad.why } : null; } });
         (this.bot as { nextObsSeq?: () => number }).nextObsSeq = () => this.sequence + 1;
-      }
+      };
       timing.startedAt = new Date(actStartedAt).toISOString();
       let result: Awaited<ReturnType<typeof executeAction>>;
-      try {
-        result = await withActionSignal(this.bot, signal, () => executeAction(this.bot, capability, runMs,
-          work, { waitForQuiescence: true, ...(handoverPlan ? { handover: { command: command.id, verify: () => handoverStillHolds(this.bot, handoverPlan!, Number(command.context?.life ?? this.life.number)) } } : {}) }));
-      } finally { if (capability === 'act') { setActContext(this.bot, null); this.opLog.setScope(null); } }
+      const runAct = async (ms: number, handover?: typeof handoverPlan) => {
+        if (capability === 'act') beginActContext();
+        try {
+          return await withActionSignal(this.bot, signal, () => executeAction(this.bot, capability, ms,
+            work, { waitForQuiescence: true, ...(handover ? { handover: { command: command.id, verify: () => handoverStillHolds(this.bot, handover, Number(command.context?.life ?? this.life.number)) } } : {}) }));
+        } finally { if (capability === 'act') { setActContext(this.bot, null); this.opLog.setScope(null); } }
+      };
+      result = await runAct(runMs, handoverPlan);
+      // bed_reserve (11/28, the 21st run): the act whose only hand is the booking was cut by a reflex (the lease of the reflex ends every action). The booking is kept by the hand with what is left of it;
+      // here the body waits for the reflex to let go (the same wait a command gets, `afterReflex`) and starts the act again, so that the burst does not depend on the head's next turn (4 to 11 seconds).
+      // The head gets the one receipt of the last run, with the count of the stops and the waits in its first words.
+      let bedWaits = 0, bedWaitedMs = 0;
+      if (capability === 'act' && !readOnly && isBedReserveOnly(args)) {
+        while (!result.success && !signal.aborted && bedWaits < BED_RESUME_MAX) {
+          const left = suspendedBedReserve(this.bot);
+          if (!left) break;
+          const waited = await this.afterReflex(signal, deadline);
+          if (waited && waited.outcome !== 'free') break;
+          if (waited) bedWaitedMs += waited.ms;
+          const remaining = Math.min(limit, deadline - this.now());
+          if (signal.aborted || remaining < 5_000 || !suspendedBedReserve(this.bot) || !resumeBedReserve(this.bot)) break;
+          bedWaits++;
+          result = await runAct(remaining);
+        }
+        // A booking that is left cut (no time, the command ended, the reflex came again and again) is forgotten: the head books again from what the receipt says is left.
+        dropBedReserve(this.bot);
+      }
+      if (bedWaits > 0) lead = [lead, `ベッド爆破の予約が反射のため ${bedWaits} 回止まり、そのたびに反射が放された後で体が再開した（反射を待った時間は合わせて ${(bedWaitedMs / 1000).toFixed(1)}秒）`].filter(Boolean).join('。');
       const trace = (result as { execution?: { lockAt?: number; firstMotorAt?: number; motorOps?: number } }).execution;
       if (trace?.lockAt) timing.lockAt = new Date(trace.lockAt).toISOString();
       if (trace?.firstMotorAt) timing.firstMotorAt = new Date(trace.firstMotorAt).toISOString();

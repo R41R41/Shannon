@@ -35,6 +35,8 @@ export interface StepOutcome {
   text: string;
   /** Why it stopped, as a short code (not_reachable, occupied, missing_item, no_path ...). */
   reason?: string;
+  /** A failed part that got nothing but whose hands after it must still run (a burst with no explosion, then the retreat): the act goes on instead of stopping at it. */
+  keepsGoing?: boolean;
   /** The root of the stop in a few words (what held the body: the search, the water, the shut door), put first in the line (utils/actReport stoppedLine). */
   cause?: string;
   /** The cell it is about (the target, or where it stopped). */

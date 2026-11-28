@@ -129,13 +129,13 @@ describe('run 33\'s piglin: a normal piglin with a golden sword, level ground, h
     expect(bot.entity.position).toEqual(new Vec3(0.5, 64, 0.5));
     expect(meleeLines(ledger)).toHaveLength(1);
     expect(meleeLines(ledger)[0]).toMatchObject({ kind: 'melee', outcome: 'done' });
-    expect(meleeLines(ledger)[0].detail).toMatch(/^近接の piglin #1677 2\.1m: 打ち返した 2 回（iron_sword）・当たった 2・相手の残り体力 4。足場: 空所なし 今2\.1m 体力11$/u);
+    expect(meleeLines(ledger)[0].detail).toMatch(/^近接の piglin #1677 2\.1m: 打ち返した 2 回（iron_sword）・当たった 2・相手の残り体力 4。足元の床: 空所なし 今2\.1m 体力11$/u);
     // The sword was put in the hand first.
     expect(bot.equip).toHaveBeenCalledWith(IRON_SWORD, 'hand');
     // Still on the body (no hurt, within 3 m after a hand of this episode): the next hand finishes it, and then there is nothing near.
     await rounds(bot, clock, 1);
     expect(meleeLines(ledger)).toHaveLength(2);
-    expect(meleeLines(ledger)[1].detail).toMatch(/^近接の piglin #1677 2\.1m: 打ち返した 1 回（iron_sword）・当たった 1（倒した）。足場: 空所なし 4m内に居ない 体力11$/u);
+    expect(meleeLines(ledger)[1].detail).toMatch(/^近接の piglin #1677 2\.1m: 打ち返した 1 回（iron_sword）・当たった 1（倒した）。足元の床: 空所なし 4m内に居ない 体力11$/u);
     await rounds(bot, clock, 2);
     expect(meleeLines(ledger)).toHaveLength(2);
     expect(bot.__swings).toHaveLength(3);
@@ -176,7 +176,7 @@ describe('run 33\'s piglin: a normal piglin with a golden sword, level ground, h
       await rounds(bot, clock, 1);
       expect(bot.__swings, label).toEqual([]);
       expect(bot.__placed, label).toEqual(['1,64,0']);
-      expect(meleeLines(ledger)[0].detail, label).toMatch(/^近接の piglin #1677 2\.1m: 間 \(1,64,0\) に cobblestone を置いた。足場: 空所なし 今2\.1m 体力/u);
+      expect(meleeLines(ledger)[0].detail, label).toMatch(/^近接の piglin #1677 2\.1m: 間 \(1,64,0\) に cobblestone を置いた。足元の床: 空所なし 今2\.1m 体力/u);
     }
     // Six is at the flee's health: on the open field the flee runs first (film 11/10), so no blow and no block.
     const six = scene(field, new Vec3(0.5, 64, 0.5), { health: 15.5, items: [IRON_SWORD, COBBLE], mobs: { 1677: piglin(1677, 2.6, 64, 0.5) }, now: () => clock.at });

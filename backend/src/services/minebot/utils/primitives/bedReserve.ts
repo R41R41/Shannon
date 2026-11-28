@@ -10,6 +10,7 @@ import { probeBedsite } from '../probeBedsite.js';
 import { planFromBody } from '../routeBudget.js';
 import type { P3 } from '../dragonParts.js';
 import { bedBurst } from './bedBurst.js';
+import { HandCut } from './fight.js';
 import { go } from './go.js';
 import { place } from './place.js';
 import { inventoryCount, StepStopped, wait, type StepContext, type StepOutcome } from './common.js';
@@ -23,10 +24,24 @@ import { inventoryCount, StepStopped, wait, type StepContext, type StepOutcome }
  */
 export interface BedReserveArgs { count: number; seconds: number }
 const PER_APPROACH_MAX = 5;
+/** A descent a reflex cut off is tried again (the dragon still coming down) at most this many times. */
+const ATTEMPTS_PER_APPROACH = 3;
+/** A booking with less time left than this is not started again after a reflex (a descent cannot be made in it). */
+const MIN_RESUME_MS = 8000;
 
 interface Window { n: number; result: 'fired' | 'skipped' | 'failed'; text: string }
-interface Reservation { count: number; fired: number; windows: Window[]; cancelled: boolean; startedAt: number }
+/**
+ * `suspended`: a reflex took the body from the act that held the booking (the act's lease is cut, so the act ends), and the booking is kept here with what is left of it.
+ * The body (NativeCommonFcaBody) waits for the reflex to let go and starts the act again (`resumeBedReserve`), and the booking goes on with the count and the time that were left.
+ */
+interface Reservation {
+  count: number; fired: number; windows: Window[]; cancelled: boolean; startedAt: number; until: number;
+  handled: Set<string>; attempts: Map<string, number>; home: { x: number; y: number; z: number } | null;
+  healthAtStart: number | null; lastHealth: number | null; suspended: boolean; resuming: boolean; resumes: number;
+}
 const reservations = new WeakMap<object, Reservation>();
+/** The stops that mean a reflex has the body (the act's own codes for it): the booking waits for it. Every other stop (the head's cancel, the time, stopIf, a hit) ends the booking. */
+const isReflexStop = (why: unknown) => why === 'interrupted_by_reflex' || why === 'reflex';
 
 const round1 = (value: number) => Math.round(value * 10) / 10;
 const cellKey = (p: P3) => `${p.x},${p.y},${p.z}`;
@@ -49,33 +64,72 @@ function bedsiteWhy(code: string, text: string): string {
 
 /** Cancels the reservation of this body, if one is running (the hand `bed_reserve` with `on: false`): its loop ends at its next look. */
 export function cancelBedReserve(bot: any): StepOutcome {
-  const held = reservations.get(nativeActionHost(bot) as object);
+  const host = nativeActionHost(bot) as object;
+  const held = reservations.get(host);
   if (!held) return { ok: true, goal: 'already', text: 'ベッド爆破の予約は動いていなかった（取り消すものは無かった）' };
   held.cancelled = true;
+  // A booking a reflex had cut and that waits to start again has no loop to see the mark: it is let go here.
+  if (held.suspended) reservations.delete(host);
   return { ok: true, text: `ベッド爆破の予約を取り消した（ここまでに撃った回数 ${held.fired}）` };
+}
+
+/** What is left of a booking that a reflex cut off and that is worth starting again (the body asks this after the act ends), or null. */
+export function suspendedBedReserve(bot: any): { left: number; fired: number; leftSeconds: number } | null {
+  const held = reservations.get(nativeActionHost(bot) as object);
+  if (!held?.suspended || held.cancelled) return null;
+  const leftMs = held.until - Date.now();
+  if (leftMs < MIN_RESUME_MS || held.fired >= held.count) return null;
+  return { left: held.count - held.fired, fired: held.fired, leftSeconds: Math.floor(leftMs / 1000) };
+}
+
+/** The body is starting the act again after the reflex: the next `bed_reserve` goes on with the booking that was cut, not a new one. */
+export function resumeBedReserve(bot: any): boolean {
+  const held = reservations.get(nativeActionHost(bot) as object);
+  if (!held?.suspended || held.cancelled) return false;
+  held.resuming = true; held.resumes += 1;
+  return true;
+}
+
+/** The body will not start the booking again (no time, the command was cancelled): it is forgotten. */
+export function dropBedReserve(bot: any): void {
+  const host = nativeActionHost(bot) as object;
+  if (reservations.get(host)?.suspended) reservations.delete(host);
 }
 
 export async function bedReserve(ctx: StepContext, args: BedReserveArgs): Promise<StepOutcome> {
   const bot = ctx.bot, host: any = nativeActionHost(bot);
   const count = Math.floor(args.count), seconds = args.seconds;
   if (!isEnd(host)) return { ok: false, reason: 'not_in_end', text: 'ベッド爆破の予約: エンドでしか使えない' };
-  if (reservations.has(host)) return { ok: false, reason: 'already_reserved', text: 'ベッド爆破の予約は、すでに動いている（取り消してから出し直す）' };
+  // A booking a reflex cut off, started again by the body once the reflex let go, goes on as it was; any other booking already there stops a new one (a stale cut one is replaced).
+  const kept = reservations.get(host);
+  let resumed = false;
+  if (kept) {
+    if (kept.suspended && kept.resuming && !kept.cancelled && Date.now() < kept.until) resumed = true;
+    else if (kept.suspended) reservations.delete(host);
+    else return { ok: false, reason: 'already_reserved', text: 'ベッド爆破の予約は、すでに動いている（取り消してから出し直す）' };
+  }
   const beds = countOf(host, /_bed$/u);
-  if (beds < 1) return { ok: false, reason: 'missing_item', text: 'ベッド爆破の予約: ベッドを 1 個も持っていない' };
+  if (beds < 1) { reservations.delete(host); return { ok: false, reason: 'missing_item', text: 'ベッド爆破の予約: ベッドを 1 個も持っていない' }; }
   const obsidian = inventoryCount(host, 'obsidian');
-  const state: Reservation = { count, fired: 0, windows: [], cancelled: false, startedAt: Date.now() };
-  reservations.set(host, state);
-  const until = Math.min(ctx.deadline - 3000, Date.now() + seconds * 1000);
-  const home = feetCell(host);
-  const handled = new Set<string>();
-  bedBurstWorld(host); // the world that watches the dragon's packets is put in now, so that a descent that starts later has its history from the first of it
   const dragonAtStart = endDragonOf(host);
-  const healthAtStart = dragonAtStart ? entityHealth(host, dragonAtStart) : null;
-  let lastHealth = healthAtStart;
-  ctx.progress?.(`ベッド爆破を予約した。竜が降りて来たら体が自分で撃つ（ベッド ${beds} 個、黒曜石 ${obsidian} 個）`);
+  const healthNow = dragonAtStart ? entityHealth(host, dragonAtStart) : null;
+  const state: Reservation = resumed ? kept! : { count, fired: 0, windows: [], cancelled: false, startedAt: Date.now(), until: Date.now() + seconds * 1000,
+    handled: new Set(), attempts: new Map(), home: feetCell(host), healthAtStart: healthNow, lastHealth: healthNow, suspended: false, resuming: false, resumes: 0 };
+  state.suspended = false; state.resuming = false;
+  reservations.set(host, state);
+  const until = Math.min(ctx.deadline - 3000, state.until);
+  const home = state.home;
+  const handled = state.handled;
+  bedBurstWorld(host); // the world that watches the dragon's packets is put in now, so that a descent that starts later has its history from the first of it
+  const healthAtStart = state.healthAtStart;
+  let lastHealth = state.lastHealth;
+  ctx.progress?.(resumed
+    ? `ベッド爆破の予約を、反射が終わったので再開した（残り ${state.count - state.fired} 回、あと約 ${Math.max(0, Math.round((until - Date.now()) / 1000))} 秒）`
+    : `ベッド爆破を予約した。竜が降りて来たら体が自分で撃つ（ベッド ${beds} 個、黒曜石 ${obsidian} 個）`);
 
   const summary = (ending: string): string => {
-    const lines = [`ベッド爆破の予約は${ending}。撃った回数 ${state.fired}（予約は ${count} 回まで）`];
+    const lines = [`ベッド爆破の予約は${ending}。撃った回数 ${state.fired}（予約は ${state.count} 回まで）`];
+    if (state.resumes > 0) lines.push(`途中で反射が体を動かしたのは ${state.resumes} 回。そのたびに予約は止まり、反射が終わった後に体が見張りへ戻った`);
     if (healthAtStart !== null && lastHealth !== null) lines.push(`竜の体力は ${healthAtStart} から ${lastHealth} になった（${round1(healthAtStart - lastHealth)} 減った）`);
     const fired = state.windows.filter(w => w.result === 'fired').length, skipped = state.windows.filter(w => w.result !== 'fired');
     if (fired) lines.push(`撃った降下 ${fired} 回: ${state.windows.filter(w => w.result === 'fired').map(w => w.text).join('。')}`);
@@ -84,14 +138,14 @@ export async function bedReserve(ctx: StepContext, args: BedReserveArgs): Promis
     lines.push(`手持ちは今、ベッド ${countOf(host, /_bed$/u)} 個、黒曜石 ${inventoryCount(host, 'obsidian')} 個`);
     return lines.join('。');
   };
-  const progress = () => ({ unit: 'item' as const, done: state.fired, left: Math.max(0, count - state.fired) });
+  const progress = () => ({ unit: 'item' as const, done: state.fired, left: Math.max(0, state.count - state.fired) });
   const outcome = (ending: string, ok: boolean, code: string): StepOutcome => ({ ok, code, ...(ok ? {} : { reason: code }), text: summary(ending), progress: progress() });
   const record = (result: Window['result'], text: string) => { state.windows.push({ n: state.windows.length + 1, result, text }); ctx.progress?.(`ベッド爆破 ${state.windows.length} 回目の降下: ${text}`); };
 
   try {
     while (Date.now() < until) {
       if (state.cancelled) return outcome('取り消された', true, 'reserve_cancelled');
-      if (state.fired >= count) return outcome('済んだ', true, 'reserve_done');
+      if (state.fired >= state.count) return outcome('済んだ', true, 'reserve_done');
       const dragon = endDragonOf(host);
       if (!dragon) { await wait(ctx, 200); continue; }
       const phase = dragonPhaseOf(host, dragon);
@@ -102,16 +156,38 @@ export async function bedReserve(ctx: StepContext, args: BedReserveArgs): Promis
       const key = receipt ? `${dragon.id}:${receipt.approach}` : '';
       if (phase !== 2 || !receipt || handled.has(key)) { await wait(ctx, 100); continue; }
       handled.add(key);
-      const window = await oneApproach(ctx, host, dragon.id, Math.min(PER_APPROACH_MAX, count - state.fired), until, home, state);
+      let window: Awaited<ReturnType<typeof oneApproach>>;
+      try { window = await oneApproach(ctx, host, dragon.id, Math.min(PER_APPROACH_MAX, state.count - state.fired), until, home, state); }
+      catch (error) {
+        // A reflex took the body in the middle of the descent: what was fired stays counted, and the descent is tried again after the reflex while the dragon is still coming down.
+        if (error instanceof StepStopped && isReflexStop(error.why)) {
+          const done = Number((error as { progress?: { done?: number } }).progress?.done ?? 0);
+          if (done > 0) state.fired += done;
+          const tries = (state.attempts.get(key) ?? 0) + 1;
+          state.attempts.set(key, tries);
+          if (done === 0 && tries < ATTEMPTS_PER_APPROACH) handled.delete(key);
+          record('skipped', `反射が体を動かしたため、この降下は途中で止まった${done > 0 ? `（撃てたのは ${done} 回）` : ''}`);
+        }
+        throw error;
+      }
       record(window.result, window.text);
       state.fired += window.fired;
       if (window.fired > 0 || window.result === 'failed') { const after = endDragonOf(host); if (after) { const h = entityHealth(host, after); if (h !== null) lastHealth = h; } }
     }
-    return outcome(state.fired > 0 ? '時間が来て終わった' : '時間が来たが、一度も撃てなかった', state.fired >= count, 'reserve_time_limit');
+    return outcome(state.fired > 0 ? '時間が来て終わった' : '時間が来たが、一度も撃てなかった', state.fired >= state.count, 'reserve_time_limit');
   } catch (error) {
-    if (error instanceof StepStopped) throw Object.assign(error, { progress: progress() });
+    if (error instanceof StepStopped) {
+      // A reflex has the body: the act ends (its lease is cut), but the booking is kept with what is left of it, and the body starts the act again when the reflex lets go.
+      const worth = isReflexStop(error.why) && !state.cancelled && state.fired < state.count && Date.now() < state.until - MIN_RESUME_MS;
+      if (worth) {
+        state.suspended = true; state.lastHealth = lastHealth;
+        const leftSeconds = Math.max(0, Math.floor((state.until - Date.now()) / 1000));
+        throw Object.assign(new HandCut(error.why, `ベッド爆破の予約は反射のため止まった。残りは ${state.count - state.fired} 回・あと約 ${leftSeconds} 秒。体は反射が終わった後に自分で見張りへ戻る（戻れなかった時は、この残りで予約し直す）`), { progress: progress() });
+      }
+      throw Object.assign(error, { progress: progress() });
+    }
     throw error;
-  } finally { reservations.delete(host); }
+  } finally { if (!state.suspended) reservations.delete(host); }
 }
 
 /** One descent of the dragon: read, count, walk, lay, fire, walk back. Returns what came of it, in words. */
@@ -160,10 +236,12 @@ async function oneApproach(ctx: StepContext, host: any, id: number, want: number
   ctx.progress?.(`ベッド爆破: 立ち位置 (${stand.x},${stand.y},${stand.z}) へ行く（${verdict.why}）`);
   // 3. the walk, the shield, the burst
   const walked = await go(ctx, { goals: [stand], range: 0.5, seconds: Math.max(8, Math.min(30, Math.ceil((plan!.totals.seconds) * 2 + 4))), sprint: 'auto' });
-  if (!walked.ok) return { result: 'failed', text: `立ち位置へ歩く途中で止まった（${walked.text}）`, fired: 0 };
+  // A stop from above (a reflex's lease, the act's stop) is not a failure of the walk: it goes up as a stop, so that the booking can wait for the reflex.
+  const stoppedAbove = () => { if (ctx.stop.aborted) throw new StepStopped(String(ctx.stop.reason ?? 'stopped')); };
+  if (!walked.ok) { stoppedAbove(); return { result: 'failed', text: `立ち位置へ歩く途中で止まった（${walked.text}）`, fired: 0 }; }
   if (cells.length) {
     const laid = await place(ctx, { block: 'obsidian', at: cells });
-    if (!laid.ok) return { result: 'failed', text: `遮蔽の黒曜石を置く途中で止まった（${laid.text}）`, fired: 0 };
+    if (!laid.ok) { stoppedAbove(); return { result: 'failed', text: `遮蔽の黒曜石を置く途中で止まった（${laid.text}）`, fired: 0 }; }
   }
   const at = [option.foot, option.head].map((p: P3) => ({ x: p.x, y: p.y, z: p.z }));
   const burst = await bedBurst(ctx, { at, target, count: want, seconds: Math.max(1, Math.min(50, Math.floor((until - Date.now()) / 1000))) });

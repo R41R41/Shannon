@@ -192,7 +192,7 @@ describe('the act\'s hands kept for history', () => {
     // The skipped wait did not run: not kept.
     expect(kept.map(record => [record.do, record.status])).toEqual([['walk', 'done'], ['dig', 'stopped']]);
     expect(kept[1]).toMatchObject({ at: { x: 9, y: 63, z: 0 }, from: { x: 0, y: 64, z: 0 } });
-    expect(kept[1].line.startsWith('届かない: (9,63,0)')).toBe(true);
+    expect(kept[1].line.startsWith('対象に届かない: (9,63,0)')).toBe(true);
     const json = JSON.parse((await runProbe(bot, { kind: 'history', at: { x: 9, y: 63, z: 0 }, radius: 2 })).result);
     expect(Object.keys(json).slice(0, 3)).toEqual(['v', 'kind', 'text']);
     expect(json.entries).toHaveLength(1);
