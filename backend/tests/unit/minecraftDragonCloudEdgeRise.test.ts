@@ -49,11 +49,11 @@ describe('a walk in a cloud must reach the cloud edge, else the rise', () => {
     expect(done.ended).toBe('blocked');
   });
 
-  it('with the edge check, takes the lane to the east that reaches the cloud edge', async () => {
+  it('with the edge check, walks round the dip, to the cloud's edge, instead of into it', async () => {
     const f = fixture(false);
     const done = await runDragonRetreat(f.bot, f.bot, 1, true);
-    expect([done.ended, f.bot.entity.position.x, f.bot.entity.position.y, f.bot.entity.position.z, done.moved].join(' ')).toBe('x');
-    expect(f.bot.entity.position.x).toBeGreaterThan(6);
+    expect(done.ended).toBe('clear');
+    expect(f.bot.entity.position.distanceTo(new Vec3(0.5, 65, -2.5))).toBeGreaterThan(8.5);
     expect(realHazards(f.bot).some(h => h.kind === 'breath')).toBe(false);
     expect(f.keys.filter(([k, v]) => (k === 'jump' || k === 'sprint') && v)).toEqual([]);
   });
