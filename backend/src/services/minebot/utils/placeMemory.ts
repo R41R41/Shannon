@@ -147,6 +147,10 @@ export interface PlaceMemory {
   biomes(): string;
   /** The map: every kind of place known, by count and the nearest few, with the structures' chests (see mapSummary); 3,000 characters at most. */
   map(): string;
+  /** The spikes of the End island (0 to 9) whose crystal was seen destroyed in this world (kept with the places; see PlaceMemoryState.spikesGone). */
+  spikesGone(): number[];
+  /** A spike's crystal was seen destroyed (`gone`), or seen standing again (not `gone`). */
+  noteSpike(index: number, gone: boolean): void;
   flush(): void;
   /** Keep the memory in this file from now on (what the file already holds is taken up). */
   persistTo(file: string): void;
@@ -731,6 +735,14 @@ export function installPlaceMemory(bot: MemoryBot, options: { file?: string } = 
       mapLine = { at: now, from: at.clone(), text, dimension: dimension() };
       return text;
     },
+    spikesGone: () => [...(memory.state.spikesGone ?? [])],
+    noteSpike(index, gone) {
+      const now = new Set(memory.state.spikesGone ?? []);
+      if (!Number.isInteger(index) || index < 0 || index >= 10 || now.has(index) === gone) return;
+      if (gone) now.add(index); else now.delete(index);
+      if (now.size) memory.state.spikesGone = [...now].sort((a, b) => a - b); else delete memory.state.spikesGone;
+      dirty = true;
+    },
     flush,
     persistTo(target) {
       const before = memory.state;
@@ -739,6 +751,7 @@ export function installPlaceMemory(bot: MemoryBot, options: { file?: string } = 
       const now = Date.now();
       for (const place of before.places) rememberPlace(memory.state, place, now);
       for (const death of before.deaths ?? []) recordDeath(memory.state, death);
+      if (before.spikesGone?.length) memory.state.spikesGone = [...new Set([...(memory.state.spikesGone ?? []), ...before.spikesGone])].sort((a, b) => a - b);
       // A world whose stronghold is already found (a frame is known) takes no old lines.
       if (!memory.state.places.some(place => place.kind === 'end_portal_frame')) for (const one of before.eyeThrows ?? []) recordEyeThrow(memory.state, one);
       for (const [where, columns] of Object.entries(before.seen ?? {})) {

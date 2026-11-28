@@ -109,30 +109,42 @@ export function crystalTellingReach(bot: Bot): number {
   return Number.isFinite(told) && told >= 3 ? Math.max(16, Math.min(48, (told - 1) * 16 - 16)) : 32;
 }
 /**
- * What the body remembers of the spikes: the ones it has seen destroyed (a crystal seen on one again, the dragon's respawn, clears it), and since when each column has been loaded with no
+ * What the body remembers of the spikes: the ones it has seen destroyed (a crystal seen on one again clears it; kept with the world's places too, see savedGone), and since when each column has been loaded with no
  * crystal on it while the body was near enough to have been told of one. The server sends a chunk's entities with the chunk but not in the same moment: a spike is called destroyed
  * only after that has held for GONE_AFTER_MS, and then it stays so.
  */
 const GONE_AFTER_MS = 3000;
 interface SpikeMemory { gone: Set<number>; since: Map<number, number> }
 const spikeMemory = new WeakMap<object, SpikeMemory>();
+/**
+ * 19th run (11/28): the memory above lives in the process, and a restart of the body (a new bot) made it read ten spikes again: the head was told "not read" for the two it had already counted
+ * and walked to them. What the body saw destroyed is also kept with the world's places (placeMemory.spikesGone, saved under the same world id, so a new world has its own file), read here each
+ * time; a crystal seen on a spike clears it from both. The rule for calling a spike destroyed is unchanged (near, loaded, solid cap, 3 s).
+ */
+const savedGone = (bot: Bot): ReadonlySet<number> => {
+  try { return new Set<number>((bot as any)?.placeMemory?.spikesGone?.() ?? []); } catch { return new Set<number>(); }
+};
+const noteSaved = (bot: Bot, index: number, gone: boolean): void => {
+  try { (bot as any)?.placeMemory?.noteSpike?.(index, gone); } catch { /* the memory is optional */ }
+};
 export function spikeStates(bot: Bot, now = Date.now()): Array<{ x: number; z: number; state: SpikeState; id?: number }> {
   const read = bodyReader(bot);
   const at = bot?.entity?.position, reach = crystalTellingReach(bot);
   const crystals = (Object.values(bot?.entities ?? {}) as any[]).filter(entity => entity?.name === 'end_crystal' && entity.position);
   const memory = spikeMemory.get(bot) ?? { gone: new Set<number>(), since: new Map<number, number>() };
   if (bot && typeof bot === 'object') spikeMemory.set(bot, memory);
+  const saved = savedGone(bot);
   return SPIKE_CENTRES.map((centre, index) => {
     const near = crystals.find(entity => Math.abs(entity.position.x - (centre.x + 0.5)) <= 1.6 && Math.abs(entity.position.z - (centre.z + 0.5)) <= 1.6);
-    if (near) { memory.gone.delete(index); memory.since.delete(index); return { ...centre, state: 'crystal' as const, id: near.id }; }
-    if (memory.gone.has(index)) return { ...centre, state: 'gone' as const };
+    if (near) { memory.gone.delete(index); memory.since.delete(index); if (saved.has(index)) noteSaved(bot, index, false); return { ...centre, state: 'crystal' as const, id: near.id }; }
+    if (memory.gone.has(index) || saved.has(index)) return { ...centre, state: 'gone' as const };
     // The column: loaded when some cell of it is known; a pillar's top is solid (its bedrock cap). Destroyed only when the body is near enough to have been told of the crystal.
     let loaded = false, top = false;
     for (let y = 125; y >= 60; y--) { const block = read(centre.x, y, centre.z); if (block) { loaded = true; if (block.solid) { top = true; break; } } }
     if (loaded && top && at && Math.hypot(at.x - (centre.x + 0.5), at.z - (centre.z + 0.5)) <= reach) {
       const since = memory.since.get(index) ?? now;
       memory.since.set(index, since);
-      if (now - since >= GONE_AFTER_MS) { memory.gone.add(index); return { ...centre, state: 'gone' as const }; }
+      if (now - since >= GONE_AFTER_MS) { memory.gone.add(index); noteSaved(bot, index, true); return { ...centre, state: 'gone' as const }; }
       return { ...centre, state: 'unknown' as const };
     }
     memory.since.delete(index);

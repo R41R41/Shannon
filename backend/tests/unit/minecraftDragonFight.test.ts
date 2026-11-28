@@ -145,6 +145,32 @@ describe('what the body reads of the fight', () => {
     delete f.bot.entities[40];
     expect(states()[0]).toBe('unknown');
   });
+  it('keeps a spike seen destroyed across a restart of the body through the places of the world, and a crystal seen on it again clears it (19th run)', () => {
+    // The places memory stands for the file of the world: a second bot (the body started again) is given the same one.
+    const saved = new Set<number>();
+    const store = { spikesGone: () => [...saved], noteSpike: (index: number, gone: boolean) => { if (gone) saved.add(index); else saved.delete(index); } };
+    const first = fixture({ at: new Vec3(SPIKE_CENTRES[0].x + 0.5 + 20, 64, SPIKE_CENTRES[0].z + 0.5) });
+    first.bot.placeMemory = store;
+    for (const index of [0, 5]) first.world.set(key(SPIKE_CENTRES[index].x, 85, SPIKE_CENTRES[index].z), 'obsidian');
+    let now = 7_000_000;
+    expect(spikeStates(first.bot, now)[0].state).toBe('unknown');
+    now += 3100; expect(spikeStates(first.bot, now)[0].state).toBe('gone');
+    expect([...saved]).toEqual([0]);
+    // the body starts again: a new bot, far from the ring, with the same world and the same places
+    const second = fixture({ at: new Vec3(SPIKE_CENTRES[0].x + 0.5 + 100, 64, SPIKE_CENTRES[0].z + 0.5), world: first.world });
+    second.bot.placeMemory = store;
+    expect(spikeStates(second.bot, now).map(spike => spike.state).slice(0, 2)).toEqual(['gone', 'unknown']);
+    expect(endObservation(second.bot, now)!.crystals).toMatchObject({ remaining: 9, gone: 1 });
+    // without the places memory (a world with no name) the restart forgets, as before
+    const bare = fixture({ at: new Vec3(SPIKE_CENTRES[0].x + 0.5 + 100, 64, SPIKE_CENTRES[0].z + 0.5), world: first.world });
+    expect(spikeStates(bare.bot, now)[0].state).toBe('unknown');
+    // a crystal seen on it again clears it from the places too
+    second.bot.entities[41] = { id: 41, name: 'end_crystal', position: new Vec3(SPIKE_CENTRES[0].x + 0.5, 86, SPIKE_CENTRES[0].z + 0.5), metadata: [] };
+    expect(spikeStates(second.bot, now)[0].state).toBe('crystal');
+    expect([...saved]).toEqual([]);
+    delete second.bot.entities[41];
+    expect(spikeStates(second.bot, now)[0].state).toBe('unknown');
+  });
   it('starts the three seconds again when the body goes out of the reach', () => {
     const f = fixture({ at: new Vec3(SPIKE_CENTRES[0].x + 0.5 + 20, 64, SPIKE_CENTRES[0].z + 0.5) });
     f.world.set(key(SPIKE_CENTRES[0].x, 85, SPIKE_CENTRES[0].z), 'obsidian');

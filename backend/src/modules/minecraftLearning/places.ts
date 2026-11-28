@@ -70,6 +70,12 @@ export interface PlaceMemoryState {
   seen?: Record<string, string[]>;
   /** The biome of each chunk column seen, per dimension ("cx,cz" → biome), read at its middle (see noteBiome). */
   biomes?: Record<string, Record<string, string>>;
+  /**
+   * The End island's obsidian spikes (index 0 to 9, utils/dragonState SPIKE_CENTRES) whose crystal the body saw destroyed in this world (it was near enough to have been told of a crystal and the
+   * column held none for 3 s). Kept with the world's places so that a restart of the body does not forget them (19th run: the memory was in the process, the head was told "not read" about
+   * spikes already counted and walked to read them again). A crystal seen on one again clears it.
+   */
+  spikesGone?: number[];
 }
 export interface Sighting { kind: string; dimension: string; position: PlacePosition; count?: number; note?: string; keep?: PlaceKeep }
 export interface RecalledPlace extends Place { distance: number; direction: string }
@@ -650,7 +656,8 @@ export function parsePlaceMemory(value: unknown): PlaceMemoryState {
       if (kept.length) biomes[dimension] = Object.fromEntries(kept.slice(-MAX_BIOME_COLUMNS));
     }
   }
-  return { version: 1, places: places.slice(-MAX_PLACES), ...(deaths.length ? { deaths } : {}), ...(eyeThrows.length ? { eyeThrows } : {}), ...(Object.keys(seen).length ? { seen } : {}),
+  const spikesGone = [...new Set((Array.isArray(input.spikesGone) ? input.spikesGone : []).filter((index): index is number => Number.isInteger(index) && index >= 0 && index < 10))].sort((a, b) => a - b);
+  return { version: 1, places: places.slice(-MAX_PLACES), ...(spikesGone.length ? { spikesGone } : {}), ...(deaths.length ? { deaths } : {}), ...(eyeThrows.length ? { eyeThrows } : {}), ...(Object.keys(seen).length ? { seen } : {}),
     ...(Object.keys(biomes).length ? { biomes } : {}) };
 }
 

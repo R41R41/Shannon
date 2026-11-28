@@ -164,6 +164,40 @@ describe('place memory waits for Mineflayer world readiness', () => {
   });
 });
 
+describe('the spikes of the End island seen destroyed are kept with the world (19th run: a restart of the body forgot them)', () => {
+  it('writes the spikes to the file of the world, takes them up in a new session and clears one when a crystal is seen on it again', () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'places-'));
+    const file = path.join(directory, 'world.json');
+    try {
+      const first = world({});
+      installPlaceMemory(first.bot);
+      first.bot.placeMemory.noteSpike(3, true); first.bot.placeMemory.noteSpike(7, true); first.bot.placeMemory.noteSpike(7, true); first.bot.placeMemory.noteSpike(12, true);
+      expect(first.bot.placeMemory.spikesGone()).toEqual([3, 7]);
+      first.bot.placeMemory.persistTo(file); // what was noted before the file was named is kept
+      first.bot.placeMemory.flush();
+      expect(JSON.parse(fs.readFileSync(file, 'utf8')).spikesGone).toEqual([3, 7]);
+      const second = world({});
+      installPlaceMemory(second.bot);
+      second.bot.placeMemory.persistTo(file);
+      expect(second.bot.placeMemory.spikesGone()).toEqual([3, 7]);
+      second.bot.placeMemory.noteSpike(3, false); second.bot.placeMemory.flush();
+      expect(JSON.parse(fs.readFileSync(file, 'utf8')).spikesGone).toEqual([7]);
+      second.bot.placeMemory.noteSpike(7, false); second.bot.placeMemory.flush();
+      expect(JSON.parse(fs.readFileSync(file, 'utf8')).spikesGone).toBeUndefined();
+      // the file of another world holds none of them
+      const other = world({});
+      installPlaceMemory(other.bot);
+      other.bot.placeMemory.persistTo(path.join(directory, 'other-world.json'));
+      expect(other.bot.placeMemory.spikesGone()).toEqual([]);
+    } finally { fs.rmSync(directory, { recursive: true, force: true }); }
+  });
+
+  it('reads only whole spike numbers from 0 to 9 out of a file', () => {
+    expect(parsePlaceMemory({ version: 1, places: [], spikesGone: [9, 2, 2, -1, 10, 1.5, 'x', 0] }).spikesGone).toEqual([0, 2, 9]);
+    expect(parsePlaceMemory({ version: 1, places: [], spikesGone: 'no' }).spikesGone).toBeUndefined();
+  });
+});
+
 describe('the body notes what comes into view without being asked', () => {
   it('notes water a bucket can reach, ore that shows, and what stands to be used; not what is buried or still flowing', () => {
     const { bot } = world({
