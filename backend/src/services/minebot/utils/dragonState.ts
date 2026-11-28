@@ -136,7 +136,7 @@ export function spikeStates(bot: Bot, now = Date.now()): Array<{ x: number; z: n
   const saved = savedGone(bot);
   return SPIKE_CENTRES.map((centre, index) => {
     const near = crystals.find(entity => Math.abs(entity.position.x - (centre.x + 0.5)) <= 1.6 && Math.abs(entity.position.z - (centre.z + 0.5)) <= 1.6);
-    if (near) { memory.gone.delete(index); memory.since.delete(index); if (saved.has(index)) noteSaved(bot, index, false); return { ...centre, state: 'crystal' as const, id: near.id }; }
+    if (near) { memory.gone.delete(index); memory.since.delete(index); noteSaved(bot, index, false); /* also before the memory has its file: persistTo must not bring back an old "gone" for a crystal seen standing */ return { ...centre, state: 'crystal' as const, id: near.id }; }
     if (memory.gone.has(index) || saved.has(index)) return { ...centre, state: 'gone' as const };
     // The column: loaded when some cell of it is known; a pillar's top is solid (its bedrock cap). Destroyed only when the body is near enough to have been told of the crystal.
     let loaded = false, top = false;

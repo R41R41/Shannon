@@ -658,6 +658,8 @@ export function installPlaceMemory(bot: MemoryBot, options: { file?: string } = 
   const dimension = () => String(bot.game?.dimension ?? 'overworld');
   const here = () => bot.entity?.position ?? new Vec3(0, 0, 0);
   let dirty = false;
+  /** The spikes whose crystal this process saw standing, until the memory is bound to its file (persistTo): the file's "gone" for them is stale. */
+  const spikesStanding = new Set<number>();
   let savedAt = Date.now();
   const flush = () => {
     if (!file || !dirty) return;
@@ -737,8 +739,11 @@ export function installPlaceMemory(bot: MemoryBot, options: { file?: string } = 
     },
     spikesGone: () => [...(memory.state.spikesGone ?? [])],
     noteSpike(index, gone) {
+      if (!Number.isInteger(index) || index < 0 || index >= 10) return;
+      // A crystal seen standing (not gone) is kept apart from the state: the state read from a file at persistTo must not bring back what this process saw standing before then.
+      if (gone) spikesStanding.delete(index); else spikesStanding.add(index);
       const now = new Set(memory.state.spikesGone ?? []);
-      if (!Number.isInteger(index) || index < 0 || index >= 10 || now.has(index) === gone) return;
+      if (now.has(index) === gone) return;
       if (gone) now.add(index); else now.delete(index);
       if (now.size) memory.state.spikesGone = [...now].sort((a, b) => a - b); else delete memory.state.spikesGone;
       dirty = true;
@@ -751,7 +756,10 @@ export function installPlaceMemory(bot: MemoryBot, options: { file?: string } = 
       const now = Date.now();
       for (const place of before.places) rememberPlace(memory.state, place, now);
       for (const death of before.deaths ?? []) recordDeath(memory.state, death);
-      if (before.spikesGone?.length) memory.state.spikesGone = [...new Set([...(memory.state.spikesGone ?? []), ...before.spikesGone])].sort((a, b) => a - b);
+      // What the file says is gone, less what this process has seen standing since (its crystal was there), and what this process saw destroyed.
+      const kept = [...new Set([...(memory.state.spikesGone ?? []).filter(index => !spikesStanding.has(index)), ...(before.spikesGone ?? [])])].sort((a, b) => a - b);
+      if (kept.length) memory.state.spikesGone = kept; else delete memory.state.spikesGone;
+      spikesStanding.clear();
       // A world whose stronghold is already found (a frame is known) takes no old lines.
       if (!memory.state.places.some(place => place.kind === 'end_portal_frame')) for (const one of before.eyeThrows ?? []) recordEyeThrow(memory.state, one);
       for (const [where, columns] of Object.entries(before.seen ?? {})) {

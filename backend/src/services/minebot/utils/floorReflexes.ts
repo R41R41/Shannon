@@ -755,6 +755,21 @@ function groundIsSafe(terrain: TerrainBody, cx: number, cz: number, top: number)
 
 /** How far to each side of the line the body reaches (half its width and a little more: a run drifts off the line it was planned on). */
 const BODY_REACH = 0.4;
+/** Half the body's width, less a hair: a block the box of the body overlaps there stops it (Endra 19: a body shut in at four sides took a heading through the corner between two blocks). */
+const BODY_HALF = 0.29;
+/** A cell this far behind the heading (cosine) is one the body is leaving, not walking into. */
+const TOUCH_BEHIND = -0.35;
+/**
+ * Whether the body, with its feet at `level`, would be stopped by a block in the cell (bx, bz) that its width touches beside (or at a corner of) the line: any block that reaches
+ * into the body's height and rises more than a step above `level` (a block a step high is stepped onto, as in `readColumn`). Read without the heading, so that a stair counts by its low step.
+ */
+function touchWall(terrain: TerrainBody, bx: number, bz: number, level: number): boolean {
+  for (let y = Math.floor(level - 0.01); y <= Math.floor(level + BODY_HEIGHT - EDGE); y++) {
+    const span = blockSpan(terrain.blockAt!(new Vec3(bx, y, bz)));
+    if (span && y + span.high > level + STEP_UP + EDGE && y + span.low < level + BODY_HEIGHT - EDGE) return true;
+  }
+  return false;
+}
 /**
  * Whether the column (cx, cz) beside the path holds a hazard where the body could touch it: in the cells from the head of a body standing
  * on `stand` down to the first block that would stop a fall (or water), anything the flee will not stand on or in.
@@ -822,22 +837,34 @@ function walkHeading(bot: FloorBody, at: Vec3, yaw: number, apex?: number, route
       for (let d = traced + SCAN_SAMPLE; d < until - EDGE; d += SCAN_SAMPLE) route.path.push(new Vec3(at.x + dx * d, feetY, at.z + dz * d));
     };
     // The cells the line crosses, in order, how far along it each is entered, and the cells beside it that the body's width reaches there.
-    const cells: Array<{ cx: number; cz: number; x: number; z: number; d: number; beside: Map<string, [number, number]> }> = [];
+    type Touched = Map<string, [number, number]>;
+    const cells: Array<{ cx: number; cz: number; x: number; z: number; d: number; beside: Map<string, [number, number]>; touch: Touched }> = [];
+    // The cells the body's box overlaps while the line is still in the cell it starts in (the cells beside the line are only kept from the first cell entered).
+    const startTouch: Touched = new Map();
     let lastX = fromX, lastZ = fromZ;
     const distance = route?.distance ?? FLEE_LOOKAHEAD;
     for (let d = SCAN_SAMPLE; d <= distance + 1e-9; d += SCAN_SAMPLE) {
       const x = at.x + dx * d, z = at.z + dz * d, cx = Math.floor(x), cz = Math.floor(z);
-      if (cx !== lastX || cz !== lastZ) { cells.push({ cx, cz, x, z, d, beside: new Map() }); lastX = cx; lastZ = cz; }
+      if (cx !== lastX || cz !== lastZ) { cells.push({ cx, cz, x, z, d, beside: new Map(), touch: new Map() }); lastX = cx; lastZ = cz; }
       const current = cells[cells.length - 1];
+      for (const ox of [-BODY_HALF, BODY_HALF]) for (const oz of [-BODY_HALF, BODY_HALF]) {
+        const tx = Math.floor(x + ox), tz = Math.floor(z + oz);
+        if (tx === (current?.cx ?? fromX) && tz === (current?.cz ?? fromZ)) continue;
+        if ((tx + 0.5 - x) * dx + (tz + 0.5 - z) * dz < TOUCH_BEHIND) continue;
+        (current ? current.touch : startTouch).set(`${tx},${tz}`, [tx, tz]);
+      }
       if (!current) continue;
       for (const ox of [-BODY_REACH, BODY_REACH]) for (const oz of [-BODY_REACH, BODY_REACH]) {
         const bx = Math.floor(x + ox), bz = Math.floor(z + oz);
         if (bx !== current.cx || bz !== current.cz) current.beside.set(`${bx},${bz}`, [bx, bz]);
       }
     }
+    // A block beside the first cell that the body's width touches while the line is still in it stops the body, wherever the line itself is open.
+    const onLine = new Set(cells.map(cell => `${cell.cx},${cell.cz}`));
+    for (const [key, [bx, bz]] of startTouch) if (!onLine.has(key) && touchWall(terrain, bx, bz, at.y)) return { safe: false, jump };
     // The height of the feet in each cell passed (the first is where the body is).
     const passed = [{ d: 0, y: at.y }];
-    for (const { cx, cz, x, z, d, beside } of cells) {
+    for (const { cx, cz, x, z, d, beside, touch } of cells) {
       traceTo(d);
       const stand = Math.floor(feetY - 0.01);
       const floor = terrain.blockAt(new Vec3(cx, stand, cz)), feet = terrain.blockAt(new Vec3(cx, stand + 1, cz)), head = terrain.blockAt(new Vec3(cx, stand + 2, cz));
@@ -854,6 +881,11 @@ function walkHeading(bot: FloorBody, at: Vec3, yaw: number, apex?: number, route
       // A wall in the first two blocks: the run would be into it. (Further on the flee has stopped by then, and the frame is left as it is.)
       const column = readColumn(terrain, cx, cz, fromX, fromZ, stand, feetY, [floor, feet, head], heading);
       if (column.kind === 'wall' && (route || d <= 2)) return { safe: false, jump };
+      // The cells the body's width touches beside the line and at the corners of the cell it enters: a block there that is more than a step is a wall (a heading through the corner between two blocks is shut).
+      if (route || d <= 2) {
+        const level = column.kind === 'ground' ? column.top : feetY;
+        for (const [key, [bx, bz]] of touch) if (!onLine.has(key) && touchWall(terrain, bx, bz, level)) return { safe: false, jump };
+      }
       // Any drop that would cost health (more than three blocks, or lava below), judged as the edge guard does with one point to spare,
       // from the floor the body stands on at the cell before: a slope is a row of small drops, not one big one.
       if (!blockSpan(floor, heading) && edgeRisk(bot as any, x, feetY, z, 1) !== null) return { safe: false, jump };
@@ -1190,6 +1222,11 @@ export async function runLowHealthFlee(bot: FloorBody, port: FloorBody, tickMs =
  */
 const DRAGON_RETREAT_TICKS = 60;
 const DRAGON_RETREAT_BLOCKS = 14;
+/** A run that has not moved DRAGON_STUCK_BLOCKS in DRAGON_STUCK_TICKS ticks (half a second) and still has a cloud on the body is held: it ends as stuck at once (the cloud takes four points a second), for the rise. */
+const DRAGON_STUCK_TICKS = 10;
+const DRAGON_STUCK_BLOCKS = 0.5;
+/** At the end of a run, the least it must have moved to count as having got away from a cloud that is still on the body. */
+const DRAGON_AWAY_BLOCKS = 1;
 const DRAGON_CLEARANCE = 1.5;
 const DRAGON_GAP_MS = 150;
 const DRAGON_BLOCKED_GAP_MS = 1500;
@@ -1281,15 +1318,18 @@ function leadsOutOfCloud(bot: FloorBody, hazards: Hazard[], yaw: number): boolea
     return length < 1e-6 || (dx * ax + dz * az) / length >= 0.5;
   });
 }
-export async function runDragonRetreat(bot: FloorBody, port: FloorBody, tickMs = 50): Promise<{ success: boolean; result: string; moved: number; ended: 'clear' | 'blocked' | 'cap' }> {
+export async function runDragonRetreat(bot: FloorBody, port: FloorBody, tickMs = 50): Promise<{ success: boolean; result: string; moved: number; ended: 'clear' | 'blocked' | 'cap' | 'stuck' }> {
   const origin = bot.entity!.position.clone(), memory: { heading?: number; cloudEscape?: readonly Hazard[] } = {};
-  let ticks = 0, ended: 'clear' | 'blocked' | 'cap' = 'cap';
+  let ticks = 0, ended: 'clear' | 'blocked' | 'cap' | 'stuck' = 'cap';
+  /** A cloud (one that is out) lies on the body now. */
+  const inCloud = () => { try { return dragonHazards(bot, { clearance: 0 }).some(h => h.kind === 'breath' && !h.pending); } catch { return false; } };
   try {
     for (; ticks < DRAGON_RETREAT_TICKS; ticks++) {
       const body = bot.entity;
       const hazards = body && bot.lavaReflex?.engaged !== true && bot.breathingReflex?.engaged !== true ? dragonHazards(bot, { clearance: ticks === 0 ? 0 : DRAGON_CLEARANCE }) : [];
       if (!hazards.length) { ended = 'clear'; break; }
       if (body!.position.distanceTo(origin) >= DRAGON_RETREAT_BLOCKS) break;
+      if (ticks >= DRAGON_STUCK_TICKS && body!.position.distanceTo(origin) < DRAGON_STUCK_BLOCKS && inCloud()) { ended = 'stuck'; break; }
       const plan = dragonRetreatPlan(bot, hazards, memory.heading, memory.cloudEscape);
       if (!plan) { ended = 'blocked'; break; }
       memory.heading = plan.yaw;
@@ -1302,7 +1342,10 @@ export async function runDragonRetreat(bot: FloorBody, port: FloorBody, tickMs =
     try { releaseKeys(port); } catch { /* ownership lost: the new owner holds the keys */ }
   }
   const moved = bot.entity ? bot.entity.position.distanceTo(origin) : 0;
-  return { success: true, result: ended === 'blocked' ? '竜の危険から離れる安全な道が無かった' : ticks > 0 ? '竜の危険から離れた' : '離れる必要がなくなった', moved, ended };
+  // The cap came with the body still in the cloud and hardly moved: not away either.
+  if (ended === 'cap' && moved < DRAGON_AWAY_BLOCKS && inCloud()) ended = 'stuck';
+  const left = ended !== 'stuck' && ended !== 'blocked' && ticks > 0;
+  return { success: true, result: ended === 'blocked' ? '竜の危険から離れる安全な道が無かった' : ended === 'stuck' ? `離れられなかった: 周りが塞がれている（${moved.toFixed(1)}m しか動けず、竜の雲の中のまま）` : left ? '竜の危険から離れた' : '離れる必要がなくなった', moved, ended };
 }
 
 /**
@@ -3102,6 +3145,21 @@ export function installFloorReflexes(bot: FloorBody, config: FloorConfig = floor
   const state: FloorState = bot.floorReflexes = { retreat: { engaged: false, ticks: 0, cooldown: 0, engagements: 0 }, busy: null, retryAt: 0,
     engagements: { eat: 0, armor: 0, flee: 0 }, fleeStarts: [], clock: now };
   const ledger = ensureReflexLedger(bot as any);
+  /** A cloud (one that is out) lies on the body now, in the End (the dragon's breath: the cover has nothing to cut there, and the dragon reflex is the one that acts). */
+  const cloudOnBody = (): boolean => {
+    const feet = bot.entity?.position;
+    if (!feet) return false;
+    try { return lyingCloudZones(bot).some(zone => cloudReaches(zone.centre, zone.radius, feet, 0.5)); } catch { return false; }
+  };
+  /**
+   * Endra 19: a cloud's harm is named by the server as the dragon's (cause) through the cloud (direct), which reads as a projectile with a shooter, so that the cover took the cloud for shots
+   * ("撃たれた" three times in 8 s) and cut the run out of it. A hit through an area_effect_cloud, or one by the dragon while a cloud lies on the body, is the cloud's harm, not a shot.
+   */
+  const cloudHit = (packet: { sourceDirectId?: number }, shooter: number): boolean => {
+    const direct = Number(packet?.sourceDirectId ?? 0);
+    if (direct > 0 && String(bot.entities?.[direct - 1]?.name ?? '').toLowerCase() === 'area_effect_cloud') return true;
+    return String(bot.entities?.[shooter]?.name ?? '').toLowerCase() === 'ender_dragon' && cloudOnBody();
+  };
   // r10: what the server says hit the body. A projectile with a shooter behind it (the cause and the direct entity differ) is a shot: the
   // cover starts on the second in SHOT_WINDOW_MS. Every named hit is kept, so that a fall in health nothing named is told from these.
   try {
@@ -3116,7 +3174,7 @@ export function installFloorReflexes(bot: FloorBody, config: FloorConfig = floor
         state.hitBy = [...(state.hitBy ?? []).filter(hit => at - hit.at <= HIT_BY_MS), { id, name: String(struck?.name ?? '').toLowerCase(), at }];
       }
       const shooter = projectileShooter(packet);
-      if (shooter !== null) state.shots = [...(state.shots ?? []).filter(shot => at - shot.at <= keepFor), { at, shooter }];
+      if (shooter !== null && !cloudHit(packet, shooter)) state.shots = [...(state.shots ?? []).filter(shot => at - shot.at <= keepFor), { at, shooter }];
     });
   } catch { /* the packet is a help */ }
   // Said to the mind (ledger -> state.world.reflexes) when the allowance runs out or a latch closes; the facts say what is held.
@@ -3192,6 +3250,8 @@ export function installFloorReflexes(bot: FloorBody, config: FloorConfig = floor
     if (!config.flee) return false;
     const t = now(), health = bot.health ?? 20;
     if (health <= 0) return false;
+    // A cloud on the body is the dragon reflex's (the walk out, or the rise): the cover does not take the body from it.
+    if (cloudOnBody()) return false;
     let burning = false;
     try { burning = isBurning(bot as never); } catch { burning = false; }
     const falling = t - (state.healthSeen?.fellAt ?? -Infinity) <= COVER_FALL_MS;
@@ -3605,10 +3665,16 @@ export function installFloorReflexes(bot: FloorBody, config: FloorConfig = floor
     state.busy = 'flee';
     log.warn(`🐉 ${said}: 離れる`);
     const handle = ledger.begin('retreat', `竜の危険から離れた: ${said}`, DRAGON_DETAIL_MAX);
+    let stuck = false;
     void take('floor-dragon', FLOOR_RETREAT_PRIORITY, DRAGON_RETREAT_TICKS * 50 + 1500, () => runDragonRetreat(bot, createMotorPort(bot), options.fleeTickMs))
       .then(result => {
         const done = result as { success?: boolean; failureType?: string; ended?: string; moved?: number } | undefined;
-        if (done?.ended === 'blocked') {
+        if (done?.ended === 'stuck') {
+          // Not away: the body hardly moved and the cloud is still on it. Told as what happened (not as 'moved away'), and the rise out of the cloud is tried at once (below, once the lease is let go).
+          stuck = true;
+          handle.detail = `離れられなかった: 周りが塞がれている（${(done.moved ?? 0).toFixed(1)}m しか動けず、竜の雲の中のまま）: ${said}`.slice(0, DRAGON_DETAIL_MAX);
+          ledger.end(handle, 'failed');
+        } else if (done?.ended === 'blocked') {
           state.dragonNextAt = now() + DRAGON_BLOCKED_GAP_MS;
           handle.detail = `竜の危険から離れる安全な道が無かった: ${said}`.slice(0, DRAGON_DETAIL_MAX);
           ledger.end(handle, 'failed');
@@ -3618,7 +3684,11 @@ export function installFloorReflexes(bot: FloorBody, config: FloorConfig = floor
         }
       }, () => { ledger.end(handle, 'failed'); })
       .catch(() => undefined)
-      .finally(() => { state.busy = null; state.dragonNextAt = Math.max(state.dragonNextAt ?? 0, now() + DRAGON_GAP_MS); });
+      .finally(() => {
+        state.busy = null; state.dragonNextAt = Math.max(state.dragonNextAt ?? 0, now() + DRAGON_GAP_MS);
+        // A run that could not leave the cloud goes on to the rise (a block under the feet, over the cloud's slab), as when no way out is found.
+        if (stuck) { try { if (dragonHazards(bot, { now: now() }).every(hazard => hazard.kind === 'breath' || hazard.kind === 'flame') && !riseFromCloud(said, now())) state.dragonNextAt = now() + DRAGON_BLOCKED_GAP_MS; } catch { /* the next tick looks again */ } }
+      });
     return true;
   };
   /**

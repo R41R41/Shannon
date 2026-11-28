@@ -192,6 +192,30 @@ describe('the spikes of the End island seen destroyed are kept with the world (1
     } finally { fs.rmSync(directory, { recursive: true, force: true }); }
   });
 
+  it('does not bring back, at persistTo, a spike the file calls gone but this process saw a crystal on before it had its file (finding 4)', () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'places-'));
+    const file = path.join(directory, 'world.json');
+    try {
+      const first = world({});
+      installPlaceMemory(first.bot);
+      first.bot.placeMemory.noteSpike(3, true); first.bot.placeMemory.noteSpike(7, true); first.bot.placeMemory.persistTo(file); first.bot.placeMemory.flush();
+      const second = world({});
+      installPlaceMemory(second.bot);
+      // before the file is named: a crystal seen on spike 3 (nothing was gone in this process), and spike 5 seen destroyed
+      second.bot.placeMemory.noteSpike(3, false); second.bot.placeMemory.noteSpike(5, true);
+      second.bot.placeMemory.persistTo(file);
+      expect(second.bot.placeMemory.spikesGone()).toEqual([5, 7]);
+      second.bot.placeMemory.flush();
+      expect(JSON.parse(fs.readFileSync(file, 'utf8')).spikesGone).toEqual([5, 7]);
+      // a spike seen destroyed after being seen standing, before persistTo, is gone
+      const third = world({});
+      installPlaceMemory(third.bot);
+      third.bot.placeMemory.noteSpike(7, false); third.bot.placeMemory.noteSpike(7, true);
+      third.bot.placeMemory.persistTo(file);
+      expect(third.bot.placeMemory.spikesGone()).toEqual([5, 7]);
+    } finally { fs.rmSync(directory, { recursive: true, force: true }); }
+  });
+
   it('reads only whole spike numbers from 0 to 9 out of a file', () => {
     expect(parsePlaceMemory({ version: 1, places: [], spikesGone: [9, 2, 2, -1, 10, 1.5, 'x', 0] }).spikesGone).toEqual([0, 2, 9]);
     expect(parsePlaceMemory({ version: 1, places: [], spikesGone: 'no' }).spikesGone).toBeUndefined();
