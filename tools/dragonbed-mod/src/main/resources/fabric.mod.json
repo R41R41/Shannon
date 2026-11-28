@@ -1,0 +1,13 @@
+{
+	"schemaVersion": 1,
+	"id": "dragonbed",
+	"version": "${version}",
+	"name": "DragonBed",
+	"description": "エンドラの頭の本物の位置を記録し、予測で予約されたベッドを置いて起こす実験用のサーバー MOD",
+	"authors": ["R41R41"],
+	"license": "CC0-1.0",
+	"environment": "server",
+	"entrypoints": { "main": ["com.shannon.dragonbed.DragonBedMod"] },
+	"depends": { "fabricloader": ">=0.18.1", "minecraft": ">=1.21.11 <1.22", "java": ">=21", "fabric-api": "*" },
+	"mixins": ["dragonbed.mixins.json"]
+}

@@ -1,0 +1,5 @@
+.gradle/
+build/
+bin/
+run/
+analyze/_body/
