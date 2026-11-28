@@ -12,7 +12,7 @@ import { eyeOf, probeSight } from '../probeTools.js';
 import { equipToHandVerified } from '../equipVerified.js';
 import { itemFoodPoints } from '../foodPoints.js';
 import { creeperLit } from '../creeperFuse.js';
-import { bestBlade, fleeKeys, isThreat, reflexHeld } from '../floorReflexes.js';
+import { bestBlade, fleeKeys, isThreat, reflexHeld, sweepFreeWeapon } from '../floorReflexes.js';
 import { alreadyDead, cooldownMs, creatureIdOf } from './attack.js';
 import { deathLedgerOf } from '../deathLedger.js';
 import type { Progress } from '../../integration/commonFca/continueContract.js';
@@ -870,8 +870,18 @@ async function fightOnce(ctx: StepContext, args: FightArgs): Promise<StepOutcome
   bot.on?.('health', checkRetreat); bot.on?.('physicsTick', checkRetreat);
 
   const equipWeapon = async () => {
-    if (!weaponName || bot.heldItem?.name === weaponName) return;
-    const item = findItem(bot, weaponName);
+    if (!weaponName) return;
+    // 11/29: a sword's sweep angers a calm zombified piglin near the target; unless the planner named the weapon, an axe (or another tool) is held while one is near.
+    let wanted = weaponName;
+    if (!args.item) {
+      try {
+        const base = findItem(bot, weaponName);
+        const swapped = base ? sweepFreeWeapon(bot as never, base as never, (bot.inventory?.items?.() ?? []) as never[], target as never) : null;
+        if (swapped?.name) wanted = String(swapped.name);
+      } catch { wanted = weaponName; }
+    }
+    if (bot.heldItem?.name === wanted) return;
+    const item = findItem(bot, wanted);
     if (item) {
       const stop = fightingCtx.stop;
       // guard releases the wait, not the native equip: a late verification must not retry writes over the retreat's go.

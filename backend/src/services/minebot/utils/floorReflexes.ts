@@ -7,7 +7,7 @@ import { FALLBACK_FOOD_POINTS, RAW_FOOD } from '../constantSkills/autoEat.js';
 import { edgeRisk, fallIsDangerous } from './edgeGuard.js';
 import { escapeHeading } from './escapeHeading.js';
 import { floorConfig, type FloorConfig } from './floorConfig.js';
-import { eatIsCritical, FloorBudget, type BudgetKind } from './floorBudget.js';
+import { CRITICAL_BY_HEALTH_MAX_FOOD, eatIsCritical, FloorBudget, type BudgetKind } from './floorBudget.js';
 import { isAngry, isThreatEntity, type ThreatBody } from './hostileMobHints.js';
 import { ensureReflexLedger, type ReflexKind, type ReflexOutcome } from './reflexLedger.js';
 import { openSightLines, seesBodyAt, threatExposure } from './threatExposure.js';
@@ -21,6 +21,7 @@ import { beginEngagement, engagedWithAny } from './engagement.js';
 import { holdShieldForDraw, noteShieldActivation, type ShieldBlockState } from './shieldBlock.js';
 import { PROTECTED_UTILITY_BLOCKS } from '../constants.js';
 import { canHarvest } from './toolChoice.js';
+import { scanLoadedBlocks } from './loadedBlockScan.js';
 import { entityHealth } from './mapMarks.js';
 import { eyeOf, probeSight } from './probeTools.js';
 import { boundedMeleeBarrier } from './meleeBarrier.js';
@@ -84,6 +85,34 @@ export const FLOOR_FLEE_PRIORITY = 250;
 // Was 6 (the API's lowHealth). Run 16 died to zombies in a cave: the flee began at 3.7 with one hit left, found no way out, and that was
 // the end. At 8 the body still has two zombie hits in hand when it starts (owner's change, 2026-10-19).
 export const FLEE_HEALTH = 8;
+/**
+ * 11/29 (the blaze room, 07:59): the flee began at 7.6 health, after 16 points were lost in the room of the spawner. Within SPAWNER_NEAR_M of a blaze spawner (a spawner block in the loaded chunks and a
+ * blaze in sight of the loaded entities within SPAWNER_BLAZE_M) the body backs off from 14 health instead: the flee's own run, with the spawner among what it runs from, and over the planner's fight
+ * (the planner's answer takes 4 to 20 s, a blaze volley three points a second). Above FLEE_HEALTH the last stand is not wanted by it (a stand is for a body with no way out at the flee's own health).
+ */
+export const SPAWNER_RETREAT_HEALTH = 14;
+const SPAWNER_NEAR_M = 8;
+const SPAWNER_BLAZE_M = 16;
+const SPAWNER_READ_MS = 1000;
+const spawnerRead = new WeakMap<object, { at: number; position: Vec3 | null }>();
+/** The blaze spawner the body is within SPAWNER_NEAR_M of while its health is at or under SPAWNER_RETREAT_HEALTH (read once a second), or null. */
+export function spawnerRetreatZone(bot: FloorBody, at = Date.now()): Vec3 | null {
+  const health = bot.health ?? 20, feet = bot.entity?.position;
+  if (!feet || !(health > 0 && health <= SPAWNER_RETREAT_HEALTH)) return null;
+  let read = spawnerRead.get(bot);
+  if (!read || at - read.at >= SPAWNER_READ_MS || at < read.at) {
+    let position: Vec3 | null = null;
+    try {
+      const blazes = others(bot).some(entity => String(entity.name ?? '').toLowerCase() === 'blaze' && entity.position.distanceTo(feet) <= SPAWNER_BLAZE_M);
+      const hit = blazes ? scanLoadedBlocks(bot as never, ['spawner'], { maxHits: 1, maxDistance: SPAWNER_NEAR_M }).hits[0] : undefined;
+      position = hit ? hit.position.offset(0.5, 0.5, 0.5) : null;
+    } catch { position = null; }
+    read = { at, position }; spawnerRead.set(bot, read);
+  }
+  return read.position && read.position.distanceTo(feet) <= SPAWNER_NEAR_M ? read.position : null;
+}
+/** The health at or under which the flee runs now: FLEE_HEALTH, or SPAWNER_RETREAT_HEALTH in the room of a blaze spawner. */
+export const fleeHealthLimit = (bot: FloorBody): number => spawnerRetreatZone(bot) ? SPAWNER_RETREAT_HEALTH : FLEE_HEALTH;
 const FLEE_RANGE = 8;
 const FLEE_RANGE_SHOOTER = 16;
 const FLEE_KEEP_RANGE = 12;
@@ -514,6 +543,19 @@ export function mealDanger(bot: FloorBody, mend: boolean): string | null {
   } catch { return mend ? '竜の危険が読めない' : null; }
   return null;
 }
+/**
+ * 11/29 (the blaze room, 07:59): with food 17 and bread and beef carried the body went from 16 to 0.5 health in 20 s and ate nothing: below 6 health the meal waited for "no enemy within 5 m",
+ * and above it nothing but a mending meal (no hostile within 8 m) was offered. A meal takes 1.6 s, and the bar it fills brings the regeneration back (full bar and saturation: one point every half
+ * second), so with enemies round her the body eats at UNDER_FIRE_EAT_HEALTH or less while it backs away (`eatingWalksAway`), whatever is near and whatever the planner's fight is doing. Food 18 and
+ * up gains next to nothing (the same line as the critical meal: CRITICAL_BY_HEALTH_MAX_FOOD), so no meal then.
+ */
+export const UNDER_FIRE_EAT_HEALTH = 10;
+/** Hurt enough, food to gain, and a threat that can get at the body now (the mending meal is for the quiet; this is for the room that is not). */
+export function underFireMeal(bot: FloorBody, wide = true): boolean {
+  const health = bot.health ?? 20, food = bot.food ?? 20;
+  if (!wide || !(health > 0 && health <= UNDER_FIRE_EAT_HEALTH) || food > CRITICAL_BY_HEALTH_MAX_FOOD || bot.entity?.isInLava) return false;
+  try { return reachingThreats(bot).length > 0; } catch { return false; }
+}
 /** 燃えて射線の中でも床が食べる体力（これ以下は、食べないと次の 1 発で死ぬ）。 */
 const BURNING_MEAL_HEALTH = 5;
 /** 燃えていて、射手（blaze・ghast・スケルトンの類）が体を見ている。 */
@@ -538,21 +580,25 @@ function criticalMeal(health: number, food: number, wide: boolean): boolean {
  */
 export function floorEatChoice(bot: FloorBody, wide = true): Item | null {
   const health = bot.health ?? 20, food = bot.food ?? 20;
+  // 11/29: enemies round a hurt body: the meal is eaten there (`underFireMeal`), over the planner's fight and with enemies at arm's length.
+  const underFire = underFireMeal(bot, wide);
   // 戦う印がある間は cover/flee と同じく体力5より上で待つ。射線の中の食事で退きを切らず、隠れた先の食事は頭が選ぶ。
-  if (isHeadCombatActive(bot)) return null;
+  if (!underFire && isHeadCombatActive(bot)) return null;
   // The critical meal first (nearly dead with food 18 or more gains next to nothing): it keeps its raw meat and rotten flesh, its 5 m and its
   // danger rule; only a meal that is not critical is a mending one, cooked food only (the top-up at food 14 had taken the starving body's last raw meal away).
   const critical = criticalMeal(health, food, wide);
-  const mend = wide && !critical && mendingMeal(bot, health, food);
-  if (!critical && !mend) return null;
+  const mend = wide && !critical && !underFire && mendingMeal(bot, health, food);
+  if (!critical && !mend && !underFire) return null;
   // 75bb25b8（S2、lab rra 11/5）: 戦う印がある間は cover/flee と同じく体力 5 より上で待つ。射線の中の食事で退きを切らず、隠れた先の食事は頭が選ぶ。
   // 印は敵対の相手との戦いの時だけ立つ（combatOwner の fightsAHostile）ので、豚や羊の狩りの間の食事は止めない。
-  if (isHeadCombatActive(bot)) return null;
+  if (!underFire && isHeadCombatActive(bot)) return null;
   // run62 #14（03:39:28〜30）: 燃えて射手の射線の中で 1.6 秒立ち止まって食べ、4.95→2.95。燃えて見られている間は、体力 5 以下を除いて食べない（射線を切るのが先）。
   if (health > BURNING_MEAL_HEALTH && burningInSight(bot)) return null;
-  if (bot.entity?.isInLava || hostileWithin(bot, mend ? MEND_HOSTILE_NEAR : HOSTILE_NEAR, wide, wide)) return null;
+  if (bot.entity?.isInLava || (!underFire && hostileWithin(bot, mend ? MEND_HOSTILE_NEAR : HOSTILE_NEAR, wide, wide))) return null;
+  // A mending or under-fire meal that is not critical is cooked food only: raw meat and rotten flesh are not worth 1.6 s in front of an enemy.
+  const cookedOnly = !critical && (mend || underFire);
   let items = (bot.inventory?.items() ?? []).filter(item => (FALLBACK_FOOD_POINTS[item.name] ?? 0) > 0 && !NEVER_EAT.has(item.name)
-    && (item.name !== 'rotten_flesh' || food <= 6) && !(mend && (RAW_FOOD.has(item.name) || item.name === 'rotten_flesh')));
+    && (item.name !== 'rotten_flesh' || food <= 6) && !(cookedOnly && (RAW_FOOD.has(item.name) || item.name === 'rotten_flesh')));
   if (wide) {
     // Cooked (or anything not raw) first; raw meat only when that is all there is.
     // Rotten flesh (hunger) comes after raw meat, though it fills more: it is the last resort, not something ready to eat.
@@ -564,6 +610,25 @@ export function floorEatChoice(bot: FloorBody, wide = true): Item | null {
   }
   items.sort((a, b) => (FALLBACK_FOOD_POINTS[b.name] ?? 0) - (FALLBACK_FOOD_POINTS[a.name] ?? 0));
   return items[0] ?? null;
+}
+
+/**
+ * While an under-fire meal is eaten the body walks away from the threats that can get at it (the flee's own heading: no lava, no drop, not toward them). Using an item slows a walk to a fifth and
+ * ends a sprint, so this is a step back, not a run; the flee's own run takes over when the meal is over. The edge guard keeps the final say over the keys. Returns the function that ends it.
+ */
+export function eatingWalksAway(bot: FloorBody, port: FloorBody, tickMs = 50): () => void {
+  const memory: { heading?: number } = {};
+  const step = () => {
+    try {
+      const threats = reachingThreats(bot).map(entry => entry.entity.position);
+      const keys = threats.length ? fleeKeys(bot, threats, memory) : null;
+      if (!keys) { releaseKeys(port); return; }
+      Promise.resolve(port.look?.(keys.yaw, 0, true)).catch(() => undefined);
+      port.setControlState('forward', true); port.setControlState('sprint', false); port.setControlState('jump', keys.jump);
+    } catch { /* another owner holds the body: its keys are not touched */ }
+  };
+  const timer = setInterval(step, tickMs);
+  return () => { clearInterval(timer); try { releaseKeys(port); } catch { /* the new owner holds the keys */ } };
 }
 
 /**
@@ -1049,7 +1114,8 @@ const outOfSightOfAShooter = (name: string, exposure: string, distance: number):
 
 export function fleeThreat(bot: FloorBody, keeping = false): FleeThreat | null {
   const health = bot.health ?? 20, at = bot.entity?.position;
-  if (!at || !(health > 0 && health <= FLEE_HEALTH) || bot.entity?.isInLava) return null;
+  const spawner = at ? spawnerRetreatZone(bot) : null;
+  if (!at || !(health > 0 && health <= (spawner ? SPAWNER_RETREAT_HEALTH : FLEE_HEALTH)) || bot.entity?.isInLava) return null;
   const found: Array<{ distance: number; position: Vec3 }> = [];
   let blade: boolean | undefined;
   for (const entity of others(bot)) {
@@ -1072,7 +1138,8 @@ export function fleeThreat(bot: FloorBody, keeping = false): FleeThreat | null {
   }
   if (!found.length) return null;
   found.sort((a, b) => a.distance - b.distance);
-  return { from: found[0].position, threats: found.map(item => item.position), nearest: found[0].distance };
+  // The spawner is run from too (never toward it), without being the nearest that is reported.
+  return { from: found[0].position, threats: [...found.map(item => item.position), ...(spawner ? [spawner] : [])], nearest: found[0].distance };
 }
 
 export interface FleeStart extends FleeThreat { continuing: boolean }
@@ -1095,7 +1162,7 @@ export function fleeStart(bot: FloorBody, state: FloorState, now: number): FleeS
   // An episode nobody came back to (the body was held by something else for longer than it could run) is over.
   if (state.fleeEpisode && now - state.fleeEpisode.startedAt > FLEE_EPISODE_MS + 2000) endEpisode();
   // Healthy, and nothing to end: nothing to do (this runs every physics tick).
-  if (!state.fleeEpisode && !((bot.health ?? 20) > 0 && (bot.health ?? 20) <= FLEE_HEALTH)) return null;
+  if (!state.fleeEpisode && !((bot.health ?? 20) > 0 && (bot.health ?? 20) <= fleeHealthLimit(bot))) return null;
   if (state.retreat.engaged || state.busy || hasActiveSafetyLease(bot)) return null;
   if (bot.lavaReflex?.engaged === true || bot.breathingReflex?.engaged === true) return null;
   if (escapeRunning(bot)) return null;
@@ -1113,7 +1180,7 @@ export function fleeStart(bot: FloorBody, state: FloorState, now: number): FleeS
     if (now - episode.startedAt >= FLEE_EPISODE_MS || (at && at.distanceTo(episode.origin) >= FLEE_EPISODE_BLOCKS) || episode.stalls >= 2) {
       // Two segments in a row without headway is a way out that is not there (a heading the look-ahead took, a body that does not move):
       // the last stand follows, as for a refused flee.
-      if (episode.stalls >= 2) state.lastStandWanted = true;
+      if (episode.stalls >= 2 && (bot.health ?? 20) <= FLEE_HEALTH) state.lastStandWanted = true;
       endEpisode(); state.fleeRestUntil = now + FLEE_REST_MS; return null;
     }
   } else {
@@ -1130,8 +1197,8 @@ export function fleeStart(bot: FloorBody, state: FloorState, now: number): FleeS
     state.fleeRefusedUntil = now + FLEE_REFUSAL_CACHE_MS;
     endEpisode();
     // The body builds no shelter (the walls are the planner's); its last resort at low health is a blow, a step down or one block up
-    // (`lastStandChoice`).
-    state.lastStandWanted = true;
+    // (`lastStandChoice`), at the flee's own health (not in the spawner room's earlier retreat).
+    if ((bot.health ?? 20) <= FLEE_HEALTH) state.lastStandWanted = true;
     if (now - (state.fleeRefusedNotedAt ?? -Infinity) >= FLEE_REFUSAL_NOTE_GAP_MS) {
       state.fleeRefusedNotedAt = now;
       try { bot.reflexLedger?.note('flee', '低体力だが安全な逃げ道が無く走れなかった', 'failed'); } catch { /* a report must not change what the reflex did */ }
@@ -1585,6 +1652,28 @@ export function reachingThreats(bot: FloorBody): Array<{ entity: FloorEntity; di
   return out.sort((a, b) => a.distance - b.distance);
 }
 
+/** The order a blow at low health picks its target in: a blaze first (it is the one that shoots), the rest as they come (nearest first). A blow at a zombified piglin angers the pack. */
+const blowRank = (entity: FloorEntity): number => String(entity.name ?? '').toLowerCase() === 'blaze' ? 0 : 1;
+
+/**
+ * 11/29: a sword's sweep (on the ground, not sprinting, a full swing) hits the creatures round the target too, and a zombified piglin it touches is angry with the body and the pack. The far side of that is
+ * an axe, a pickaxe or a shovel, which do not sweep: with a calm zombified piglin within SWEEP_GUARD_M of the target, a sword is swapped for the best of those carried (an axe first), or kept when there is
+ * none (the blow is worth more than the risk then). Any other weapon is returned as it is.
+ */
+export const SWEEP_GUARD_M = 3;
+export function calmPiglinNear(bot: FloorBody, target: FloorEntity): boolean {
+  const around = target.position; if (!around) return false;
+  return others(bot).some(entity => entity !== target && (target.id === undefined || entity.id !== target.id)
+    && String(entity.name ?? '').toLowerCase() === 'zombified_piglin' && entity.position.distanceTo(around) <= SWEEP_GUARD_M && !isThreat(bot, entity));
+}
+export function sweepFreeWeapon<T extends Item | null>(bot: FloorBody, weapon: T, items: Item[], target: FloorEntity | undefined): T | Item {
+  if (!weapon || !target || !weapon.name.endsWith('_sword')) return weapon;
+  try {
+    if (!calmPiglinNear(bot, target)) return weapon;
+    return bestMeleeWeapon(items.filter(item => !item.name.endsWith('_sword'))) ?? weapon;
+  } catch { return weapon; }
+}
+
 export function lastStandChoice(bot: FloorBody, skip?: LastStand['kind'], cause: 'low-health' | 'creeper' = 'low-health'): LastStand | null {
   const body = bot.entity; if (!body) return null;
   const at = body.position, health = Math.round((bot.health ?? 0) * 10) / 10;
@@ -1650,7 +1739,9 @@ export function lastStandChoice(bot: FloorBody, skip?: LastStand['kind'], cause:
   }
   // (a) A threat in arm's reach that can get at the body. A lit creeper is never hit (the blast is the danger); an unlit one may be (the knock helps).
   if (!creeper && skip !== 'hit') {
-    const near = reaching.filter(entry => !(entry.entity.name === 'creeper' && creeperLit(entry.entity)) && entry.distance <= LAST_STAND_RANGE)[0];
+    // 11/29: a blaze in reach before the nearest (a zombified piglin struck three times woke the whole pack and it killed the body); with none in reach, the nearest as before (sort is stable).
+    const near = reaching.filter(entry => !(entry.entity.name === 'creeper' && creeperLit(entry.entity)) && entry.distance <= LAST_STAND_RANGE)
+      .sort((a, b) => blowRank(a.entity) - blowRank(b.entity))[0];
     if (near) {
       const target = near.entity;
       return { kind: 'hit', target, weapon: bestMeleeWeapon(items), detail: `${lead} ${target.name} #${target.id} を打ち返した ${where}` };
@@ -1755,7 +1846,7 @@ export function riseWayAt(bot: FloorBody, feet: { x: number; y: number; z: numbe
 export async function runLastStand(bot: FloorBody, port: FloorBody, stand: LastStand): Promise<{ success: boolean; result: string }> {
   const motor = port as any;
   if (stand.kind === 'hit') {
-    const weapon = stand.weapon;
+    const weapon = sweepFreeWeapon(bot, stand.weapon, bot.inventory?.items() ?? [], stand.target);
     if (weapon && bot.heldItem?.name !== weapon.name) {
       try { await motor.equip(weapon, 'hand'); } catch (error) { if (/Action interrupted|Motor owner expired/u.test(String((error as Error)?.message))) throw error; }
     }
@@ -2756,7 +2847,7 @@ export function meleeChoice(bot: FloorBody, threats: MeleeThreat[], options: { h
 function lastBlow(bot: FloorBody, threats: MeleeThreat[], items: Item[]): MeleeHand | null {
   const blade = bestBlade(items);
   if (!blade) return null;
-  const reached = threats.find(({ entity }) => { try { return inReachOfBlow(bot, entity); } catch { return false; } });
+  const reached = [...threats].sort((a, b) => blowRank(a.entity) - blowRank(b.entity)).find(({ entity }) => { try { return inReachOfBlow(bot, entity); } catch { return false; } });
   return reached ? { kind: 'hit', target: reached.entity, weapon: blade, detail: `ほかに手が無いので ${blade.name} で打ち返す（盾なし）`, bare: true, crowd: true } : null;
 }
 
@@ -2961,7 +3052,7 @@ function abortableDelay(port: unknown, ms: number): Promise<void> {
   });
 }
 async function runHit(bot: FloorBody, port: FloorBody, hand: Extract<MeleeHand, { kind: 'hit' }>): Promise<{ success: boolean; result: string }> {
-  const motor = port as any, raw = bot as any, target = hand.target, weapon = hand.weapon;
+  const motor = port as any, raw = bot as any, target = hand.target, weapon = sweepFreeWeapon(bot, hand.weapon, bot.inventory?.items() ?? [], hand.target);
   if (bot.heldItem?.name !== weapon.name) {
     try { await motor.equip(weapon, 'hand'); } catch (error) { rethrowIfTaken(error); }
   }
@@ -3163,7 +3254,7 @@ export function engageChoice(bot: FloorBody, read: EngageRead, recheck?: () => E
  * one blow and the hand ends as soon as it swells, so that the floor's retreat runs it to a safe distance and the rule re-engages when it returns.
  */
 async function runEngage(bot: FloorBody, port: FloorBody, hand: Extract<MeleeHand, { kind: 'engage' }>): Promise<{ success: boolean; result: string }> {
-  const motor = port as any, raw = bot as any, weapon = hand.weapon;
+  const motor = port as any, raw = bot as any, weapon = sweepFreeWeapon(bot, hand.weapon, bot.inventory?.items() ?? [], hand.target);
   if (bot.heldItem?.name !== weapon.name) {
     try { await motor.equip(weapon, 'hand'); } catch (error) { rethrowIfTaken(error); }
   }
@@ -4071,6 +4162,76 @@ export function installFloorReflexes(bot: FloorBody, config: FloorConfig = floor
       try { ledger.note('anger', text); } catch { /* a report */ }
     }
   };
+  /**
+   * The body's meal (the end of the tick), or, with `earlyOnly`, only the meal under fire (`underFireMeal`), tried before the flee, the melee hand and the last stand. True when a meal was started.
+   */
+  const mealTick = (earlyOnly: boolean): boolean => {
+    // The body puts on no armour by itself (equip is a step of act).
+    if (!budget && Date.now() < state.retryAt) return false;
+    let food: Item | null = null;
+    try { food = config.eat ? floorEatChoice(bot, config.wideThreats) : null; } catch { return false; }
+    // 11/29: the early call (before the flee, the melee hand and the last stand) is only for the meal under fire; every other meal waits for its place at the end of the tick.
+    const underFire = !!food && underFireMeal(bot, config.wideThreats);
+    if (earlyOnly && !underFire) return false;
+    if (food && bot.equip && bot.consume) {
+      // Never over another safety reflex (breath, lava). Over a model's action or a reflex session only when it cannot wait
+      // (starving or nearly dead); otherwise between actions, so the work it would cut is not cut for a meal. (`floorEatChoice`
+      // offers no meal above health 6 and food 3.)
+      if (hasActiveSafetyLease(bot)) return false;
+      if (physicalActionBusy(bot)) {
+        // Default mode: the API's own escape and shelter commands (flee-from, dig-shelter, build-around-self) are never cut for a meal;
+        // the one exception is starvation (food 3 or less), when the meal cannot wait for the escape to end.
+        if (config.wideThreats && (bot.food ?? 20) > 3 && escapeRunning(bot)) return false;
+        if ((bot.food ?? 20) > 3 && (bot.health ?? 20) > 6 && !underFire) return false;
+      }
+      // Starving or at 6 health or less the meal is not metered (floorBudget.ts): only a short backoff after one that failed.
+      if (budget && !budget.allow('eat', bot.health ?? 20, bot.food ?? 20)) return false;
+      state.busy = 'eat'; state.engagements.eat++;
+      const meal = state.meal = { mend: !criticalMeal(bot.health ?? 20, bot.food ?? 20, config.wideThreats) && !underFire } as NonNullable<FloorState['meal']>;
+      log.info(`🍖 食べる: ${food.name}（体力 ${bot.health} / 満腹度 ${bot.food}）`);
+      const held = bot.heldItem;
+      void takeNoted('eat', `食事（${food.name}）`, 'floor-eat', FLOOR_EAT_PRIORITY, 6000, async () => {
+        const countOf = () => (bot.inventory?.items() ?? []).reduce((sum, item) => sum + (item.name === food!.name ? item.count! : 0), 0);
+        const before = { count: countOf(), food: bot.food ?? 20 };
+        // end1108h10 S7: at health 3.4 among blazes four meals in 20 s ate nothing (food 17 stayed 17) and the body died. The shield the reflex
+        // held up kept the server from starting the meal (LivingEntity.startUsingItem refuses while an item is in use), as it did for the hand's
+        // eat before 5d516dc9. The shield comes down first and stays down until the meal is over, as for the hand's eat and the bow's draw.
+        const shield = holdShieldForDraw(bot, 4500);
+        // 11/29: under fire the body backs away from the threats while it eats (the meal itself does not wait for it).
+        const stopWalking = underFire ? eatingWalksAway(bot, createMotorPort(bot)) : null;
+        try {
+          await bot.equip!(food!, 'hand');
+          if (shield.lowered) await new Promise(resolve => setTimeout(resolve, 100));
+          // A cut meal lets go of the body at once (the abort lowers the food: deactivateItem), not when mineflayer's consume times out 2.5 s later.
+          const signal = actionSignal(bot);
+          const eating = bot.consume!();
+          eating.catch(() => undefined);
+          await (signal ? Promise.race([eating, new Promise<never>((_, reject) => {
+            if (signal.aborted) reject(new Error('meal cut'));
+            else signal.addEventListener('abort', () => reject(new Error('meal cut')), { once: true });
+          })]) : eating);
+          // mineflayer ends consume on any change of the held stack too: a meal is told done only when the food or the count shows it.
+          const until = Date.now() + 1000;
+          while (countOf() >= before.count && (bot.food ?? 20) <= before.food && Date.now() < until) await new Promise(resolve => setTimeout(resolve, 50));
+          if (countOf() >= before.count && (bot.food ?? 20) <= before.food) return { success: false, result: `${food!.name}を食べられなかった（満腹度 ${bot.food}/20）` };
+        }
+        finally {
+          stopWalking?.();
+          shield.release();
+          // What was in hand before the meal goes back, also when the meal was cut off: a fight went on with mutton in hand (run 16).
+          // Found again by name: the stack the body held may have moved slots while the food was in hand.
+          if (held && held.name !== food!.name) {
+            const again = (bot.inventory?.items() ?? []).find(item => item.name === held.name) ?? held;
+            await bot.equip!(again, 'hand').catch(() => undefined);
+          }
+        }
+        return { success: true, result: `${food!.name}を食べた` };
+      }, 'eat').then(result => { if (!result?.success) failed(); })
+        .catch(() => failed()).finally(() => { state.busy = null; if (state.meal === meal) state.meal = undefined; });
+      return true;
+    }
+    return false;
+  };
   bot.on('physicsTick', () => {
     try { angerWatch(); } catch { /* a report must not change what the reflex did */ }
     // The End: the dragon is noted at every tick, whatever else holds the body (the charge's target is where the body stood when it began; the landing's soonest time is read from its approach).
@@ -4126,10 +4287,14 @@ export function installFloorReflexes(bot: FloorBody, config: FloorConfig = floor
     if (dragonTick()) return;
     // The pond is the body's: what comes below keeps to it (a hand that walks toward an enemy would take the body out of the water). After the dragon's reflex, which stays over the pond.
     if (fortHolds(now())) return;
+    // 11/29: hurt among enemies, with food to gain: eat now, backing away (`underFireMeal`), before the flee, the melee hand and the last stand each get their turn.
+    if (config.eat && mealTick(true)) return;
     // The planner's own fight (combat, combat-engage, attack-nearest, attack-continuously) holds the body: the floor neither runs from it
     // nor walls the body in, whatever the health (down to the yield limit of combatOwner). Run 21: three fights chosen in a cave were
     // each dropped by this flee, and for 140 s nobody attacked. A flee already under way is ended, not carried on.
-    const headFight = config.flee && isHeadCombatActive(bot);
+    // 11/29: in the room of a blaze spawner the retreat is over the planner's fight from SPAWNER_RETREAT_HEALTH.
+    const spawnerRoom = config.flee && spawnerRetreatZone(bot) !== null;
+    const headFight = config.flee && isHeadCombatActive(bot) && !spawnerRoom;
     if (headFight) {
       const episode = state.fleeEpisode;
       if (episode) { state.fleeEpisode = undefined; try { episode.end?.('cut'); } catch { /* a report must not change what the reflex did */ } }
@@ -4148,13 +4313,14 @@ export function installFloorReflexes(bot: FloorBody, config: FloorConfig = floor
     // The water fort: an angry enderman is near or coming and a bucket of water is carried (owner, 11/29).
     if (fortTick()) return;
     // Owner decision 11/10: inside the engagement rule the body strikes first, at any health, before the flee and the guarded hands below.
-    if (engageTick()) return;
+    // 11/29: in a blaze spawner's room from SPAWNER_RETREAT_HEALTH the flee comes first (the strike follows below when the flee does not run).
+    if (!spawnerRoom && engageTick()) return;
     // r8: a melee enemy near, at the rim of a drop (or hurting the body on a floor): one minimal hand, before the flee and the last stand.
     // Run 43: the melee hand waits only for a fight that runs (`isHeadCombatRunning`), not for the grace after one ended.
     // film 11/10 (15:40, 16:24): at low health the melee hand went first and spent its three hands (a pillar that would not go up, a wall
     // "creature_in_cell"); the flee came only after, at 0.3 health. At or under the flee's health the flee is tried first; when it does not
     // run (no way, its allowance spent), the melee hand follows below as before.
-    const lowFirst = config.flee && !headFight && (bot.health ?? 20) > 0 && (bot.health ?? 20) <= FLEE_HEALTH;
+    const lowFirst = config.flee && !headFight && (bot.health ?? 20) > 0 && (bot.health ?? 20) <= fleeHealthLimit(bot);
     if (!lowFirst && !isHeadCombatRunning(bot) && meleeTick()) return;
     if (config.flee && !headFight) {
       let threat: ReturnType<typeof fleeStart> = null;
@@ -4191,67 +4357,13 @@ export function installFloorReflexes(bot: FloorBody, config: FloorConfig = floor
         if (lastStand('low-health')) return;
       }
     }
+    if (spawnerRoom && engageTick()) return;
     if (lowFirst && !isHeadCombatRunning(bot) && meleeTick()) return;
     // The End: the last of the floor's hands, in a quiet moment: the water a clutch poured and was cut off before taking up again.
     if (scoopTick()) return;
     if (carryTick()) return;
     if (!budget && Date.now() < state.retryAt) return;
-    // The body puts on no armour by itself (equip is a step of act).
-    let food: Item | null = null;
-    try { food = config.eat ? floorEatChoice(bot, config.wideThreats) : null; } catch { return; }
-    if (food && bot.equip && bot.consume) {
-      // Never over another safety reflex (breath, lava). Over a model's action or a reflex session only when it cannot wait
-      // (starving or nearly dead); otherwise between actions, so the work it would cut is not cut for a meal. (`floorEatChoice`
-      // offers no meal above health 6 and food 3.)
-      if (hasActiveSafetyLease(bot)) return;
-      if (physicalActionBusy(bot)) {
-        // Default mode: the API's own escape and shelter commands (flee-from, dig-shelter, build-around-self) are never cut for a meal;
-        // the one exception is starvation (food 3 or less), when the meal cannot wait for the escape to end.
-        if (config.wideThreats && (bot.food ?? 20) > 3 && escapeRunning(bot)) return;
-        if ((bot.food ?? 20) > 3 && (bot.health ?? 20) > 6) return;
-      }
-      // Starving or at 6 health or less the meal is not metered (floorBudget.ts): only a short backoff after one that failed.
-      if (budget && !budget.allow('eat', bot.health ?? 20, bot.food ?? 20)) return;
-      state.busy = 'eat'; state.engagements.eat++;
-      const meal = state.meal = { mend: !criticalMeal(bot.health ?? 20, bot.food ?? 20, config.wideThreats) } as NonNullable<FloorState['meal']>;
-      log.info(`🍖 食べる: ${food.name}（体力 ${bot.health} / 満腹度 ${bot.food}）`);
-      const held = bot.heldItem;
-      void takeNoted('eat', `食事（${food.name}）`, 'floor-eat', FLOOR_EAT_PRIORITY, 6000, async () => {
-        const countOf = () => (bot.inventory?.items() ?? []).reduce((sum, item) => sum + (item.name === food!.name ? item.count! : 0), 0);
-        const before = { count: countOf(), food: bot.food ?? 20 };
-        // end1108h10 S7: at health 3.4 among blazes four meals in 20 s ate nothing (food 17 stayed 17) and the body died. The shield the reflex
-        // held up kept the server from starting the meal (LivingEntity.startUsingItem refuses while an item is in use), as it did for the hand's
-        // eat before 5d516dc9. The shield comes down first and stays down until the meal is over, as for the hand's eat and the bow's draw.
-        const shield = holdShieldForDraw(bot, 4500);
-        try {
-          await bot.equip!(food!, 'hand');
-          if (shield.lowered) await new Promise(resolve => setTimeout(resolve, 100));
-          // A cut meal lets go of the body at once (the abort lowers the food: deactivateItem), not when mineflayer's consume times out 2.5 s later.
-          const signal = actionSignal(bot);
-          const eating = bot.consume!();
-          eating.catch(() => undefined);
-          await (signal ? Promise.race([eating, new Promise<never>((_, reject) => {
-            if (signal.aborted) reject(new Error('meal cut'));
-            else signal.addEventListener('abort', () => reject(new Error('meal cut')), { once: true });
-          })]) : eating);
-          // mineflayer ends consume on any change of the held stack too: a meal is told done only when the food or the count shows it.
-          const until = Date.now() + 1000;
-          while (countOf() >= before.count && (bot.food ?? 20) <= before.food && Date.now() < until) await new Promise(resolve => setTimeout(resolve, 50));
-          if (countOf() >= before.count && (bot.food ?? 20) <= before.food) return { success: false, result: `${food!.name}を食べられなかった（満腹度 ${bot.food}/20）` };
-        }
-        finally {
-          shield.release();
-          // What was in hand before the meal goes back, also when the meal was cut off: a fight went on with mutton in hand (run 16).
-          // Found again by name: the stack the body held may have moved slots while the food was in hand.
-          if (held && held.name !== food!.name) {
-            const again = (bot.inventory?.items() ?? []).find(item => item.name === held.name) ?? held;
-            await bot.equip!(again, 'hand').catch(() => undefined);
-          }
-        }
-        return { success: true, result: `${food!.name}を食べた` };
-      }, 'eat').then(result => { if (!result?.success) failed(); })
-        .catch(() => failed()).finally(() => { state.busy = null; if (state.meal === meal) state.meal = undefined; });
-    }
+    mealTick(false);
   });
 }
 
