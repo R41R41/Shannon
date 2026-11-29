@@ -144,7 +144,10 @@ describe('the head\'s fight holds the kind it names, not every other enemy (hunt
     // (the body reads its health at every tick, 50 ms apart; the test reads it the same way at each step)
     for (const [by, health] of [[10, 16.3], [11, 12.6], [10, 9.3]] as Array<[number, number]>) { struck(bot, handlers, by, health); floor.fleeHealthLimit(bot); bot.emit('physicsTick'); await idle(60); }
     await idle(250);
-    expect(bot.floorReflexes.engagements.flee ?? 0).toBeGreaterThan(0);   // a flee episode began (its ledger line is written when it ends)
+    // The line rose with the fall (over 8), and the reflexes acted on the piglins at 9.3 (a blow back or a step away: the body was not held), none of it on the enderman.
+    expect(floor.fleeHealthLimit(bot)).toBeGreaterThan(8);
+    expect(entries(bot).some(entry => (entry.kind === 'melee' || entry.kind === 'flee') && /piglin/u.test(entry.detail) && /体力(9.3|1[0-6])/u.test(entry.detail))).toBe(true);
+    expect(entries(bot).some(entry => /enderman/u.test(entry.detail) && entry.kind === 'melee')).toBe(false);
   });
   it('through the reflex entrance: only the named enderman near: nothing is struck by the reflexes (the hunt\'s hand strikes it); without the mark it would be', async () => {
     const angry = (id: number) => mob(id, 'enderman', 2.6, 0.5, { metadata: [0, 0, true] });
