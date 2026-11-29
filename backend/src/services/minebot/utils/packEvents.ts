@@ -1,4 +1,5 @@
 import { currentAction } from '../execution/ActionExecution.js';
+import { BodyMap } from '../execution/motorHosts.js';
 import { itemFoodPoints } from './foodPoints.js';
 import type { InventoryEvent } from '../integration/commonFca/continueContract.js';
 
@@ -34,7 +35,8 @@ export function packCounts(bot: PackBody): Map<string, number> {
 }
 
 /* ----- what the reflexes changed (seen at the source) ----- */
-const reflexTotals = new WeakMap<object, Map<string, number>>();
+/** Keyed by the native body: a reflex writes it through the body, and a hand's `trackPack` reads it through its motor port. */
+const reflexTotals = new BodyMap<Map<string, number>>();
 const reflexSeq = new WeakMap<object, number>();
 const idSources = new WeakMap<object, () => string>();
 /** The id prefix of the events outside a command (`reflex:<connection>`); set by the control body, which knows the connection. */

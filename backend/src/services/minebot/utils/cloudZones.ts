@@ -1,6 +1,7 @@
 import { bodyReader } from './localMap.js';
 import { BREATH_RADIUS_MIN, type P3 } from './dragonParts.js';
 import { breathCloudsOf, fireballPath, fireballsOf, isEnd } from './dragonSight.js';
+import { BodyMap } from '../execution/motorHosts.js';
 
 /**
  * The dragon's breath as a route search (the walk's rule) reads it: the clouds that lie, the ones a fireball is about to lay, and the test of a cell against them. Kept apart from dragonDanger,
@@ -25,9 +26,9 @@ export function cloudReaches(c: P3, r: number, feet: P3, clearance = 0): boolean
   return Math.hypot(feet.x - c.x, feet.z - c.z) <= Math.max(r, BREATH_RADIUS_MIN) + clearance;
 }
 
-/** Where each fireball in sight was going to land, as of the last look, and the landings of those that have gone from sight since (kept for LANDING_HOLD_MS). */
-export const flights = new WeakMap<object, Map<number, { impact: P3 | null; at: number }>>();
-export const landings = new WeakMap<object, Array<{ impact: P3; at: number }>>();
+/** (Keyed by the native body: the floor reflex writes them through the body, a walk reads them through its motor port.) Where each fireball in sight was going to land, as of the last look, and the landings of those that have gone from sight since (kept for LANDING_HOLD_MS). */
+export const flights = new BodyMap<Map<number, { impact: P3 | null; at: number }>>();
+export const landings = new BodyMap<Array<{ impact: P3; at: number }>>();
 
 /**
  * The dragon's breath lying in the world as a route search wants it (the End only): where each cloud is and how far it reaches (7 at least: it grows from 3, and the

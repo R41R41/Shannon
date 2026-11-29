@@ -5,6 +5,7 @@ import { promisify } from 'node:util';
 import { gzip } from 'node:zlib';
 import { createLogger } from '../../../utils/logger.js';
 import { isAngry } from './hostileMobHints.js';
+import { BodyMap } from '../execution/motorHosts.js';
 
 const log = createLogger('Minebot:BlackBox');
 const gzipAsync = promisify(gzip);
@@ -212,7 +213,8 @@ export class BlackBox {
 }
 
 const safe = (value: string) => String(value).replace(/[^A-Za-z0-9_.-]/gu, '_').slice(0, 80);
-const boxes = new WeakMap<object, BlackBox>();
+/** Keyed by the native body: the box is installed on it, and a hand notes into it through its motor port. */
+const boxes = new BodyMap<BlackBox>();
 export function blackBoxOf(bot: object | null | undefined): BlackBox | null { return bot ? boxes.get(bot) ?? null : null; }
 /** Where the boxes go: MINEBOT_BLACKBOX_DIR, else `saves/minecraft/blackbox` of the body's working directory. */
 export function blackBoxRoot(): string { return path.resolve(process.env.MINEBOT_BLACKBOX_DIR ?? 'saves/minecraft/blackbox'); }

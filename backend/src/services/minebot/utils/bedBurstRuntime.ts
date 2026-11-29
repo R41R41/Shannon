@@ -1,4 +1,5 @@
 import { Vec3 } from 'vec3';
+import { BodyMap, nativeActionHost } from '../execution/motorHosts.js';
 import { actionSignal, bindActionCallback, createBedBurstMotor } from '../execution/ActionExecution.js';
 import { bedHalves } from './bedRules.js';
 import { appendLandingObservation, dragonLandingTarget, type LandingObservation } from './dragonLandingPath.js';
@@ -10,7 +11,8 @@ import { bedCanReplace, bedTickBudget, landingBedFireClear, type LandingBedLayou
 interface DragonReceipt { entity: any; phase: number | null; approach: number; history: LandingObservation[]; uses: number;
   lastUse: { tick: number; hp: number; blast: number | null; confirmed: boolean } | null;
   yaw: number | null; velocity: { tick: number; value: P3 } | null; health: Array<{ tick: number; value: number; source: 'snapshot' | 'packet' }> }
-const worlds = new WeakMap<object, ReturnType<typeof installBedBurstWorld>>();
+/** Keyed by the native body, and built on it: a probe's motor port is a new object every action, and a world made on it was never found again (its listeners stayed on the native client). */
+const worlds = new BodyMap<ReturnType<typeof installBedBurstWorld>>();
 
 /** Read-only receipt clock and protocol fence shared across consecutive hands. No frozen physics pose is a dragon observation.
  * The write tap observes successful native writes (sequence numbers and teleport replies); it never sends a packet. */
@@ -139,7 +141,8 @@ function installBedBurstWorld(bot: any) {
     nextSequence: () => { if (sequence >= 0x7ffffffe) throw new Error('prediction_sequence_exhausted'); const next = sequence + 1; sequence += 2; return next; }, stop };
 }
 
-export function bedBurstWorld(bot: any) {
+export function bedBurstWorld(given: any) {
+  const bot = nativeActionHost(given as object) as any;
   let world = worlds.get(bot);
   if (!world || world.client !== bot._client || world.stopped()) { world?.stop(); world = installBedBurstWorld(bot); worlds.set(bot, world); }
   return world;

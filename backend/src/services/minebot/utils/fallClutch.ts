@@ -221,7 +221,11 @@ export function inHand(bot: FallBody, name: string): { held: boolean; slot: numb
 export const BIG_DROP_PLAIN_MAX = 10;
 export const BIG_DROP_MAX = 70;
 export const BIG_DROP_HEALTH = 18;
-export function bigDropReadiness(bot: FallBody & { game?: { dimension?: string } }, hazards: () => number = () => 0): { ok: boolean; missing: string[] } {
+/**
+ * `hazards` is the dragon hazards on the body now, or their count. A cloud a fireball gone from sight is about to lay (`pending`) is not counted: it is not on the
+ * ground yet, and the drop is what takes the body out of it (a cloud that is lying, a ball's line, the perch's reach still hold the drop).
+ */
+export function bigDropReadiness(bot: FallBody & { game?: { dimension?: string } }, hazards: () => number | readonly { pending?: boolean }[] = () => 0): { ok: boolean; missing: string[] } {
   const missing: string[] = [];
   if (!isEnd(bot)) return { ok: false, missing: [`エンド以外（落下止めの水はエンドだけで効く）`] };
   if (!inHand(bot, 'water_bucket')) {
@@ -231,7 +235,7 @@ export function bigDropReadiness(bot: FallBody & { game?: { dimension?: string }
   const health = bot.health ?? 20;
   if (health < BIG_DROP_HEALTH) missing.push(`体力 ${Math.round(health * 10) / 10} が ${BIG_DROP_HEALTH} に足りない`);
   let hazard = 0;
-  try { hazard = hazards(); } catch { hazard = 0; }
+  try { const seen = hazards(); hazard = typeof seen === 'number' ? seen : seen.filter(entry => !entry.pending).length; } catch { hazard = 0; }
   if (hazard > 0) missing.push('竜の火の玉・息の雲・止まり木の体が体に届いている');
   return { ok: missing.length === 0, missing };
 }

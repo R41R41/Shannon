@@ -1,3 +1,4 @@
+import { BodyMap } from '../execution/motorHosts.js';
 import { harmCause } from './harm.js';
 import { lifeOf } from './life.js';
 
@@ -33,8 +34,14 @@ export class HitRecord {
   private pending: Pending[] = [];
   private lastHealth: number | null;
   private ownBlasts: number[] = [];
-  /** The body's own blast damage not yet taken by the act's hurt stop (bedReserve's price, not a blow). */
-  private ownBlastDamage: Array<{ at: number; damage: number }> = [];
+  /**
+   * The body's own blast damage (bedReserve's price, not a blow), kept until the act's hurt stop takes it once. The MOD's number is a credit; where a fall of
+   * health was seen within OWN_BLAST_MS of it (the MOD's line and the health update arrive in either order) the credit is paired with that fall and kept
+   * longer, so a check held up by the event loop still has it. A blow that fell with the blast (a dragon, a fall) is not in the credit and stays counted.
+   */
+  private blastCredits: Array<{ at: number; left: number }> = [];
+  private healthFalls: Array<{ at: number; left: number }> = [];
+  private feltBlast: Array<{ at: number; damage: number }> = [];
   constructor(private readonly bot: HitBot, private readonly now: () => number = Date.now) {
     this.lastHealth = typeof bot.health === 'number' ? bot.health : null;
     try { bot._client?.on?.('damage_event', (packet: any) => this.onDamage(packet)); } catch { /* a body without the packet */ }
@@ -60,6 +67,7 @@ export class HitRecord {
     if (typeof health !== 'number') return;
     const drop = this.lastHealth === null ? 0 : this.lastHealth - health;
     this.lastHealth = health;
+    if (drop > 0) { this.healthFalls.push({ at: this.now(), left: drop }); this.matchOwnBlast(); }
     if (drop > 0 && this.pending.length) {
       const share = Math.round((drop / this.pending.length) * 10) / 10;
       for (const entry of this.pending) entry.hit.damage = share;
@@ -72,13 +80,38 @@ export class HitRecord {
     const t = this.now();
     this.ownBlasts = [...this.ownBlasts.filter(at => t - at <= HIT_WINDOW_MS), t];
     for (const entry of this.hits) if (entry.hit.attackerId === null && Math.abs(t - entry.at) <= OWN_BLAST_MS) entry.hit.attackerType = OWN_BED_BLAST;
-    if (Number.isFinite(damage) && damage > 0) this.ownBlastDamage.push({ at: t, damage });
+    if (Number.isFinite(damage) && damage > 0) { this.blastCredits.push({ at: t, left: damage }); this.matchOwnBlast(); }
   }
-  /** The own-blast damage since the last take, within the window (older is dropped: it was felt and judged already). */
-  takeOwnBlastDamage(): number {
+  /** Pairs each blast's credit with the falls of health around it (the nearest first); what is paired is the blast's felt damage. */
+  private matchOwnBlast(): void {
     const t = this.now();
-    const sum = this.ownBlastDamage.filter(entry => t - entry.at <= OWN_BLAST_MS).reduce((total, entry) => total + entry.damage, 0);
-    this.ownBlastDamage = [];
+    this.blastCredits = this.blastCredits.filter(entry => t - entry.at <= OWN_BLAST_MS);
+    this.healthFalls = this.healthFalls.filter(entry => t - entry.at <= OWN_BLAST_MS);
+    this.feltBlast = this.feltBlast.filter(entry => t - entry.at <= HIT_WINDOW_MS);
+    for (const credit of this.blastCredits) {
+      const near = this.healthFalls.filter(fall => fall.left > 0 && Math.abs(fall.at - credit.at) <= OWN_BLAST_MS)
+        .sort((a, b) => Math.abs(a.at - credit.at) - Math.abs(b.at - credit.at));
+      for (const fall of near) {
+        const used = Math.min(fall.left, credit.left);
+        if (used <= 1e-6) continue;
+        fall.left -= used; credit.left -= used;
+        this.feltBlast.push({ at: t, damage: used });
+        // A credit that has been met closes the fall it met (what is left of it is a blow of someone else's, and must not be paired with the next blast's credit).
+        if (credit.left <= 1e-6) { credit.left = 0; fall.left = 0; break; }
+      }
+    }
+    this.blastCredits = this.blastCredits.filter(entry => entry.left > 0);
+  }
+  /**
+   * The own-blast damage that was felt since the last take, taken once (the same blast is never taken off twice). Only a credit paired with a fall of
+   * health counts, and it is kept for the hit window so that a late check still has it. A credit with no fall yet stays where it is until OWN_BLAST_MS is up:
+   * the MOD's line may come before the health update, and a check between the two must not use the credit up while the body has not lost anything
+   * (the act's high-water mark would not move, and the fall that came next would read as a blow).
+   */
+  takeOwnBlastDamage(): number {
+    this.matchOwnBlast();
+    const sum = this.feltBlast.reduce((total, entry) => total + entry.damage, 0);
+    this.feltBlast = [];
     return sum;
   }
   private trim(t: number): void {
@@ -90,7 +123,8 @@ export class HitRecord {
     return this.hits.map(entry => ({ ...entry.hit }));
   }
 }
-const records = new WeakMap<object, HitRecord>();
+/** Keyed by the native body: the act reads it through its motor port, the MOD's line and the health events write it through the body. */
+const records = new BodyMap<HitRecord>();
 export function installHitRecord(bot: HitBot, now?: () => number): HitRecord {
   const existing = records.get(bot);
   if (existing) return existing;

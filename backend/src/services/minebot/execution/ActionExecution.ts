@@ -5,6 +5,7 @@ import type { ActionPhase, ActionProgress, ActionStatus, ActionTrace } from './a
 import type { SkillResult } from '../types/skillParams.js';
 import { logger } from '../../../utils/logger.js';
 import type { Handover, HandoverReservation } from '../integration/commonFca/continueContract.js';
+import { motorHosts, nativeActionHost, BodyMap, BodySet } from './motorHosts.js';
 import { shieldActivation } from './shieldActivation.js';
 import { bedBurstPackets, type BedBurstSend } from '../utils/bedBurst.js';
 
@@ -56,13 +57,12 @@ const executors = new WeakMap<object, SkillExecutor>();
 const generations = new WeakMap<object, number>();
 const sessionIds = new WeakMap<object, string>();
 const active = new WeakMap<object, Set<Context>>();
-const motorHosts = new WeakMap<object, object>();
 /** The count of owners: a root action that moves the body (a physical one) takes the next number when it gets the lock; queries and nested actions do not. */
 const holderSeqs = new WeakMap<object, number>();
 export function holderSeqOf(bot: object): number { return holderSeqs.get(actionHost(bot)) ?? 0; }
-function actionHost<T extends object>(bot: T): T { return (motorHosts.get(bot) ?? bot) as T; }
+const actionHost = nativeActionHost;
 /** Motor wrappers are views of one native bot, never a new memory/world identity. */
-export const nativeActionHost = actionHost;
+export { nativeActionHost, BodyMap, BodySet };
 
 export function currentAction(bot: object): Context | undefined {
   const context = contextStorage.getStore();
