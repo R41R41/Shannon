@@ -73,6 +73,13 @@ export type SpeechListener = (state: SpeechState, by: string | undefined) => voi
 
 export class SpeechStore {
   private state: SpeechState = { ...DEFAULT_SPEECH };
+  /**
+   * When somebody last chose how she speaks (ms), or undefined when nobody has since this start. Only a `set` that names who chose (`by`: the
+   * mod's button, `/voice_speech`, a voice request of the owner) moves it, and it moves when the same mode is chosen again too: the head
+   * puts a choice made after a request above the request's own reading of the voice. A value read back from the file at start, and a `set`
+   * with no `by` (the body putting a value back itself), leave it alone.
+   */
+  private choseAt: number | undefined;
   private readonly listeners = new Set<SpeechListener>();
 
   /** `file`: where the value is kept (read now, written at every change); none keeps it in memory only. `now`: the clock (tests). */
@@ -82,8 +89,12 @@ export class SpeechStore {
 
   get(): SpeechState { return { ...this.state }; }
 
-  /** Returns whether anything changed. A listener never blocks the change. */
+  /** The time of the last choice by a person (ms), or undefined (see `choseAt`). */
+  chosenAt(): number | undefined { return this.choseAt; }
+
+  /** Returns whether anything changed (a choice made again is not a change, but it is still a choice: `chosenAt` moves). A listener never blocks the change. */
   set(change: { mode?: SpeechMode; rate?: SpeechRate }, by?: string): boolean {
+    if (by !== undefined && (change.mode !== undefined || change.rate !== undefined)) this.choseAt = this.now();
     const next: SpeechState = { mode: change.mode ?? this.state.mode, rate: change.rate ?? this.state.rate };
     if (next.mode === this.state.mode && next.rate === this.state.rate) return false;
     this.state = next;
