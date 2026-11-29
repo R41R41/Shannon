@@ -7,7 +7,7 @@
  * more of a cell) is not crossed; a cell not seen costs as land (a sea is never assumed rowable where it has not been seen). A boat costs 1/vBoat on water, `tBoard` to put in and `tOut` to get out
  * and take back, and the making of one when none is held. The search is sliced (`step`), so one slice never holds the loop longer than asked.
  */
-import { CELL, K_LAVA, K_UNSEEN, K_WATER, LAVA_BLOCK, WATER_SHARE, type CoarseMap, type Window } from './coarseMap.js';
+import { CELL, F_HINT, K_LAVA, K_UNSEEN, K_WATER, LAVA_BLOCK, WATER_SHARE, type CoarseMap, type Window } from './coarseMap.js';
 
 export interface RouteParams {
   vWalk: number; vSwim: number; vBoat: number; tBoard: number; tOut: number;
@@ -20,6 +20,8 @@ export interface RouteParams {
   horizonM: number;
   /** Cells of margin around the box of the two ends. */
   marginCells: number;
+  /** A boat is held or floats by: the first water cell may be boarded from where the body is in it (after a reflex or a drowned took it off a boat). */
+  boatFromWater?: boolean;
   /** Cells not seen are walls (for measuring a map that is all there is; a body leaves them as land). */
   unseenBlocked?: boolean;
   /** Cell -> times its cost (a leg that failed there). */
@@ -41,6 +43,8 @@ export interface RouteLeg {
   groundY: number | null;
   /** Under this a walk is going down a cave or a crack (6 blocks under the surface). */
   floorY: number | null;
+  /** The lowest ground of the leg: its start's and each cell's (what floorY is 6 under). */
+  groundMin?: number | null;
   /** The leg's length along the way, in m, and the water in it for a boat. */
   lengthM: number;
   waterM?: number;
@@ -99,6 +103,8 @@ export class RouteSearch {
   private cls: Uint8Array;
   private landSec: Float32Array;
   private waterShare: Float32Array;
+  /** Cells whose water is only a guess from a biome name: no boat is rowed there. */
+  private noBoat: Uint8Array;
   private dist: Float64Array; private prev: Int32Array;
   private heap = new Heap();
   private expanded = 0; private slices = 0; private ms = 0;
@@ -121,7 +127,7 @@ export class RouteSearch {
     const w = Math.abs(sc.cx - gc.cx) + 1 + 2 * p.marginCells, h = Math.abs(sc.cz - gc.cz) + 1 + 2 * p.marginCells;
     this.win = map.window(cx0, cz0, w, h);
     const n = w * h;
-    this.cls = new Uint8Array(n); this.landSec = new Float32Array(n); this.waterShare = new Float32Array(n);
+    this.cls = new Uint8Array(n); this.landSec = new Float32Array(n); this.waterShare = new Float32Array(n); this.noBoat = new Uint8Array(n);
     this.classify();
     this.dist = new Float64Array(n * 2).fill(Infinity); this.prev = new Int32Array(n * 2).fill(-1);
     this.vmax = Math.max(p.vWalk, p.vSwim, Number.isFinite(p.makeSec) ? p.vBoat : 0);
@@ -145,6 +151,7 @@ export class RouteSearch {
       const kind = win.kind[id]!;
       const water = win.water[id]! / 255, lava = win.lava[id]! / 255;
       this.waterShare[id] = water;
+      if (win.flags[id]! & F_HINT) this.noBoat[id] = 1;
       if (kind === K_UNSEEN) { this.cls[id] = p.unseenBlocked ? BLOCK : U; this.landSec[id] = 1 / p.vWalk; continue; }
       if (kind === K_LAVA || lava >= LAVA_BLOCK) { this.cls[id] = BLOCK; continue; }
       this.cls[id] = kind === K_WATER || water >= WATER_SHARE ? WATER : LAND;
@@ -204,16 +211,18 @@ export class RouteSearch {
         const j = jz * w + jx, cj = this.cls[j]!;
         if (cj === BLOCK) continue;
         if (dx && dz && (this.cls[iz * w + jx] === BLOCK || this.cls[jz * w + ix] === BLOCK)) continue;
+        // A boat does not slip through the corner of two cells that touch at a point: one of the two beside must be water.
+        if (mode === 1 && dx && dz && this.cls[iz * w + jx] !== WATER && this.cls[jz * w + ix] !== WATER) continue;
         const len = CELL * (dx && dz ? 1.4142 : 1);
         const d0 = this.dist[st]!;
         if (mode === 1) {
-          if (cj === WATER) { this.relax(st, j * 2 + 1, d0 + len / p.vBoat, j); continue; }
+          if (cj === WATER) { if (!this.noBoat[j]) this.relax(st, j * 2 + 1, d0 + len / p.vBoat, j); continue; }
           // Out of the boat onto land (a cell part water counts as land to stand on); the boat is struck and taken back.
           this.relax(st, j * 2, d0 + p.tOut + len * this.footSec(j), j);
           continue;
         }
         // On foot (or swimming). Into water from a shore: the boat may be put in.
-        if (boatOk && ci !== WATER && cj === WATER) this.relax(st, j * 2 + 1, d0 + p.tBoard + p.makeSec + len / p.vBoat, j);
+        if (boatOk && cj === WATER && !this.noBoat[j] && (ci !== WATER || (p.boatFromWater === true && id === this.startId))) this.relax(st, j * 2 + 1, d0 + p.tBoard + p.makeSec + len / p.vBoat, j);
         let cost = len * 0.5 * (this.footSec(id) + this.footSec(j));
         if (ci !== U && cj !== U && ci !== WATER && cj !== WATER) { const dy = win.y[j]! - win.y[id]!; cost += dy > 0 ? dy * p.up : -dy * p.down; }
         this.relax(st, j * 2, d0 + cost, j);
@@ -241,13 +250,15 @@ export class RouteSearch {
     let boardings = 0, lengthM = 0;
     const legs: RouteLeg[] = [];
     // The walk's waypoints every legM along the way; a boat run is its own leg.
-    let sinceWay = 0, legCells: number[] = [], legLen = 0, legSwim = 0, legUnseen = 0;
+    let sinceWay = 0, legCells: number[] = [], legLen = 0, legSwim = 0, legUnseen = 0, legMin: number | null = null;
     const cellX = (id: number) => this.win.cx0 + (id % this.win.w), cellZ = (id: number) => this.win.cz0 + Math.floor(id / this.win.w);
     const groundOf = (id: number): number | null => (this.cls[id] === U ? null : this.win.y[id]!);
+    const lower = (id: number) => { const g = groundOf(id); if (g !== null) legMin = legMin === null ? g : Math.min(legMin, g); };
+    lower(states[0]! >> 1);
     const pushWalk = (id: number, kind: RouteLeg['kind'] = 'walk') => {
       const [x, z] = this.centre(id), g = groundOf(id);
-      legs.push({ kind, to: { x, z }, groundY: g, floorY: g === null ? null : g - CAVE_DEPTH, lengthM: Math.round(legLen), swimM: Math.round(legSwim), unseenM: Math.round(legUnseen), cells: legCells });
-      legCells = []; legLen = 0; sinceWay = 0; legSwim = 0; legUnseen = 0;
+      legs.push({ kind, to: { x, z }, groundY: g, floorY: legMin === null ? (g === null ? null : g - CAVE_DEPTH) : legMin - CAVE_DEPTH, groundMin: legMin, lengthM: Math.round(legLen), swimM: Math.round(legSwim), unseenM: Math.round(legUnseen), cells: legCells });
+      legCells = []; legLen = 0; sinceWay = 0; legSwim = 0; legUnseen = 0; legMin = g;
     };
     let boat: { from: number; waterM: number; cells: number[]; len: number } | null = null;
     for (let i = 0; i < states.length; i++) {
@@ -266,17 +277,17 @@ export class RouteSearch {
         if (mode === 1 && prevMode === 0) {
           boardings++;
           // Waypoint at the shore the boat goes in from (the walk before it ends there).
-          if (legCells.length) { pushWalk(prevId); }
+          if (legLen > 0) { pushWalk(prevId); }
           boat = { from: prevId, waterM: len, cells: [id], len };
         } else if (mode === 1) { boat!.waterM += len; boat!.cells.push(id); boat!.len += len; }
         else if (prevMode === 1 && boat) {
           const [fx, fz] = this.centre(boat.from), [tx, tz] = this.centre(id), g = groundOf(id);
           legs.push({ kind: 'boat', from: { x: fx, z: fz }, to: { x: tx, z: tz }, groundY: g, floorY: g === null ? null : g - CAVE_DEPTH, lengthM: Math.round(boat.len + len), waterM: Math.round(boat.waterM), cells: boat.cells });
-          boat = null; legCells = []; legLen = 0; sinceWay = 0;
+          boat = null; legCells = []; legLen = 0; sinceWay = 0; legMin = g;
           continue;
         }
         if (mode === 0) {
-          legCells.push(cellKey(cellX(id), cellZ(id))); legLen += len; sinceWay += len; legSwim += eSwim; legUnseen += eUnseen;
+          lower(id); legCells.push(cellKey(cellX(id), cellZ(id))); legLen += len; sinceWay += len; legSwim += eSwim; legUnseen += eUnseen;
           if (sinceWay >= p.legM && i < states.length - 1) pushWalk(id);
         }
       } else if (mode === 0) legCells.push(cellKey(cellX(id), cellZ(id)));
