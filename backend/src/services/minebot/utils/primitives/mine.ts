@@ -11,7 +11,7 @@ import { dugCellName, noteDugCell } from './dugCells.js';
 import { steadyInWater } from './footing.js';
 import { withProgress } from './progressUnits.js';
 import { scanLoadedBlocks } from '../loadedBlockScan.js';
-import { gatherSealBlocks, isWetHeavy, prefers, wetOfCell, WET_BLOCKS_WANTED } from './mineWet.js';
+import { gatherSealBlocks, GATHER_MS, isWetHeavy, prefers, wetOfCell, WET_BLOCKS_WANTED } from './mineWet.js';
 import { damBlocksHeld } from './stanch.js';
 
 /**
@@ -182,6 +182,8 @@ async function mineVein(ctx0: StepContext, args: MineArgs, result: { dug: number
   const wetCache = new Map<string, { at: number; heavy: boolean }>();
   const oreKind = /(?:_ore|ancient_debris)$/u.test(block);
   let wetDeferred = 0, wetNote = '';
+  /** Blocks dug to seal a wet ore with (count against maxDig as the road does) and the time that took over the whole mine (GATHER_MS in all). */
+  let sealDug = 0, sealMs = 0;
   let pocketDug = 0, pocketMs = 0, pocketDrops = 0, treesHopped = 0, hopFound = true;
   /** The plan's words (utils/routePlan, via go) when the last approach was walked by it: said on a failed approach's line, only then. */
   let approachNote = '';
@@ -220,7 +222,7 @@ async function mineVein(ctx0: StepContext, args: MineArgs, result: { dug: number
       const began = Date.now();
       const spot = { x: Math.floor(entity.position.x), y: Math.floor(entity.position.y + 1e-3), z: Math.floor(entity.position.z) };
       const seconds = Math.max(5, Math.min(POCKET_SECONDS_EACH, (POCKET_SECONDS_ALL * 1000 - pocketMs) / 1000, (ctx.deadline - began) / 1000));
-      const gone = await go(ctx, { goals: [spot], range: 0, canDig: roadWords, maxDig: Math.max(POCKET_MIN_DIG, roadBudget - result.road - pocketDug), canPlace: undefined, seconds });
+      const gone = await go(ctx, { goals: [spot], range: 0, canDig: roadWords, maxDig: Math.max(POCKET_MIN_DIG, roadBudget - result.road - pocketDug - sealDug), canPlace: undefined, seconds });
       pocketDug += Number(gone.data?.work?.dug ?? 0);
       if (bot.entities?.[entity.id]) {
         const taken = await pickup(ctx, { ids: [entity.id], canDig: [] });
@@ -306,7 +308,10 @@ async function mineVein(ctx0: StepContext, args: MineArgs, result: { dug: number
     if (pick.heavy) {
       // Only wet ore is left (or this one is the nearest of them): the blocks that seal its faces are held first, dug up from dry rock beside the body when the pack has too few.
       let held = damBlocksHeld(bot), gathered = 0;
-      if (held < WET_BLOCKS_WANTED) { const got = await gatherSealBlocks(ctx, feetCell(bot) ?? cell); gathered = got.dug; held = got.held; }
+      if (held < WET_BLOCKS_WANTED) {
+        const got = await gatherSealBlocks(ctx, feetCell(bot) ?? cell, { ms: GATHER_MS - sealMs, max: Math.max(0, roadBudget - result.road - pocketDug - sealDug) });
+        gathered = got.dug; held = got.held; sealDug += got.dug; sealMs += got.ms;
+      }
       wetNote = `裏の水が多い ${block}（周りの水 ${wetOfCell(bot, cell).around} マス）を、ほかに乾いた鉱石が無いので掘った。塞ぐ物は ${held} 個${gathered ? `（岩を ${gathered} 個掘って用意した）` : ''}`;
     }
     attempts.set(key, (attempts.get(key) ?? 0) + 1);
@@ -379,7 +384,7 @@ async function mineVein(ctx0: StepContext, args: MineArgs, result: { dug: number
   function digAdvice(cell: Cell, need: number): string {
     if (!Number.isFinite(need) || need <= 0) return '';
     const before = peekMapStop(bot, { kind: 'mine', at: cell, reason: closedWord('limit_dig') }) + peekMapStop(bot, { kind: 'mine', at: cell, reason: closedWord('unreachable') });
-    const total = result.road + pocketDug + need;
+    const total = result.road + pocketDug + sealDug + need;
     // A stop again at the same place: the estimate was short once, so it grows with each stop, and the number is still said (the other two ways are only added).
     const said = Math.max(total + 2 + 3 * before, roadBudget + 2 + 3 * before);
     const again = before >= 1 ? `（前にも止まった所。数で足りなければ、go で ${cellText({ x: cell.x, y: cell.y + 1, z: cell.z })} の近くまで行く（range 2、canDig に岩）か、上から掘る）` : '';
@@ -401,7 +406,7 @@ async function mineVein(ctx0: StepContext, args: MineArgs, result: { dug: number
     const beside = FACES.map(([dx, dy, dz]) => ({ x: cell.x + dx, y: cell.y + dy, z: cell.z + dz }))
       .filter(at => { const name = blockAt(bot, at)?.name; return name !== undefined && !isLiquid(name); });
     if (!beside.length) return { fatal: false, reason: 'unreachable', text: `${placeText(bot, cell)} のまわりに立てる所が無い` };
-    const roadLeft = Math.max(0, roadBudget - result.road - pocketDug);
+    const roadLeft = Math.max(0, roadBudget - result.road - pocketDug - sealDug);
     // 11/24 trial: a rock beside the ore that canDig does not name (andesite among stone) is a goal go cannot stand in, and go raises such a goal to the ground over it: the body
     // "arrived" there, 7 cells above the ore, and the ore was left as "went beside it, cannot reach". Those cells are not goals; when none is left, the rock is named.
     const allowed = new Set(roadLeft > 0 ? roadWords : []);
@@ -412,7 +417,7 @@ async function mineVein(ctx0: StepContext, args: MineArgs, result: { dug: number
     }
     const goals = standable.length ? standable : beside;
     const walkOnce = async () => {
-      const left = Math.max(0, roadBudget - result.road - pocketDug);
+      const left = Math.max(0, roadBudget - result.road - pocketDug - sealDug);
       const walked = await go(ctx, { goals, range: 0, canDig: left > 0 ? roadWords : undefined, maxDig: left, canPlace: undefined,
         seconds: Math.max(5, Math.min(APPROACH_SECONDS, (ctx.deadline - Date.now()) / 1000)) });
       result.road += Number(walked.data?.work?.dug ?? 0);
@@ -422,7 +427,7 @@ async function mineVein(ctx0: StepContext, args: MineArgs, result: { dug: number
     // go says how many it would dig ("掘る所が N"): when what is dug so far and that way come to at most twice the limit asked, the road's limit is stretched to it and the way walked on.
     for (let more = 0; more < 2 && roadAsked > 0 && !gone.ok && gone.reason === 'limit_dig'; more++) {
       const need = Number(/掘る所が (\d+)/u.exec(gone.text)?.[1]);
-      const total = result.road + pocketDug + need;
+      const total = result.road + pocketDug + sealDug + need;
       if (!Number.isFinite(need) || need <= 0 || total > 2 * roadAsked || total <= roadBudget) break;
       roadBudget = total;
       gone = await walkOnce();
@@ -432,7 +437,7 @@ async function mineVein(ctx0: StepContext, args: MineArgs, result: { dug: number
     for (let round = 0; round < APPROACH_ROUNDS && !gone.ok && gone.reason === 'limit_time' && Date.now() < ctx.deadline - 5000; round++) {
       const work = gone.data?.work;
       if (Number(work?.dug ?? 0) + Number(work?.steps ?? 0) < APPROACH_MIN_WORK) break;
-      if (roadBudget - result.road - pocketDug <= 0 || reachable(cell)) break;
+      if (roadBudget - result.road - pocketDug - sealDug <= 0 || reachable(cell)) break;
       gone = await walkOnce();
     }
     approachNote = /計画の道: [^。（）]*/u.exec(gone.text)?.[0] ?? '';

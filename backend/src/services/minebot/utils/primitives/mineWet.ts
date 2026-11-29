@@ -19,7 +19,8 @@ export const WET_FACES_HEAVY = 2;
 /** The cheap blocks to have in the pack before a wet ore is dug, and the most dug up for them. */
 export const WET_BLOCKS_WANTED = 4;
 const GATHER_MAX = 4;
-const GATHER_MS = 8000;
+/** The most time, over the whole of one mine (not one ore), that the digging of blocks to seal with may take. */
+export const GATHER_MS = 8000;
 
 export interface WetCount { around: number; faces: number }
 const FACES: Array<[number, number, number]> = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
@@ -44,18 +45,20 @@ export function prefers(candidate: { near: boolean; dist: number; heavy: boolean
   return candidate.dist < current.dist;
 }
 
-const ROCK = new Set<string>(DAM_BLOCKS.filter(name => !/^(?:terracotta|sandstone|red_sandstone|stone_bricks|nether_bricks|end_stone|calcite|smooth_basalt|basalt|blackstone)$/u.test(name)));
+/** Natural rock and earth only: no cobblestone, no bricks, no planks (a person's wall, floor or house is never where the blocks to seal with come from). */
+const ROCK = new Set<string>(DAM_BLOCKS.filter(name => /^(?:dirt|coarse_dirt|netherrack|andesite|diorite|granite|tuff|deepslate|stone)$/u.test(name)));
 
 /**
  * Cheap rock dug beside the body, dry and within reach, until the pack holds WET_BLOCKS_WANTED (or GATHER_MAX digs, GATHER_MS). A rock with water touching it, lava beside it, or the
  * cell the body stands over is not taken. Returns how many were dug and what the pack holds after.
  */
-export async function gatherSealBlocks(ctx: StepContext, feet: Cell): Promise<{ dug: number; held: number }> {
+export async function gatherSealBlocks(ctx: StepContext, feet: Cell, limits: { ms?: number; max?: number } = {}): Promise<{ dug: number; held: number; ms: number }> {
   const bot = ctx.bot;
   const began = Date.now();
+  const budgetMs = Math.max(0, limits.ms ?? GATHER_MS), most = Math.max(0, Math.min(GATHER_MAX, limits.max ?? GATHER_MAX));
   let dug = 0;
   const lava = (cell: Cell) => FACES.some(([dx, dy, dz]) => /lava/u.test(String(blockAt(bot, { x: cell.x + dx, y: cell.y + dy, z: cell.z + dz })?.name)));
-  while (damBlocksHeld(bot) < WET_BLOCKS_WANTED && dug < GATHER_MAX && Date.now() - began < GATHER_MS && Date.now() < ctx.deadline) {
+  while (damBlocksHeld(bot) < WET_BLOCKS_WANTED && dug < most && Date.now() - began < budgetMs && Date.now() < ctx.deadline) {
     let best: { cell: Cell; d: number } | null = null;
     for (let dx = -3; dx <= 3; dx++) for (let dy = 0; dy <= 2; dy++) for (let dz = -3; dz <= 3; dz++) {
       const cell = { x: feet.x + dx, y: feet.y + dy, z: feet.z + dz };
@@ -72,5 +75,5 @@ export async function gatherSealBlocks(ctx: StepContext, feet: Cell): Promise<{ 
     if (!out.ok) break;
     dug++;
   }
-  return { dug, held: damBlocksHeld(bot) };
+  return { dug, held: damBlocksHeld(bot), ms: Date.now() - began };
 }

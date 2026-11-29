@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { isWetHeavy, prefers, waterCount, WET_HEAVY } from '../../src/services/minebot/utils/primitives/mineWet.js';
+import { gatherSealBlocks, GATHER_MS, isWetHeavy, prefers, waterCount, WET_HEAVY } from '../../src/services/minebot/utils/primitives/mineWet.js';
 
 // mine: the water round an ore is counted before the cell is chosen (REPORT chapter 10, G). The scene is the stone and water round the 11/29 16:24 hole (the iron there was dug beside a cave
 // of 179 water sources; the hole filled and the body stood in water for 150 s), moved to small numbers: fixtures/continue/dig/wetCave1130.json, layers[dy][dz + 8][dx + 6].
@@ -59,5 +59,25 @@ describe('mine: which ore is taken first', () => {
     const wetOnly = rank([cells[0], cells[1]]);
     expect(wetOnly.heavy).toBe(true);
     expect(wetOnly.cell).toEqual([1, 0, -2]);
+  });
+});
+
+describe('mine: the blocks to seal a wet ore with come from natural rock only', () => {
+  const botOf = (name: string) => ({
+    entity: { position: { x: 0.5, y: 64, z: 0.5, offset(dx: number, dy: number, dz: number) { return { x: 0.5 + dx, y: 64 + dy, z: 0.5 + dz }; } }, height: 1.8 },
+    inventory: { items: () => [] as unknown[] },
+    blockAt: (cell: { x: number; y: number; z: number }) => (cell.y >= 63 && cell.y <= 67 ? { name, boundingBox: 'block', position: cell } : { name: 'air', boundingBox: 'empty', position: cell }),
+  });
+  const ctxOf = (bot: unknown) => ({ bot, stop: new AbortController().signal, deadline: Date.now() + 60_000, facing: 'north', base: { x: 0, y: 64, z: 0 } }) as never;
+  it.each(['cobblestone', 'cobbled_deepslate', 'oak_planks', 'stone_bricks', 'glass'])('a wall of %s (a house) gives none', async name => {
+    const out = await gatherSealBlocks(ctxOf(botOf(name)), { x: 0, y: 64, z: 0 });
+    expect(out.dug).toBe(0);
+  });
+  it('the time it may take is the one given (GATHER_MS in all, over the whole mine); none left, none taken', async () => {
+    expect(GATHER_MS).toBe(8000);
+    const out = await gatherSealBlocks(ctxOf(botOf('stone')), { x: 0, y: 64, z: 0 }, { ms: 0 });
+    expect(out.dug).toBe(0);
+    const none = await gatherSealBlocks(ctxOf(botOf('stone')), { x: 0, y: 64, z: 0 }, { max: 0 });
+    expect(none.dug).toBe(0);
   });
 });
