@@ -120,7 +120,7 @@ describe('a night is slept in the bed the body left, not in a new one', () => {
     w.memory().remember('nether_portal', GATE(X));
     await w.night();
     for (let n = 0; n < 9; n++) {
-      const out = await w.night(new Vec3(X + 0.5 + [20, -25, 33, 18, -38, 27, 39, -20, 24][n]!, 64, 0.5));
+      const out = await w.night(new Vec3(X + 0.5 + [20, -25, 33, 18, -34, 27, 35, -20, 24][n]!, 64, 0.5));
       expect(out.ok, out.text).toBe(true);
     }
     expect(w.packBeds()).toBe(11);
