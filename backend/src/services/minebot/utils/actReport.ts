@@ -136,12 +136,12 @@ export function closedWord(reason: string | undefined): string {
   return CLOSED[reason] ?? '無い';
 }
 
-/** At most `max` characters (the contract's 160 a line). */
-export const clip = (text: string, max = 160) => text.length <= max ? text : `${text.slice(0, max - 1)}…`;
+/** At most `max` characters (a line of a hand: 240 since 11/30, it was 160 and cut the way out of 56 stopped lines of the 11/29 shoot; the cut keeps its `…`). */
+export const clip = (text: string, max = LINE_MAX) => text.length <= max ? text : `${text.slice(0, max - 1)}…`;
 
-/** The most a stopped hand's line holds: the contract's 160; with a root cause (below) 260, the cause itself never cut (at most CAUSE_MAX). */
-export const LINE_MAX = 160;
-export const LINE_MAX_WITH_CAUSE = 260;
+/** The most a stopped hand's line holds: 240; with a root cause (below) 340, the cause itself never cut (at most CAUSE_MAX). */
+export const LINE_MAX = 240;
+export const LINE_MAX_WITH_CAUSE = 340;
 export const CAUSE_MAX = 110;
 
 /**

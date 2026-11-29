@@ -13,6 +13,8 @@ import { laidSneaking, opensOnClick } from './placeFaces.js';
 import { ThreatExposedError, threatsExposedBy } from '../exposureGuard.js';
 import { exposeAllows } from './dig.js';
 import { verticalProblem } from '../actHandRules.js';
+import { chooseToward, MAX_TURNS, towardWord, type AheadKind } from './verticalAhead.js';
+import { bestPickaxeName, composeVerticalLine, extendedLimit, paceWords, STRUCTURE_LIGHT, STRUCTURE_LIGHT_MAX } from './verticalText.js';
 
 export { verticalProblem };
 
@@ -137,6 +139,13 @@ export async function vertical(ctx: StepContext, args: VerticalArgs): Promise<St
   const laying = (on: boolean) => { host.actHandNow = on ? 'vertical-place' : 'vertical'; };
   if (args.shape === 'pillar') laying(true);
   const limits = { maxDig: args.maxDig ?? VERTICAL_DEFAULTS.maxDig, maxPlace: args.maxPlace ?? VERTICAL_DEFAULTS.maxPlace, range: args.range ?? VERTICAL_DEFAULTS.range };
+  /** What was asked: the body goes on past a limit by itself only up to twice this (the extension is told in the line). */
+  const asked = { maxDig: limits.maxDig, maxPlace: limits.maxPlace };
+  const extended = { dig: 0, place: 0 };
+  /** The way a stair turned to keep out of a cave, and why a block could not be laid (the head is told both). */
+  let toward: VerticalToward | undefined = args.toward;
+  const turns: string[] = [];
+  let layWhy = '';
   const startedAt = Date.now();
   const seconds = args.seconds ?? VERTICAL_DEFAULTS.seconds;
   const deadline = Math.min(ctx.deadline, startedAt + seconds * 1000);
@@ -226,7 +235,7 @@ export async function vertical(ctx: StepContext, args: VerticalArgs): Promise<St
    * for a go-on to finish. Said from the third level on, and only when the clock is what stopped the hand.
    */
   const paceHint = (): string => {
-    if (moved < 3) return 'seconds を増やして続きを出す';
+    if (moved < 2) return 'seconds を増やして続きを出す';
     const here = feetCell(bot) ?? at;
     const left = leftFrom(here);
     const each = (Date.now() - startedAt) / moved / 1000;
@@ -362,8 +371,32 @@ export async function vertical(ctx: StepContext, args: VerticalArgs): Promise<St
    * of `canPlace`, the budget is spent, nothing solid is beside the cell, it is out of reach or the body is in it.
    */
   type Laid = { ok: true; confirmed: boolean; block: string } | { ok: false; reason: 'no_block' | 'budget' | 'no_face' | 'unreachable' | 'body' };
+  const layWords: Record<'no_block' | 'budget' | 'no_face' | 'unreachable' | 'body', () => string> = {
+    no_block: () => (placeOrder.length ? `置いてよいブロック（${placeOrder.join('・')}）を持っていない` : '置いてよいブロックが指定されていない'),
+    budget: () => `置く数の上限 ${limits.maxPlace} に着いた`,
+    no_face: () => '当てる面が無い',
+    unreachable: () => '手が届かない',
+    body: () => '体が重なっている',
+  };
+  /** Cells this run laid itself: a stair that lays a step to walk on may dig it again (a bridge's helper block) without any list naming it. */
+  const ownLaid = new Set<string>();
+  /** More blocks than the limit are laid when the way left needs at most twice what was asked (told in the line); null otherwise. */
+  const placeNeed = () => Math.max(1, leftFrom(feetCell(bot) ?? at) * (args.shape === 'stairs' && down ? 2 : 1));
+  const placeAllowed = (): boolean => {
+    if (work.placeAttempts < limits.maxPlace) return true;
+    const more = extendedLimit(asked.maxPlace, work.placeAttempts, placeNeed());
+    if (more === null) return false;
+    extended.place += more - limits.maxPlace; limits.maxPlace = more;
+    return true;
+  };
+  const placeHint = () => `あと約 ${placeNeed()} 回置く。maxPlace を ${work.placeAttempts + placeNeed()} 以上にして続きを出す`;
   const layCell = async (cell: Cell): Promise<Laid> => {
-    if (work.placeAttempts >= limits.maxPlace) return { ok: false, reason: 'budget' };
+    const laid = await layCellOnce(cell);
+    if (laid.ok) ownLaid.add(keyOf(cell)); else layWhy = layWords[laid.reason]();
+    return laid;
+  };
+  const layCellOnce = async (cell: Cell): Promise<Laid> => {
+    if (!placeAllowed()) return { ok: false, reason: 'budget' };
     const block = pickBlock();
     if (!block) return { ok: false, reason: 'no_block' };
     let reference: any = null, face: Vec3 | null = null;
@@ -389,7 +422,10 @@ export async function vertical(ctx: StepContext, args: VerticalArgs): Promise<St
 
   // ---- digging ----
   const broke = new Map<string, number>();
-  const allowed = (name: string) => rule.names.has(name) || INCIDENTAL_IN_THE_WAY.test(name) || ROCK_IN_THE_WAY.test(name);
+  const structureBroken = () => [...broke.entries()].filter(([name]) => STRUCTURE_LIGHT.test(name)).reduce((sum, [, count]) => sum + count, 0);
+  const allowed = (name: string) => rule.names.has(name) || INCIDENTAL_IN_THE_WAY.test(name) || ROCK_IN_THE_WAY.test(name) || (STRUCTURE_LIGHT.test(name) && structureBroken() < STRUCTURE_LIGHT_MAX);
+  /** A cell this run laid itself is dug without any list naming it. */
+  const allowedAt = (cell: Cell, name: string) => ownLaid.has(keyOf(cell)) || allowed(name);
   const refuseDig = (cell: Cell, block: any): VStop => {
     const name = nameOf(block);
     // Run 48 (hold 1): a name the planner wrote in canDig that the body does not dig (a door, a spawner, a bed...) is said as such, not asked for again.
@@ -403,7 +439,7 @@ export async function vertical(ctx: StepContext, args: VerticalArgs): Promise<St
   const precheckDig = (cells: Cell[]) => {
     for (const cell of cells) {
       const block = blockAt(bot, cell);
-      if (solid(block) && !allowed(String(block.name))) throw refuseDig(cell, block);
+      if (solid(block) && !allowedAt(cell, String(block.name))) throw refuseDig(cell, block);
     }
   };
   // A falling block disappears from blockAt while travelling as an entity. Air in
@@ -423,16 +459,36 @@ export async function vertical(ctx: StepContext, args: VerticalArgs): Promise<St
       await wait(ctx, 50);
     }
   };
+  /** How many digs the way left needs: the solid (or unloaded) cells the levels ahead open, three a level beyond what is scanned (a pillar two, a shaft one). */
+  const digNeed = (): number => {
+    const here = feetCell(bot) ?? at;
+    const left = leftFrom(here);
+    const each = args.shape === 'shaft' ? 1 : args.shape === 'pillar' ? 2 : 3;
+    let need = 0, from: Cell = here;
+    for (let level = 0; level < left; level++) {
+      if (level >= SCAN_LEVELS) { need += each; continue; }
+      const plan = planOf(from);
+      need += plan.clear.filter(cell => { const block = blockAt(bot, cell); return !block || solid(block); }).length;
+      from = plan.to;
+    }
+    return Math.max(1, need);
+  };
   const openCell = async (cell: Cell, plan: Plan): Promise<void> => {
     for (let round = 0; round < SETTLE_ROUNDS * 4; round++) {
       await settleFalling([cell], plan);
       const block = blockAt(bot, cell);
       if (!block) throw new VStop('unloaded', `${cellText(cell)} はまだ読み込まれていない`, cell);
       if (!solid(block)) return;
-      if (!allowed(String(block.name))) throw refuseDig(cell, block);
-      if (!rule.names.has(String(block.name))) broke.set(String(block.name), (broke.get(String(block.name)) ?? 0) + 1);
+      if (!allowedAt(cell, String(block.name))) throw refuseDig(cell, block);
+      if (!rule.names.has(String(block.name)) && !ownLaid.has(keyOf(cell))) broke.set(String(block.name), (broke.get(String(block.name)) ?? 0) + 1);
       checkClock();
-      if (work.dug >= limits.maxDig) throw new VStop('limit_dig', `掘る数の上限 ${limits.maxDig} に着いた（次は ${nameOf(block)}${cellText(cell)}）`, cell, 'maxDig を増やして続きを出す');
+      if (work.dug >= limits.maxDig) {
+        // The way left needs at most twice what was asked: the body goes on (told in the line); more than that is the planner's to decide, with the number it needs.
+        const need = digNeed();
+        const more = extendedLimit(asked.maxDig, work.dug, need);
+        if (more === null) throw new VStop('limit_dig', `掘る数の上限 ${limits.maxDig} に着いた（次は ${nameOf(block)}${cellText(cell)}）`, cell, `あと約 ${need} 回掘る。maxDig を ${work.dug + need} 以上にして続きを出す`);
+        extended.dig += more - limits.maxDig; limits.maxDig = more;
+      }
       work.dug++;
       const dislodgesFalling = FALLING.test(nameOf(blockAt(bot, shift(cell, 0, 1, 0))));
       // exposeOk (round 9): the planner has said who may be let in; the guard is told this one cell is let open when every hostile it would show the body to is among them.
@@ -506,7 +562,7 @@ export async function vertical(ctx: StepContext, args: VerticalArgs): Promise<St
       const to = shift(from, 0, 1);
       return { kind: 'pillar', from, to, clear: [shift(from, 0, 2), shift(from, 0, 3)], floor: shift(from, 0, -1), enter: [from, to, shift(from, 0, 2)], lowest: from.y - 1, highest: from.y + 3 };
     }
-    const [dx, dz] = TOWARD[args.toward!];
+    const [dx, dz] = TOWARD[toward!];
     if (down) {
       const to = shift(from, dx, -1, dz);
       return { kind: 'stairs_down', from, to, clear: [shift(from, dx, 1, dz), shift(from, dx, 0, dz), to], floor: shift(to, 0, -1), enter: [to, shift(to, 0, 1)], lowest: to.y - 1, highest: from.y + 2 };
@@ -608,6 +664,22 @@ export async function vertical(ctx: StepContext, args: VerticalArgs): Promise<St
     for (const cell of cells) if (blockAt(bot, cell) === null) throw new VStop('unloaded', `次の段のまわりの ${cellText(cell)} がまだ読み込まれていない（${away(cell)}）`, cell, '読み込まれる所まで近づいてから');
   };
 
+  // ---- the way ahead of a stair (the loaded world is read 10 levels on; a cave within 3 turns the stair to the direction whose rock runs longest) ----
+  const aheadKind = (cell: Cell): AheadKind => {
+    const block = blockAt(bot, cell);
+    if (block === null || block === undefined) return 'unknown';
+    if (liquidKind(block)) return 'open';
+    if (solid(block)) return allowedAt(cell, String(block.name)) ? 'rock' : 'open';
+    return 'open';
+  };
+  const reconsiderToward = (from: Cell) => {
+    if (args.shape !== 'stairs' || !toward || turns.length >= MAX_TURNS) return;
+    const choice = chooseToward(aheadKind, from, toward, down, leftFrom(from));
+    if (!choice.changed) return;
+    turns.push(`向きを${towardWord(toward)}から${towardWord(choice.toward)}へ変えた（${towardWord(toward)}は ${choice.was} 段先に洞窟などの空きがあり、${towardWord(choice.toward)}は${choice.now === null ? 'しばらく岩が続く' : ` ${choice.now} 段先まで岩が続く`}）`);
+    toward = choice.toward;
+  };
+
   // ---- the levels ----
   /** A level taken. It counts (stepsValid, done) only when what it stood on was shown by the world: a scaffold laid and not confirmed is a level walked, not counted. */
   const finishLevel = (plan: Plan, needs: Level['needs'], counted = true) => {
@@ -616,14 +688,16 @@ export async function vertical(ctx: StepContext, args: VerticalArgs): Promise<St
     if (counted) addLevel(plan.to, needs); else moved++;
     try { trailOf(bot).add(plan.from, plan.to); } catch { /* the trail is a help */ }
     lookForOre();
-    ctx.progress?.(`${valid()}段`);
+    // The pace from the second level on, in words the planner can act on (a long way at a slow pace is a reason to make a better pickaxe first).
+    const pace = paceWords({ levels: moved, elapsedMs: Date.now() - startedAt, left: leftFrom(here), pickaxe: bestPickaxeName(bot) });
+    ctx.progress?.(pace && (moved === 2 || moved % 4 === 0) ? `${valid()}段。${pace}` : `${valid()}段`);
   };
   /** The level's feet cell reached? A body that is not there after the level is `displaced`, where it stands. */
   const arrived = async (plan: Plan, extra = 0) => {
     await wait(ctx, 100);
     // Run 47: a body that ran one cell on in the stair's direction at the level of the step it took (a slope under it, a sprint's last tick) has taken the step: the next level is drawn from where it stands.
     const expected = [shift(plan.to, 0, -extra)];
-    if (plan.kind === 'stairs_down' || plan.kind === 'stairs_up') { const [dx, dz] = TOWARD[args.toward!]; expected.push(shift(plan.to, dx, -extra, dz)); }
+    if (plan.kind === 'stairs_down' || plan.kind === 'stairs_up') { const [dx, dz] = TOWARD[toward!]; expected.push(shift(plan.to, dx, -extra, dz)); }
     needDisplacedCheck(expected);
   };
   const precheckStandingRoof = (plan: Plan) => {
@@ -641,7 +715,38 @@ export async function vertical(ctx: StepContext, args: VerticalArgs): Promise<St
   };
   // end1109 S9: on a perch in the air the stop names the way down (the shaft here or beside, or back the way laid).
   const perchHint = (feet: Cell): string | null => airPerchHint(bot as never, new Vec3(feet.x, feet.y, feet.z));
+  /** Whether any neighbour of `cell` is a face a block can be laid against (the way layCell looks). */
+  const hasLayFace = (cell: Cell) => ORDER.some(([, dx, dy, dz]) => hasFace(blockAt(bot, shift(cell, dx, dy, dz))));
+  let pillared = 0, bridged = 0;
+  /** One level straight up on a pillar laid under the feet (what a stair up does when it has nothing to lay its step against: the air of a cave all round). */
+  const pillarStep = async (from: Cell) => {
+    const plan: Plan = { kind: 'pillar', from, to: shift(from, 0, 1), clear: [shift(from, 0, 2), shift(from, 0, 3)], floor: shift(from, 0, -1), enter: [from, shift(from, 0, 1), shift(from, 0, 2)], lowest: from.y - 1, highest: from.y + 3 };
+    worldAndLoad(plan);
+    await pillarLevel(plan);
+    pillared++;
+  };
+  /** A step down into air deeper than a harmless fall with nothing beside it to lay a floor against: a block laid in the cell stepped into (against the floor stood on), the floor laid against its underside, the first dug out again. */
+  const bridgeDown = async (plan: Plan): Promise<boolean> => {
+    if (!blockAt(bot, plan.to) || solid(blockAt(bot, plan.to))) return false;
+    const first = await layCell(plan.to);
+    let ok = false;
+    if (first.ok) {
+      const second = await layCell(plan.floor);
+      ok = second.ok;
+      if (second.ok && !second.confirmed) unconfirmedBridge = true;
+    }
+    // The helper block is dug out again whatever came of the floor: the body steps through that cell.
+    if (first.ok && solid(blockAt(bot, plan.to))) await openCell(plan.to, plan);
+    if (ok) bridged++;
+    return ok;
+  };
+  let unconfirmedBridge = false;
   const stairsLevel = async (plan: Plan) => {
+    // Up with nothing to lay the step against (the cell for the next floor is air and so is everything beside it): a pillar level instead, before anything is dug.
+    if (!down && placeOrder.length && !solid(blockAt(bot, plan.floor)) && !liquidKind(blockAt(bot, plan.floor)) && blockAt(bot, plan.floor) !== null && pickBlock() !== null && !hasLayFace(plan.floor)) {
+      await pillarStep(plan.from);
+      return;
+    }
     precheckStandingRoof(plan);
     precheckDig(plan.clear);
     await openAll(plan.clear, plan);
@@ -656,7 +761,7 @@ export async function vertical(ctx: StepContext, args: VerticalArgs): Promise<St
         if (!placeOrder.length) throw new VStop('no_place', `${cellText(plan.floor)} が ${nameOf(floorBlock)} で足場が無く、canPlace も無い`, plan.floor, 'canPlace に置ける物を足して');
         const laid = await layCell(plan.floor);
         if (!laid.ok) {
-          if (laid.reason === 'budget') throw new VStop('limit_place', `置く数の上限 ${limits.maxPlace} に着いた（足場 ${cellText(plan.floor)} が要る）`, plan.floor, 'maxPlace を増やして続きを出す');
+          if (laid.reason === 'budget') throw new VStop('limit_place', `置く数の上限 ${limits.maxPlace} に着いた（足場 ${cellText(plan.floor)} が要る）`, plan.floor, placeHint());
           throw new VStop('no_place', `足場 ${cellText(plan.floor)} を置けない（${laid.reason === 'no_block' ? `canPlace の物 ${placeOrder.join('・')} を持っていない` : laid.reason === 'no_face' ? '当てる面が無い' : '届かない・体が重なる'}）`, plan.floor, laid.reason === 'no_block' ? '置ける物を持ってから' : undefined);
         }
         if (!laid.confirmed) scaffoldUnconfirmed = true;   // the world did not show it in a block update: walked on, not counted
@@ -669,6 +774,11 @@ export async function vertical(ctx: StepContext, args: VerticalArgs): Promise<St
       if (under && !solid(under) && !liquidKind(under) && floorDrop(bot as never, plan.floor, down) === null) {
         const laid = await layCell(plan.floor);
         if (laid.ok && !laid.confirmed) scaffoldUnconfirmed = true;
+        // Nothing beside it to lay the floor against (air all round, a deep cave): the floor is made from the step's own cell (bridgeDown) and the way goes on.
+        if (!laid.ok && laid.reason === 'no_face') {
+          unconfirmedBridge = false;
+          if (await bridgeDown(plan)) { layWhy = ''; if (unconfirmedBridge) scaffoldUnconfirmed = true; }
+        }
       }
     }
     // Run 47: a stair down into a cave (the next foothold is air with rock one or two cells under it) is taken as a fall of at most three, which does no harm; up, and onto liquid, magma or a drop
@@ -744,7 +854,7 @@ export async function vertical(ctx: StepContext, args: VerticalArgs): Promise<St
       checkClock();
       const block = pickBlock();
       if (!block) throw new VStop('no_place', `canPlace の物 ${placeOrder.join('・') || '(なし)'} を持っていない（足の下に積めない）`, plan.from, '置ける物を持ってから');
-      if (work.placeAttempts >= limits.maxPlace) throw new VStop('limit_place', `置く数の上限 ${limits.maxPlace} に着いた`, plan.from, 'maxPlace を増やして続きを出す');
+      if (!placeAllowed()) throw new VStop('limit_place', `置く数の上限 ${limits.maxPlace} に着いた`, plan.from, placeHint());
       await blockInHand(bot, [block]);
       await guard(ctx, Promise.resolve(bot.look(bot.entity.yaw, -Math.PI / 2, true)), 1000);
       let sent = false, confirmed = false, filledBy = '', noFace = false;
@@ -788,6 +898,16 @@ export async function vertical(ctx: StepContext, args: VerticalArgs): Promise<St
   const tail = () => `${cellText(feetCell(bot) ?? at)} 段 ${valid()}・掘 ${work.dug}・置 ${work.placeAttempts}${work.placedConfirmed !== work.placeAttempts ? `（確 ${work.placedConfirmed}）` : ''}`;
   const correctedText = () => (corrections.length ? `。置いた ${corrections.slice(0, 3).map(entry => `${cellText(entry.at)} が無くなった（今 ${entry.now}）`).join('・')}（有効な段数を直した）` : '');
   const brokeText = () => (broke.size ? `。邪魔な物を壊した ${[...broke.entries()].slice(0, 3).map(([name, count]) => `${name}×${count}`).join('・')}` : '');
+  /** What the body did by itself, told first: the turn it made, the limit it stretched, the steps it laid in the air, the pillar it climbed. */
+  const doneNotes = (): string[] => {
+    const notes: string[] = [];
+    if (turns.length) notes.push(turns.length > 2 ? `${turns[turns.length - 1]}（向きを変えたのは ${turns.length} 回）` : turns.join('。'));
+    if (extended.dig) notes.push(`上限を超えるので掘る数を ${asked.maxDig} から ${limits.maxDig} に延ばした`);
+    if (extended.place) notes.push(`上限を超えるので置く数を ${asked.maxPlace} から ${limits.maxPlace} に延ばした`);
+    if (bridged) notes.push(`深い空きに足場を置いて ${bridged} 段降りた`);
+    if (pillared) notes.push(`周りが空気なので足元に積んで ${pillared} 段上った`);
+    return notes;
+  };
   const seenText = () => (seen.length ? `。鉱石 ${seen.slice(0, 3).map(entry => `${entry.block}${cellText(entry.at)}`).join(' ')}${seen.length > 3 ? ` ほか${seen.length - 3}` : ''}` : '');
 
   bot.on?.('blockUpdate', onBlockUpdate);
@@ -801,8 +921,9 @@ export async function vertical(ctx: StepContext, args: VerticalArgs): Promise<St
       if (!here) throw new VStop('displaced', '体の位置が分からない');
       if (reached(here)) break;
       // A pillar that has no place left to send stops for that, wherever the body stands (the budget is the reason, not the position).
-      if (args.shape === 'pillar' && work.placeAttempts >= limits.maxPlace) throw new VStop('limit_place', `置く数の上限 ${limits.maxPlace} に着いた`, here, 'maxPlace を増やして続きを出す');
+      if (args.shape === 'pillar' && !placeAllowed()) throw new VStop('limit_place', `置く数の上限 ${limits.maxPlace} に着いた`, here, placeHint());
       needDisplacedCheck([at]);
+      reconsiderToward(at);
       const plan = planOf(at);
       worldAndLoad(plan);
       await handleLiquid(plan);
@@ -812,7 +933,8 @@ export async function vertical(ctx: StepContext, args: VerticalArgs): Promise<St
     }
     lookAgain();
     const here = feetCell(bot) ?? at;
-    return { ok: true, text: `vertical 着いた ${tail()}${fullText()}${seenText()}${brokeText()}${correctedText()}`, at: here, from: start, progress: progress() };
+    const notes = doneNotes();
+    return { ok: true, text: `vertical 着いた ${tail()}${fullText()}${seenText()}${brokeText()}${correctedText()}${notes.length ? `。${notes.join('。')}` : ''}`, at: here, from: start, progress: progress() };
   } catch (error) {
     if (error instanceof VStop) {
       // A stop in the air (a jump that laid nothing): the position told is where the body lands, not where it was at that instant.
@@ -834,14 +956,14 @@ export async function vertical(ctx: StepContext, args: VerticalArgs): Promise<St
           if (wet) sides = `${wet}。`;
         }
       } catch { /* the stop stands without it */ }
-      const head = `vertical 止まった ${error.code}: ${ahead}${sides}`;
-      const fixed = ` ${tail()}${fullText()}`;
-      const room = 160 - head.length - fixed.length;
-      const hint = error.hint ? `。${error.hint}` : '';
-      // The line is 160 characters at most (the act cuts it from the back): when it is too long the reason is cut and the way out stays (run 46: the planner has to read it).
-      const whyRoom = room - hint.length;
-      const why = error.why.length <= whyRoom ? `${error.why}${fixed}${hint}` : `${error.why.slice(0, Math.max(16, whyRoom - 1))}…${fixed}${hint}`;
-      return { ok: false, reason: error.code, code: error.code, text: `${head}${why}`, at: where, from: start, progress: progress() };
+      // The reason, what is needed next and what the body did by itself come first; the sides, the place and the way ahead follow (240 characters at most).
+      let hint = error.hint ?? '';
+      if ((error.code === 'no_floor' || error.code === 'no_place') && !error.why.includes('置')) {
+        const why = layWhy || (!placeOrder.length ? layWords.no_block() : pickBlock() === null ? layWords.no_block() : '');
+        if (why) hint = `置けなかった理由: ${why}${hint ? `。${hint}` : ''}`;
+      }
+      const line = composeVerticalLine({ prefix: `vertical 止まった ${error.code}: `, why: error.why, hint, notes: doneNotes(), sides, ahead, tail: `${tail()}${fullText()}`.trim() });
+      return { ok: false, reason: error.code, code: error.code, text: line, at: where, from: start, progress: progress() };
     }
     // Cut from outside (a reflex, a stopIf, the clock of the whole act) or an unexpected error: the act answers it; what the hand had done goes with it.
     cut = true;

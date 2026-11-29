@@ -1,0 +1,279 @@
+import { feetCell, type Cell } from '../localMap.js';
+import { Vec3 } from 'vec3';
+import { holdsWater } from '../waterBlocks.js';
+import { digCell } from '../tunnelWalk.js';
+
+/**
+ * Out of a water hole by the body's own hands (11/29 shoot, 16:24:38 to 16:27:30: a hole dug beside a cave of water filled to the brim, the body stood on its floor with its head under
+ * water and bobbed up and down for about 150 s; the planner tried vertical, go, dig and jump, each stopped at once). Nothing owned the way out: the breathing reflex only brings air.
+ *
+ * `WaterHoleWatch` says when a body is stuck in such a hole: its feet touch the ground, its head is under water, and for 8 s (4 s when the air is going) it has hardly gone anywhere. A body
+ * that swims on (a dash across a lake: metres a second), one that is digging in the water (a vein of ore beside a pond), one the planner put in the water on purpose (a fight, a bucket) is not.
+ * `exitWaterHole` is the way out: up to the surface, then the nearest wall at the height of the surface is dug into a foothold (two cells, the one the body stands in and the one over it),
+ * and when the wall has no floor there one block of the pack is laid for it, whatever `canPlace` was (the planner's list is for the planner's own work; this is the body's escape).
+ * `maybeExitWaterHole` is the one call a ticker makes. Nothing here is switched on or off: it only acts for a body that is stuck.
+ */
+export const HOLE_WINDOW_MS = 8000;
+/** The air is going (a bubble count of this or less of 20): the window is shorter, since the way out takes the breath that is left. */
+export const HOLE_LOW_AIR = 14;
+export const HOLE_WINDOW_LOW_AIR_MS = 4000;
+/** The most the body may have gone from where the window began, in metres, and still be "hardly gone anywhere". */
+export const HOLE_DRIFT = 1.5;
+/** At least this share of the window the feet or the head are in water. */
+export const HOLE_WET_SHARE = 0.6;
+/** The body touched the ground with its head under water within this long before now. */
+const HOLE_TOUCH_MS = 2000;
+/** After an attempt (done or not) the next one waits this long. */
+const HOLE_COOLDOWN_MS = 6000;
+/** What the body lays for its escape when the wall has no floor at the water's height, in the order of liking. */
+export const ESCAPE_BLOCKS = ['cobblestone', 'cobbled_deepslate', 'dirt', 'stone', 'deepslate', 'netherrack', 'andesite', 'diorite', 'granite', 'tuff', 'sandstone', 'oak_planks'] as const;
+/** The hands that put a body in water on purpose or are the body's own business there. */
+export const INTENT_HANDS = new Set(['fight', 'hunt', 'fill', 'use', 'shoot', 'eat', 'sleep', 'bed_burst', 'bed_reserve', 'craft', 'furnace', 'chest', 'attack']);
+
+export interface HoleSample { t: number; x: number; y: number; z: number; onGround: boolean; headWet: boolean; feetWet: boolean; digging: boolean }
+export interface HoleDecision { start: boolean; why: string }
+
+/** One sample of the body (null while its place or the world is not known). */
+export function holeSample(bot: any, now: number): HoleSample | null {
+  const p = bot?.entity?.position;
+  if (!p || ![p.x, p.y, p.z].every(Number.isFinite)) return null;
+  const at = (dy: number) => bot.blockAt?.({ x: Math.floor(p.x), y: Math.floor(p.y + dy), z: Math.floor(p.z) }, false) ?? bot.blockAt?.(p.offset?.(0, dy, 0));
+  let headWet = false, feetWet = false;
+  try { headWet = holdsWater(at(1.62)); feetWet = holdsWater(at(0.1)); } catch { /* an unreadable world is no water */ }
+  return { t: now, x: p.x, y: p.y, z: p.z, onGround: bot.entity.onGround === true, headWet, feetWet, digging: !!bot.targetDigBlock };
+}
+
+export class WaterHoleWatch {
+  private samples: HoleSample[] = [];
+  private lastAttempt = -Infinity;
+  /** Feeds one sample; says whether the body is stuck in a hole now. `held` is true while another owner is in the water on purpose (a hand of INTENT_HANDS) or a reflex holds the body. */
+  observe(sample: HoleSample, oxygen = 20, held = false): HoleDecision {
+    const s = this.samples;
+    s.push(sample);
+    while (s.length && sample.t - s[0].t > HOLE_WINDOW_MS + 4000) s.shift();
+    if (held) return { start: false, why: 'held' };
+    if (sample.t - this.lastAttempt < HOLE_COOLDOWN_MS) return { start: false, why: 'cooldown' };
+    const window = oxygen < HOLE_LOW_AIR ? HOLE_WINDOW_LOW_AIR_MS : HOLE_WINDOW_MS;
+    const inWindow = s.filter(entry => sample.t - entry.t <= window);
+    // The window must be covered by samples (a body watched for 3 s is not 8 s stuck): the oldest sample is within a tick or two of the window's start.
+    if (!inWindow.length || sample.t - inWindow[0].t < window * 0.9) return { start: false, why: 'short' };
+    if (inWindow.some(entry => entry.digging)) return { start: false, why: 'digging' };
+    const first = inWindow[0];
+    const drift = Math.max(...inWindow.map(entry => Math.hypot(entry.x - first.x, entry.z - first.z)));
+    if (drift > HOLE_DRIFT) return { start: false, why: 'moving' };
+    const wet = inWindow.filter(entry => entry.headWet || entry.feetWet).length / inWindow.length;
+    if (wet < HOLE_WET_SHARE) return { start: false, why: 'dry' };
+    const touched = s.some(entry => sample.t - entry.t <= HOLE_TOUCH_MS && entry.onGround && entry.headWet);
+    if (!touched) return { start: false, why: 'no_floor_touch' };
+    return { start: true, why: `足が地面について頭が水中のまま ${Math.round((sample.t - first.t) / 1000)} 秒、${drift.toFixed(1)} m しか動いていない` };
+  }
+  attempted(now: number) { this.lastAttempt = now; this.samples = []; }
+}
+
+const watches = new WeakMap<object, WaterHoleWatch>();
+const running = new WeakSet<object>();
+
+// ---- the way out ----
+const key = (c: Cell) => `${c.x},${c.y},${c.z}`;
+const SIDES: Array<[number, number]> = [[0, -1], [1, 0], [0, 1], [-1, 0]];
+const FALLING = /^(?:gravel|sand|red_sand|suspicious_sand|suspicious_gravel|.*_concrete_powder)$/u;
+const NEVER = /(?:chest|barrel|spawner|bedrock|obsidian|crying_obsidian|furnace|crafting_table|bed|door|portal|end_portal_frame|command_block|reinforced_deepslate)$/u;
+const solidAt = (block: any) => !!block && block.boundingBox === 'block' && !holdsWater(block) && !/lava/u.test(String(block.name));
+
+export interface ExitCandidate { stand: Cell; head: Cell; floor: Cell; digs: Cell[]; lay: boolean; toward: [number, number] }
+
+/**
+ * The foothold to dig: for each side of the surface cell the body swims up to, the cell over the water's top level (`stand`, and the one over it for the head) must be air or
+ * rock that may be dug (no lava or water beside it that would run in, no falling block over it), and the cell at the water's level under it (`floor`) must be rock, or air
+ * that a block can be laid in (`lay`). Fewest cells to dig first, a floor that is there before one that must be laid.
+ */
+export function exitCandidates(bot: any, column: Cell, waterTop: number, canLay: boolean): ExitCandidate[] {
+  const read = (c: Cell) => bot.blockAt?.({ x: c.x, y: c.y, z: c.z });
+  const out: ExitCandidate[] = [];
+  for (const [dx, dz] of SIDES) {
+    const stand: Cell = { x: column.x + dx, y: waterTop + 1, z: column.z + dz };
+    const head: Cell = { ...stand, y: stand.y + 1 };
+    const floor: Cell = { ...stand, y: waterTop };
+    const digs: Cell[] = [];
+    let bad = false;
+    for (const cell of [stand, head]) {
+      const block = read(cell);
+      if (!block) { bad = true; break; }
+      if (holdsWater(block) || /lava/u.test(String(block.name))) { bad = true; break; }
+      if (block.boundingBox === 'block') {
+        if (NEVER.test(String(block.name)) || block.diggable === false) { bad = true; break; }
+        digs.push(cell);
+      }
+      // Water or lava touching the cell from the side or from over it would run into the foothold.
+      for (const [ox, oy, oz] of [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, 1, 0]] as const) {
+        const next = { x: cell.x + ox, y: cell.y + oy, z: cell.z + oz };
+        if (next.x === column.x && next.z === column.z) continue;   // the column the body is in
+        const around = read(next);
+        if (!around) continue;
+        if (/lava/u.test(String(around.name)) || (holdsWater(around) && next.y >= waterTop + 1)) { bad = true; break; }
+      }
+      if (bad) break;
+    }
+    if (bad) continue;
+    if (FALLING.test(String(read({ x: head.x, y: head.y + 1, z: head.z })?.name))) continue;
+    const floorBlock = read(floor);
+    if (!floorBlock) continue;
+    let lay = false;
+    if (!solidAt(floorBlock)) {
+      if (/lava/u.test(String(floorBlock.name)) || !canLay) continue;
+      lay = true;
+    }
+    out.push({ stand, head, floor, digs, lay, toward: [dx, dz] });
+  }
+  return out.sort((a, b) => (a.lay ? 1 : 0) - (b.lay ? 1 : 0) || a.digs.length - b.digs.length);
+}
+
+/** The water's top level over the body: from its feet or head cell up while the cells hold water; null when neither holds water. */
+export function waterTopOver(bot: any, feet: Cell): number | null {
+  const read = (y: number) => bot.blockAt?.({ x: feet.x, y, z: feet.z });
+  let y = holdsWater(read(feet.y)) ? feet.y : holdsWater(read(feet.y + 1)) ? feet.y + 1 : null;
+  if (y === null) return null;
+  while (y - feet.y < 40 && holdsWater(read(y + 1))) y++;
+  return y;
+}
+
+export interface HoleExitResult { ok: boolean; text: string; digs?: number; laid?: boolean }
+export interface HoleExitOptions {
+  /** True while a reflex or another owner has taken the body: the exit lets go. */
+  yields?: () => boolean;
+  signal?: AbortSignal;
+  /** The most the whole exit may take (ms). */
+  budgetMs?: number;
+  sleep?: (ms: number) => Promise<void>;
+  now?: () => number;
+}
+
+const pickEscapeBlock = (bot: any): string | null => {
+  const held = new Set<string>((bot.inventory?.items?.() ?? []).map((item: any) => String(item.name)));
+  return ESCAPE_BLOCKS.find(name => held.has(name)) ?? null;
+};
+
+/** One block laid in the column's cell at the water's top level while the body floats over it. */
+async function platformInColumn(bot: any, column: Cell, top: number, name: string,
+  io: { stopped: () => boolean; sleep: (ms: number) => Promise<void>; release: () => void }): Promise<{ ok: boolean; why: string }> {
+  const cell: Cell = { x: column.x, y: top, z: column.z };
+  const refs: Array<[number, number, number]> = [[0, -1, 0], [0, 0, -1], [1, 0, 0], [0, 0, 1], [-1, 0, 0]];
+  const found = refs.map(([ox, oy, oz]) => ({ at: { x: cell.x + ox, y: cell.y + oy, z: cell.z + oz }, face: new Vec3(-ox, -oy, -oz) })).find(entry => solidAt(bot.blockAt?.(entry.at)));
+  if (!found) return { ok: false, why: '水面の高さの足元にも横にも当てる面が無い' };
+  const item = (bot.inventory?.items?.() ?? []).find((entry: any) => entry.name === name);
+  if (!item) return { ok: false, why: `${name} を持っていない` };
+  try {
+    await bot.equip?.(item, 'hand');
+    bot.setControlState?.('jump', true);
+    // The feet must be over the cell's top (the server refuses a block where the body is) and not rising fast.
+    for (let tick = 0; tick < 100 && !io.stopped(); tick++) {
+      await io.sleep(40);
+      const p = bot.entity?.position, vy = bot.entity?.velocity?.y ?? 0;
+      if (!p || p.y < top + 1.0 || vy > 0.12) continue;
+      await bot.placeBlock(bot.blockAt(found.at), found.face);
+      await io.sleep(200);
+      if (solidAt(bot.blockAt?.(cell))) { io.release(); await io.sleep(400); return { ok: true, why: '' }; }
+    }
+  } catch (error) {
+    return { ok: false, why: String((error as Error)?.message ?? error).slice(0, 60) };
+  } finally { io.release(); }
+  return { ok: false, why: '浮いている間に足場を置けなかった' };
+}
+
+export async function exitWaterHole(bot: any, options: HoleExitOptions = {}): Promise<HoleExitResult> {
+  const sleep = options.sleep ?? ((ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms)));
+  const now = options.now ?? (() => Date.now());
+  const deadline = now() + (options.budgetMs ?? 25_000);
+  const stopped = () => options.signal?.aborted === true || options.yields?.() === true || now() >= deadline;
+  const release = () => { try { for (const name of ['jump', 'forward', 'back', 'left', 'right', 'sprint', 'sneak']) bot.setControlState?.(name, false); } catch { /* the port is gone */ } };
+  const feet = feetCell(bot);
+  if (!feet) return { ok: false, text: '水の穴から出る: 体の位置が分からない' };
+  const top = waterTopOver(bot, feet);
+  if (top === null) return { ok: true, text: '水の穴から出る: 今は水の中ではない' };
+  const lay = pickEscapeBlock(bot);
+  const column = { x: feet.x, y: feet.y, z: feet.z };
+  const dryAfter = () => {
+    const after = feetCell(bot);
+    return !!after && !holdsWater(bot.blockAt?.({ x: after.x, y: after.y, z: after.z })) && !holdsWater(bot.blockAt?.({ x: after.x, y: after.y + 1, z: after.z }));
+  };
+  // The quick way (about 3 s): one block laid in the column's own cell at the water's top level, against the floor or a wall at that level, while the body floats over it; the body
+  // lands on it with its head in the air. The way by digging (below) takes about 10 s a cell in water, so it is the way when no block is held or this one failed.
+  let quickWhy = '';
+  if (lay) {
+    const quick = await platformInColumn(bot, column, top, lay, { stopped, sleep, release });
+    if (quick.ok && dryAfter()) return { ok: true, text: `水の穴から出た（水面 y=${top} の高さに ${lay} を 1 個置いて、その上に立った）`, digs: 0, laid: true };
+    quickWhy = quick.why;
+    if (stopped()) return { ok: false, text: `水の穴から出る: ${quickWhy || '中断した'}`, digs: 0, laid: quick.ok };
+  }
+  const candidates = exitCandidates(bot, column, top, lay !== null);
+  if (!candidates.length) return { ok: false, text: `水の穴から出る: 水面 y=${top} の高さに足場を置けず${quickWhy ? `（${quickWhy}）` : ''}、掘って足場にできる壁も無い（四方とも水・溶岩・掘れない物・床なし）` };
+  const choice = candidates[0];
+  let digs = 0, laid = false;
+  try {
+    // Up to the surface: the head over the water (jump held; the water carries the body up).
+    bot.setControlState?.('jump', true);
+    for (let i = 0; i < 60 && !stopped(); i++) {
+      await sleep(50);
+      const p = bot.entity?.position;
+      if (p && p.y >= top + 0.9) break;
+    }
+    if (stopped()) return { ok: false, text: '水の穴から出る: 水面へ上がる途中で中断した' };
+    // The foothold: the cell the body will stand in, then the one over it.
+    for (const cell of choice.digs) {
+      if (stopped()) return { ok: false, text: '水の穴から出る: 壁を掘る途中で中断した', digs };
+      bot.setControlState?.('jump', true);
+      const ok = await digCell(bot, cell);
+      digs++;
+      if (!ok) return { ok: false, text: `水の穴から出る: ${cell.x},${cell.y},${cell.z} を持っている道具では掘れない`, digs };
+    }
+    if (choice.lay && lay) {
+      const refCell = [[0, -1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1]].map(([ox, oy, oz]) => ({ x: choice.floor.x + ox, y: choice.floor.y + oy, z: choice.floor.z + oz }))
+        .filter(cell => !(cell.x === column.x && cell.z === column.z))
+        .find(cell => solidAt(bot.blockAt?.(cell)));
+      if (!refCell) return { ok: false, text: '水の穴から出る: 足場の床に当てる面が無い', digs };
+      const reference = bot.blockAt(refCell);
+      const item = (bot.inventory?.items?.() ?? []).find((entry: any) => entry.name === lay);
+      if (item) await bot.equip?.(item, 'hand');
+      const face = { x: choice.floor.x - refCell.x, y: choice.floor.y - refCell.y, z: choice.floor.z - refCell.z };
+      await bot.placeBlock(reference, face as never);
+      laid = true;
+    }
+    // Onto it: toward the stand cell's middle, jumping out of the water.
+    const centre = { x: choice.stand.x + 0.5, z: choice.stand.z + 0.5 };
+    for (let i = 0; i < 80 && !stopped(); i++) {
+      const p = bot.entity?.position;
+      if (!p) break;
+      const here = feetCell(bot);
+      if (here && key(here) === key(choice.stand)) break;
+      await bot.look?.(Math.atan2(-(centre.x - p.x), -(centre.z - p.z)), 0, true);
+      bot.setControlState?.('forward', true);
+      bot.setControlState?.('jump', true);
+      await sleep(50);
+    }
+  } finally { release(); }
+  const dry = dryAfter();
+  return dry
+    ? { ok: true, text: `水の穴から出た（水面 y=${top} の横の壁を ${digs} マス掘って足場にした${laid ? `・${lay} を 1 個置いた` : ''}）`, digs, laid }
+    : { ok: false, text: `水の穴から出る: 足場を作ったが水から出られなかった（掘 ${digs}${laid ? '・置 1' : ''}）`, digs, laid };
+}
+
+/**
+ * The one call: a ticker gives the body now and what it knows (`held`: a reflex or another owner holds the body; `oxygen`). Samples it, and when it is stuck runs the exit
+ * (once at a time, with a cooldown). Returns null when nothing was done, the exit's result when it ran.
+ */
+export async function maybeExitWaterHole(bot: any, input: { held?: boolean; yields?: () => boolean; signal?: AbortSignal; now?: number } = {}): Promise<HoleExitResult | null> {
+  if (running.has(bot)) return null;
+  const t = input.now ?? Date.now();
+  const sample = holeSample(bot, t);
+  if (!sample) return null;
+  let watch = watches.get(bot);
+  if (!watch) { watch = new WaterHoleWatch(); watches.set(bot, watch); }
+  const hand = String((bot as { actHandNow?: string }).actHandNow ?? '');
+  const decision = watch.observe(sample, Number(bot.oxygenLevel ?? 20), input.held === true || INTENT_HANDS.has(hand));
+  if (!decision.start) return null;
+  running.add(bot);
+  watch.attempted(t);
+  try { return await exitWaterHole(bot, { yields: input.yields, signal: input.signal }); }
+  catch (error) { return { ok: false, text: `水の穴から出る: ${String((error as Error)?.message ?? error).slice(0, 80)}` }; }
+  finally { running.delete(bot); }
+}
