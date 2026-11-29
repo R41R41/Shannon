@@ -51,9 +51,10 @@ export interface StepOutcome {
   /**
    * Continue contracts (1): the part's own verdict where the ok flag cannot say it: 'already' (ok, nothing was changed: the aim held when the
    * hand began) or 'unknown' (the part could not see whether its aim was met: an attack whose target went out of sight). Without it an ok
-   * hand is 'done' and a failed one 'failed' (or 'partial' when it has progress).
+   * hand is 'done' and a failed one 'failed' (or 'partial' when it has progress). 'partial' on an ok part: it ended without a failure, but the aim is not yet met
+   * (mine's `already_mined_short`: the cells were dug before, the pack holds fewer than asked); the hand's verdict is partial and the next hand is not told it can rely on it.
    */
-  goal?: Extract<GoalOutcome, 'already' | 'unknown'>;
+  goal?: Extract<GoalOutcome, 'already' | 'unknown' | 'partial'>;
   /** The closed code of the hand's stop (HandOutcome.code); the part's `reason` when it has none of its own. */
   code?: string;
   /** Continue contracts (3): the inventory changes this part made (an ingredient used, a thing made), one event each; intermediate ones marked. */

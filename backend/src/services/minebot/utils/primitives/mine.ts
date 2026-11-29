@@ -97,6 +97,12 @@ function gainedText(bot: any, before: Map<string, number>): string {
   for (const [name, count] of packCounts(bot)) if (count > (before.get(name) ?? 0)) gained.push(`${name}×${count - (before.get(name) ?? 0)}`);
   return gained.slice(0, 4).join(' ');
 }
+/** How many of what this block drops the pack holds, or null when the registry does not say what it drops (then the count cannot be compared). */
+function dropsHeld(bot: any, block: string): number | null {
+  const drops = ((bot.registry?.blocksByName?.[block]?.drops ?? []) as number[]).map(id => bot.registry?.items?.[id]?.name).filter(Boolean) as string[];
+  if (!drops.length) return null;
+  return drops.reduce((total, name) => total + inventoryCount(bot, name), 0);
+}
 /** The name of the first thing this block drops (the block's own name when the registry does not say): what the room made for it is for. */
 function dropName(bot: any, block: string): string {
   const id = ((bot.registry?.blocksByName?.[block]?.drops ?? []) as number[])[0];
@@ -172,7 +178,13 @@ async function mineVein(ctx0: StepContext, args: MineArgs, result: { dug: number
     if (starts.length) startNote = `。at の ${placeText(bot, cells[0])} は ${cellNow(bot, cells[0])} だったので、近くの ${placeText(bot, starts[0])} から始めた`;
   }
   if (!starts.length && cells.every(cell => { const name = dugCellName(bot, cell); return name !== null && isKind(name); })) {
-    // Every cell given was dug out by an earlier hand of this body: the work is done, and the hands after it go on.
+    // Every cell given was dug out by an earlier hand of this body. When a count was asked and the pack holds fewer of what the block drops
+    // (the drops burnt, fell into the void, were left by a stop; collect:false aside), the aim is not met: say how far it is (partial) and go on, do not call it done.
+    const held = dropsHeld(bot, block);
+    if (asked && collect && held !== null && held < count) {
+      return { ok: true, goal: 'partial', code: 'already_mined_short', at: cells[0], progress: { unit: 'item', done: held, left: count - held },
+        text: `mine 前の手が at のマスは掘り終えた ${block}。ただ手持ちは ${held} 個で、ほしい ${count} 個に ${count - held} 個足りない（掘った分は拾えていない）。別の ${block} のマスを at に入れてもう一度` };
+    }
     return { ok: true, goal: 'already', code: 'already_mined', at: cells[0], text: `mine 済（at のマスは前の手が掘り終えた ${block}。今 ${inventoryCount(bot, block)} 個）` };
   }
   if (!starts.length) {

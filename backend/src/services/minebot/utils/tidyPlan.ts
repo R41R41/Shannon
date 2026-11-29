@@ -189,7 +189,9 @@ export function planTidy(items: TidyStack[], args: TidyArgs, facts: TidyFacts): 
         if (done()) break;
         const r = rank(name);
         const worthless = name === 'stone_sword' ? best >= TOOL_TIER.indexOf('iron') : name.startsWith('wooden_') ? best > r : false;
-        if (worthless && count(name) > 0) push(name, count(name), false);
+        // 11/30: a wooden axe beside a better one is the one that cuts the logs (utils/toolChoice weakerAxeForWood keeps the fighting axe unworn): one of it is kept, only extra ones go.
+        const spare = count(name) - (kind === 'axe' ? 1 : 0);
+        if (worthless && spare > 0) push(name, spare, false);
       }
     }
     // The Nether trip wants 3 pickaxes (iron one each, diamond three): iron and better are not thrown while they are 3 or fewer in all.

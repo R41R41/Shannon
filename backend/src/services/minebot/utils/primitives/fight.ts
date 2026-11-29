@@ -1494,7 +1494,8 @@ async function fightOnce(ctx: StepContext, args: FightArgs): Promise<StepOutcome
               const turn = await guard(fightingCtx, Promise.resolve(bot.lookAt(point, true)), 300);
               if (turn && !reflexHeld(bot) && Number(bot.health ?? 20) >= Math.max(8, askedRetreatHp ?? 8) && Date.now() - lastSwing >= cooldownMs(bot.heldItem?.name)) {
                 // Recheck after the turn (it may teleport), and only from the rear cell.
-                if (endermanDen.strikePoint(live)) { lastSwing = Date.now(); blows++; swings.push(lastSwing); bot.attack(live); }
+                // 11/30: the leg blow goes through the same no-sweep way as the roof's (a sword in the Nether, or a calm piglin by the target: struck sprinting; an axe needs none).
+                if (endermanDen.strikePoint(live)) { lastSwing = Date.now(); blows++; swings.push(lastSwing); await sweepWithout(bot as never, roofBlowNeedsNoSweep(live), () => bot.attack(live)); }
               }
             } else waiting = true;
           }
@@ -1641,7 +1642,8 @@ async function fightOnce(ctx: StepContext, args: FightArgs): Promise<StepOutcome
           spent = false; struckInAir = jump === 'air';
           lastSwing = now; blows++; swings.push(now);
           if (live.name === 'creeper') backUntil = now + CREEPER_BACK_MS;
-          bot.attack(live);
+          // 11/30: the open fight's blow too (it was the one that still swung a sword's sweep at piglins by the target): a sword in the Nether, or a calm piglin by the target, strikes sprinting; a blow on the way down (a falling critical) does not sweep, and an axe needs none.
+          await sweepWithout(bot as never, !struckInAir && roofBlowNeedsNoSweep(live), () => bot.attack(live));
         }
         await wait(fightingCtx, TICK_MS);
       }
