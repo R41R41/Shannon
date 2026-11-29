@@ -238,7 +238,8 @@ describe('VoiceManager: the owner at the mod asks her body to go in or out', () 
     for (let press = 0; press < 4; press++) { sim.ctrl(YUMMY, CtrlOp.Login, 0); await sleep(30); }
     await waitFor(() => sim.heard(YUMMY).length === 4, 1_000, 'a line for each press');
     expect(driven.heads).toHaveLength(1);
-    expect(sim.heard(YUMMY).slice(1).map(line => line.text)).toEqual(['入っている途中です', '入っている途中です', '入っている途中です']);
+    // The head's answer can come after the later presses: the order is not fixed, the lines are (one "accepted", three "under way").
+    expect(sim.heard(YUMMY).map(line => line.text).sort()).toEqual(['入っている途中です', '入っている途中です', '入っている途中です', '入ります。少し待ってください'].sort());
     driven.set('joined');
     await waitFor(() => sim.heard(YUMMY).length === 5, 1_000, 'the end');
     await sleep(60);

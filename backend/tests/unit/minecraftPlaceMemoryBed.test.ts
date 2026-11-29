@@ -100,7 +100,7 @@ describe('the respawn bed in the place memory', () => {
   });
 });
 
-describe('what a bed's note says as the beds change hands (review points 7 and the old beds)', () => {
+describe('what the note of a bed says as the beds change hands (review points 7 and the old beds)', () => {
   it('a bed left to carry that is the respawn point keeps the respawn note (it is not told as a bed to take up later)', () => {
     const { bot } = body();
     bot.placeMemory.remember('bed', { x: 5, y: 64, z: 2 }, { keep: 'respawn', note: RESPAWN_NOTE });
