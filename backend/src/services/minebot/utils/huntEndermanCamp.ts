@@ -16,6 +16,7 @@ import { reflexHeld } from './floorReflexes.js';
 import { isHostileEntity } from './hostileMobHints.js';
 import { PLACE_REPLACEABLE, place } from './primitives/place.js';
 import { removeRoofSupport } from './huntEndermanSupport.js';
+import { dig } from './primitives/dig.js';
 import { cellText, guard, inventoryCount, letGo, stopped, wait, type StepContext, type StepOutcome } from './primitives/common.js';
 import { goWith, walkMovements } from './primitives/walk.js';
 
@@ -88,6 +89,9 @@ const EXIT_MIN_GAP = 10, EXIT_CLEAR = 8, EXIT_ABORT = 7, HOME_WALK_MS = 3_000;
  * in one fight (resetSightTrips at the fight's start).
  */
 export const SIGHT_STAND_STEPS = 10;
+/** The line to an angry one's body opened by digging (lineToOpen): at most this many blocks a time, and this many in one camp. */
+const OPEN_LINE_STEP = 2, OPEN_LINE_TOTAL = 6;
+const UNBREAKABLE = /bedrock|obsidian|barrier|end_portal|end_gateway|command_block|structure_block|jigsaw|reinforced_deepslate|spawner|chest|shulker_box/u;
 const SIGHT_TRIPS = 2, SIGHT_STEP_MS = 650, SIGHT_OUT_BASE_MS = 2_000, SIGHT_STARE_CAP_MS = 2_000, SIGHT_BACK_MS = 7_000;
 const sightTrips = new WeakMap<object, Map<number, number>>();
 /** The fight's start: every target may be walked out to SIGHT_TRIPS times again. */
@@ -340,6 +344,8 @@ export class EndermanCamp {
   private exitRefused: string | null = null;
   private sight: { to: Cell; steps: number; stage: 'out' | 'stare' | 'back'; at: number; centring: number; walked: boolean } | null = null;
   private sightRefused: string | null = null;
+  private dugCells = 0;
+  private dugNames = new Map<string, number>();
   /** One sneaking step under the roof toward an angry enderman that stopped just out of a blow's reach (end1109p02: four fights of 20-40 s at 3.5-3.9 m, no swing). */
   private reach: { from: Cell; to: Cell; at: number } | null = null;
   private reachSteps = 0;
@@ -514,7 +520,7 @@ export class EndermanCamp {
     const shifts = this.observation.recovery;
     const exits = this.observation.exits;
     const exitResult = { moving: '外へ移動中', staring: '注視中', returning: '中央へ戻り中', returned: '中央へ戻った', stopped: '中断' };
-    return `${roof}・${this.angeredAt ? '怒らせた' : angry ? '怒っている' : '怒っていない'}${verified}${shifts.length ? `・屋根内の微動 ${shifts.length}/${RECOVERY_LIMIT}（${shifts[shifts.length - 1].result}）` : ''}${exits.length ? `・屋根外の注視 ${exits.length}/${ROOF_EXIT_LIMIT}（${exitResult[exits[exits.length - 1].result]}）` : ''}${this.sightWords()}`;
+    return `${roof}・${this.angeredAt ? '怒らせた' : angry ? '怒っている' : '怒っていない'}${verified}${shifts.length ? `・屋根内の微動 ${shifts.length}/${RECOVERY_LIMIT}（${shifts[shifts.length - 1].result}）` : ''}${exits.length ? `・屋根外の注視 ${exits.length}/${ROOF_EXIT_LIMIT}（${exitResult[exits[exits.length - 1].result]}）` : ''}${this.sightWords()}${this.dugWords()}`;
   }
 
   private observe(live: any, now: number): CampObservation {
@@ -879,8 +885,58 @@ export class EndermanCamp {
   }
 
   /**
-   * After the kill: the fresh drops within PICKUP_RADIUS of the body (pearls first, at most three stacks) are walked to and picked up, unless an
-   * angry enderman or a hostile creature is within PICKUP_CLEAR; then back to the roof centre. The words are plain, for the head's line.
+   * The blocks to dig (nearest the body first, at most OPEN_LINE_STEP) so that a line from the eye to a point on an angry target's body within reach
+   * comes clear, or null when none can be opened so (the owner, 11/29: "an angry enderman, a block between us, and no blow; dig the block").
+   * Never the roof's caps (feet+2 over the 3x3) nor any cell of its plan (legs and supports), never the floor or below (no fall made), never a
+   * block beside lava or water, never one that does not break. The caps stay, so the cap height still keeps a 2.9-tall enderman out.
+   */
+  lineToOpen(live: any): { cells: Cell[]; names: string[] } | null {
+    const bot = this.ctx.bot, read = bodyReader(bot), c = this.cell;
+    if (!atRoofCentre(bot.entity.position, this.standing) || this.exit || this.sight || this.dugCells >= OPEN_LINE_TOTAL) return null;
+    const from = bot.entity.position, eye = new Vec3(from.x, from.y + 1.62, from.z), p = live.position;
+    const x = Math.max(p.x - 0.29, Math.min(p.x + 0.29, from.x)), z = Math.max(p.z - 0.29, Math.min(p.z + 0.29, from.z));
+    const inPlan = (q: Cell) => this.plan.placements.some(k => k.x === q.x && k.y === q.y && k.z === q.z);
+    const cap = (q: Cell) => q.y === c.y + 2 && Math.abs(q.x - c.x) <= 1 && Math.abs(q.z - c.z) <= 1;
+    const wetNear = (q: Cell) => [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]
+      .some(([dx, dy, dz]) => /lava|water/u.test(String(read(q.x + dx, q.y + dy, q.z + dz)?.name ?? '')));
+    let best: { cells: Cell[]; names: string[]; d: number } | null = null;
+    for (const up of ENDERMAN_ANGRY_STRIKE_HEIGHTS) {
+      const point = new Vec3(x, p.y + up, z);
+      if (point.distanceTo(eye) > REACH_M) continue;
+      const line = endermanLine(read, from, point, 0);
+      if (line.clear || line.between.length > OPEN_LINE_STEP) continue;
+      const cells = line.between.map(b => b.at);
+      if (cells.some(q => q.y < c.y || cap(q) || inPlan(q) || wetNear(q) || UNBREAKABLE.test(String(read(q.x, q.y, q.z)?.name ?? '')) || read(q.x, q.y, q.z)?.solid !== true)) continue;
+      const near = (q: Cell) => Math.hypot(q.x + 0.5 - eye.x, q.y + 0.5 - eye.y, q.z + 0.5 - eye.z);
+      cells.sort((a, b) => near(a) - near(b));
+      if (!best || cells.length < best.cells.length) best = { cells, names: cells.map(q => String(read(q.x, q.y, q.z)?.name ?? '')), d: point.distanceTo(eye) };
+    }
+    return best ? { cells: best.cells, names: best.names } : null;
+  }
+  /** Dig the blocks `lineToOpen` names (the weapon is taken up again by the fight before its blow). False when nothing was opened. */
+  async openLine(live: any): Promise<boolean> {
+    const open = this.lineToOpen(live);
+    if (!open) return false;
+    let opened = false;
+    for (let i = 0; i < open.cells.length; i++) {
+      const q = open.cells[i];
+      const result = await dig(this.ctx, { at: [q], collect: false, exposeOk: ['enderman'] });
+      if (!result.ok) break;
+      opened = true; this.dugCells++;
+      this.dugNames.set(open.names[i], (this.dugNames.get(open.names[i]) ?? 0) + 1);
+    }
+    return opened;
+  }
+  /** The blocks dug to open the line to the legs, in words: 「間の netherrack を 1 マス掘った」. */
+  private dugWords(): string {
+    if (!this.dugNames.size) return '';
+    return `・間の ${[...this.dugNames].map(([name, n]) => `${name} を ${n} マス`).join('・')}掘って打つ線を通した`;
+  }
+
+  /**
+   * After the kill: the fresh drops within PICKUP_RADIUS of the body (pearls first, at most three stacks) are picked up: from a cell of the roof
+   * whoever is about, from out past it only when no angry enderman or hostile creature is within PICKUP_CLEAR; then back to the roof centre.
+   * The words are plain, for the head's line.
    */
   async collectDrops(baseline: ReadonlySet<number>): Promise<{ pearls: number; words: string }> {
     const bot = this.ctx.bot, began = Date.now(), until = Math.min(this.ctx.deadline, began + PICKUP_MS);
@@ -897,19 +953,37 @@ export class EndermanCamp {
     // The death's item packets come with it, but a pearl may trail a tick or two.
     for (let i = 0; i < 3 && !drops.some(isPearl) && Date.now() + 200 < until; i++) { await wait(this.ctx, 100); drops = fresh(); }
     if (!drops.length) return { pearls: 0, words: `落とし物は ${PICKUP_RADIUS}m 内に無かった` };
-    const near = threat();
-    if (near) return { pearls: 0, words: `落とし物は拾わなかった（${PICKUP_CLEAR}m 内に別の敵 ${near.name ?? '生き物'} #${near.id} がいる）` };
+    // 11/29 trial (86102855): two kills with three or four angry endermen about the roof; every pickup was refused for "an angry one within 6 m",
+    // and the pearl was picked up later by the head's own pickup. An angry enderman (2.9 tall) cannot come under the two-high cap, so a drop the
+    // body takes from a cell of the roof's own 3x3 (the item pickup reaches about a block past the body) is taken whoever is about. Only a drop
+    // that needs a walk out from under the roof waits for no other foe within PICKUP_CLEAR.
+    const c = this.cell;
+    const fromRoof = (p: { x: number; y: number; z: number }) => p.y >= c.y - 0.5 && p.y <= c.y + 1.5
+      && Math.max(Math.abs(Math.floor(p.x) - c.x), Math.abs(Math.floor(p.z) - c.z)) <= 2;
+    const clamp = (v: number) => Math.max(-1, Math.min(1, v));
+    let skipped = '';
     for (const drop of drops.slice(0, 3)) {
       if (!bot.entities?.[drop.id]) continue;
       if (Date.now() + 1_500 >= until) { why = '拾う時間が尽きた'; break; }
-      const other = threat();
-      if (other) { why = `${PICKUP_CLEAR}m 内に別の敵 ${other.name ?? '生き物'} #${other.id} が来た`; break; }
       if (reflexHeld(bot) || this.ctx.stop.aborted) { why = '体を反射か停止が握った'; break; }
       const at = { x: Math.floor(drop.position.x), y: Math.floor(drop.position.y + 1e-3), z: Math.floor(drop.position.z) };
-      await walkTo(this.ctx, at, Math.min(PICKUP_ITEM_MS, until - Date.now() - 1_000), false, 1);
+      if (fromRoof(drop.position)) {
+        // The roof's cell nearest the drop: the body never leaves the cap.
+        const step = { x: c.x + clamp(at.x - c.x), y: c.y, z: c.z + clamp(at.z - c.z) };
+        const feet = feetCell(bot);
+        if (!feet || feet.x !== step.x || feet.y !== step.y || feet.z !== step.z) await walkTo(this.ctx, step, Math.min(PICKUP_ITEM_MS, until - Date.now() - 1_000), false);
+      } else {
+        const other = threat();
+        if (other) {
+          if (isPearl(drop)) skipped = `パールが屋根の外 ${cellText(at)}（${drop.position.distanceTo(bot.entity.position).toFixed(1)}m）にあり、${PICKUP_CLEAR}m 内に別の敵 ${other.name ?? '生き物'} #${other.id} がいる`;
+          continue;
+        }
+        await walkTo(this.ctx, at, Math.min(PICKUP_ITEM_MS, until - Date.now() - 1_000), false, 1);
+      }
       for (let i = 0; i < 4 && bot.entities?.[drop.id] && Date.now() < until; i++) await wait(this.ctx, 50);
       if (bot.entities?.[drop.id] && isPearl(drop)) why = `パールの所 ${cellText(at)} へ歩いて着けなかった`;
     }
+    why ||= skipped;
     const n = picked();
     // Back under the roof for the next one (the next fight of this hand starts there, with no roof to lay).
     const feet = feetCell(bot);

@@ -112,6 +112,8 @@ const OUT_OF_RANGE_MS = 2500;
 const NO_GAIN_MS = 5000, NO_GAIN_M = 0.3;
 /** Within reach but never in sight (a wall or a pane between) for this long: it cannot be struck. */
 const BLIND_MS = 5000;
+/** How long an angry enderman's body stays behind a block (within reach) before the block is dug (it shifts about; a moment's cover is not dug). */
+const OPEN_LINE_WAIT_MS = 600;
 /** The jump for a critical hit is begun when the swing is this near to full strength (a vanilla jump lasts 12 ticks; the blow is struck on the way down). */
 const JUMP_LEAD_MS = 500;
 /** A jump pressed that left no ground by this time is not going to (a low ceiling, a web): blows are struck on the ground for a while. */
@@ -617,7 +619,7 @@ async function fightKindOn(ctx: StepContext, args: FightArgs, started: number, f
 /** Several kills of one hand in a few words: `fight 済 enderman 2 体倒した（#201・#200）・落とし物 ender_pearl×2・受けた体力 0`. */
 export function chainedKills(kills: readonly StepOutcome[], kind = 'enderman'): string {
   const ids: string[] = [], drops = new Map<string, number>();
-  let hurt = 0, pearls = 0, pickups = 0;
+  let hurt = 0, pearls = 0, pickups = 0, missed = '';
   for (const kill of kills) {
     const text = kill.text ?? '';
     const id = new RegExp(`${kind} #(\\d+)`, 'u').exec(text)?.[1];
@@ -626,10 +628,12 @@ export function chainedKills(kills: readonly StepOutcome[], kind = 'enderman'): 
     hurt += Number(/受けた体力 (\d+(?:\.\d+)?)/u.exec(text)?.[1] ?? 0);
     // The roof camp's pickup after each kill (collectDrops' words).
     const got = /パールを (\d+) 個拾って/u.exec(text);
-    if (got) { pearls += Number(got[1]); pickups++; } else if (/パールは拾えなかった|落とし物は拾わなかった/u.test(text)) pickups++;
+    if (got) { pearls += Number(got[1]); pickups++; }
+    else if (/パールは拾えなかった|落とし物は拾わなかった/u.test(text)) { pickups++; missed ||= /(?:パールは拾えなかった|落とし物は拾わなかった)（([^）]+)）/u.exec(text)?.[1] ?? ''; }
   }
   const dropped = drops.size ? `・落とし物 ${[...drops].map(([name, count]) => `${name}×${count}`).join(' ')}` : '・落とし物 なし';
-  const picked = pickups ? `・その場で拾ったパール 計 ${pearls} 個` : '';
+  // Why a pearl was not picked up is kept (one reason, short): the head then knows whether its own pickup is needed.
+  const picked = pickups ? `・その場で拾ったパール 計 ${pearls} 個${missed ? `（拾えなかった訳: ${missed.slice(0, 60)}）` : ''}` : '';
   return `fight 済 ${kind} ${kills.length} 体倒した（${ids.join('・')}）${dropped}${picked}・受けた体力 ${Math.round(hurt * 10) / 10}`;
 }
 const WATCH_NEAR_M = 32;
@@ -982,7 +986,11 @@ async function fightOnce(ctx: StepContext, args: FightArgs): Promise<StepOutcome
     // The roof camp picks up its drops too, at once (the owner's 11/29 trial: a pearl lay 2 m off for 95 s while the line only told of it).
     let picked = '';
     if (endermanCamp && !endermanDen) {
-      try { picked = `・${(await endermanCamp.collectDrops(itemsBefore)).words}`; }
+      try {
+        picked = `・${(await endermanCamp.collectDrops(itemsBefore)).words}`;
+        // The per-kill words are summed away when several kills make one line: the body's log keeps each (11/29: why none was picked up was lost).
+        log.info(`🟣 fight: ${label} を倒した後の拾い: ${picked.slice(1)}`);
+      }
       catch (error) { if (error instanceof StepStopped || CUT.test(String((error as Error)?.message))) throw error; picked = '・落とし物を拾う途中で止まった'; }
       sample();
     }
@@ -1271,6 +1279,15 @@ async function fightOnce(ctx: StepContext, args: FightArgs): Promise<StepOutcome
             }
           } else if (box <= REACH || (belowNow >= STUCK_BELOW && endermanAngry(bot.registry, live))) {
             blindSince ||= now;
+            // The owner (11/29): "an angry enderman, a block between us, and no blow: dig the block". When the line to a point on its body within
+            // reach is shut only by a block or two beside or above the feet (never the caps, the roof's own cells or the floor), those are dug
+            // first; a line no dig opens (one in a hole below) goes on to the give-up below.
+            if (now - blindSince >= OPEN_LINE_WAIT_MS && endermanAngry(bot.registry, live) && !reflexHeld(bot)) {
+              let opened = false;
+              try { opened = await endermanCamp.openLine(live); }
+              catch (error) { if (error instanceof StepStopped || CUT.test(String((error as Error)?.message))) throw error; }
+              if (opened) { blindSince = 0; await wait(fightingCtx, TICK_MS); continue; }
+            }
             if (now - blindSince > BLIND_MS) {
               // An angry one the roof cannot strike (in a hole below, or its legs behind a block) that does not come: the hand does not end on it as
               // "a wall" for the head to call again (11/29: #1852 angry in a hole 4 below at 4.3 m, the same hand four times). It is passed over by

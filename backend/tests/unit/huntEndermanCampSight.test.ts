@@ -13,6 +13,12 @@ vi.mock('../../src/services/minebot/utils/primitives/walk.js', async importOrigi
     return { reached: true };
   }),
 }));
+// The dig opens the cell (the server's answer is not what is tested here).
+vi.mock('../../src/services/minebot/utils/primitives/dig.js', () => ({ dig: vi.fn(async (ctx: StepContext, args: { at: Array<{ x: number; y: number; z: number }> }) => {
+  const c = args.at[0];
+  (ctx.bot as any).fixtureBlocks[`${c.x},${c.y},${c.z}`] = 'air';
+  return { ok: true, text: 'fixture dig' };
+}) }));
 import { EndermanCamp, endermanCampObservation, resetSightTrips, sightStand, SIGHT_STAND_STEPS } from '../../src/services/minebot/utils/huntEndermanCamp.js';
 import { atRoofCentre, endermanLine, ENDERMAN_EYE } from '../../src/services/minebot/utils/huntEnderman.js';
 import { bodyReader } from '../../src/services/minebot/utils/localMap.js';
@@ -165,15 +171,34 @@ describe('EndermanCamp.collectDrops: the pearl picked up right after the kill', 
     expect(f.bot.entity.position.z).toBeCloseTo(0.5);
   });
 
-  it('does not leave the roof when an angry enderman is within 6 m, and says so', async () => {
+  const angryNear = (f: ReturnType<typeof field>) => {
+    f.bot.registry = { entitiesByName: { enderman: { metadataKeys: ['flags', 'carried', 'creepy', 'stared_at'] } } };
+    f.bot.entities[301] = { id: 301, name: 'enderman', position: new Vec3(4.5, 0, 0.5), isValid: true, metadata: [0, null, true, false] };
+  };
+  // 11/29 trial (86102855): three or four angry ones about the roof refused every pickup; the pearl waited for the head's own pickup.
+  it('with an angry enderman within 6 m, still takes a pearl reachable from a cell of the roof (it cannot come under the cap)', async () => {
+    const f = field(), camp = new EndermanCamp(f.ctx, f.live);
+    delete f.bot.entities[200];
+    f.bot.entities[500] = pearl(500, new Vec3(2.3, 0, 1.5));
+    angryNear(f);
+    const walk = (await import('../../src/services/minebot/utils/primitives/walk.js')).goWith as any;
+    const out = await camp.collectDrops(new Set());
+    expect(out.pearls).toBe(1);
+    expect(out.words).toBe('パールを 1 個拾って屋根の下へ戻った');
+    // Every cell walked to is under the cap (the roof's own 3x3).
+    const goals = walk.mock.calls.map((call: any[]) => call[1]);
+    expect(goals.length).toBeGreaterThan(0);
+    for (const g of goals) expect(Math.max(Math.abs(g.x), Math.abs(g.z))).toBeLessThanOrEqual(1);
+  });
+
+  it('does not walk out from under the roof for a pearl past it while an angry enderman is within 6 m, and says why', async () => {
     const f = field(), camp = new EndermanCamp(f.ctx, f.live);
     delete f.bot.entities[200];
     f.bot.entities[500] = pearl(500, new Vec3(2.5, 0, 3.5));
-    f.bot.registry = { entitiesByName: { enderman: { metadataKeys: ['flags', 'carried', 'creepy', 'stared_at'] } } };
-    f.bot.entities[301] = { id: 301, name: 'enderman', position: new Vec3(4.5, 0, 0.5), isValid: true, metadata: [0, null, true, false] };
+    angryNear(f);
     const out = await camp.collectDrops(new Set());
     expect(out.pearls).toBe(0);
-    expect(out.words).toContain('落とし物は拾わなかった（6m 内に別の敵 enderman #301 がいる）');
+    expect(out.words).toMatch(/^パールは拾えなかった（パールが屋根の外 \(2,0,3\)（[\d.]+m）にあり、6m 内に別の敵 enderman #301 がいる）・屋根の下へ戻った$/u);
     expect(f.bot.entity.position.x).toBeCloseTo(0.5);
   });
 
@@ -191,5 +216,48 @@ describe('EndermanCamp.collectDrops: the pearl picked up right after the kill', 
   it('several kills in one fight: the pearls picked up are summed in the line', () => {
     const kill = (id: number) => ({ ok: true, code: 'target_killed', text: `fight 済 enderman #${id} 死んだ・落とし物 ender_pearl×1・パールを 1 個拾って屋根の下へ戻った・与えた打撃 5・受けた体力 0` } as any);
     expect(chainedKills([kill(1), kill(2)])).toContain('・落とし物 ender_pearl×2・その場で拾ったパール 計 2 個・受けた体力 0');
+    const missed = { ok: true, code: 'target_killed', text: 'fight 済 enderman #3 死んだ・落とし物 ender_pearl×1・パールは拾えなかった（パールの所 (1,0,1) へ歩いて着けなかった）・屋根の下へ戻った・受けた体力 0' } as any;
+    expect(chainedKills([missed, missed])).toContain('・その場で拾ったパール 計 0 個（拾えなかった訳: パールの所 (1,0,1) へ歩いて着けなかった）');
+  });
+});
+
+describe('EndermanCamp.lineToOpen / openLine: the block between the body and an angry enderman is dug, never the roof or the floor', () => {
+  // The target angry just past the roof's edge, a two-high wall at x=2 (feet and head height) shutting every line to its body within reach.
+  function walled(extra: Record<string, string> = {}) {
+    const f = field({ '2,0,0': 'netherrack', '2,1,0': 'netherrack', ...extra });
+    f.live.position = new Vec3(3.2, 0, 0.5);
+    return f;
+  }
+  const capsStand = (f: ReturnType<typeof field>) => {
+    for (let x = -1; x <= 1; x++) for (let z = -1; z <= 1; z++) expect(f.bot.blockAt(new Vec3(x, 2, z)).boundingBox).toBe('block');
+  };
+
+  it('names one wall block beside the feet (nearest first) and digs it; the caps all stand, so the 2-high room still keeps a 2.9-tall enderman out', async () => {
+    const f = walled(), camp = new EndermanCamp(f.ctx, f.live);
+    const open = camp.lineToOpen(f.live)!;
+    expect(open).not.toBeNull();
+    expect(open.cells.length).toBeGreaterThanOrEqual(1);
+    expect(open.cells.length).toBeLessThanOrEqual(2);
+    for (const c of open.cells) { expect(c.x).toBe(2); expect(c.y).toBeGreaterThanOrEqual(0); }
+    expect(open.names.every(n => n === 'netherrack')).toBe(true);
+    expect(camp.strikePoint(f.live)).toBeNull();
+    expect(await camp.openLine(f.live)).toBe(true);
+    camp.angeredAt = Date.now();
+    expect(camp.strikePoint(f.live)).not.toBeNull();
+    expect(camp.describe(true)).toMatch(/間の netherrack を [12] マス掘って打つ線を通した/u);
+    capsStand(f);
+    // The room under the cap: floor at y=0, cap at y=2: two high, less than an enderman's 2.9.
+    expect(2 - 0).toBeLessThan(2.9);
+  });
+
+  it('never digs a block beside water or lava', () => {
+    const f = walled({ '3,0,0': 'water', '3,1,0': 'lava', '2,0,1': 'water', '2,1,1': 'water', '2,0,-1': 'water', '2,1,-1': 'water' });
+    expect(new EndermanCamp(f.ctx, f.live).lineToOpen(f.live)).toBeNull();
+  });
+
+  it('opens nothing for one in a hole below (the line runs through the floor): that is the give-up, not a dig', () => {
+    const f = field({ '2,-1,0': 'air', '2,-2,0': 'air', '2,-3,0': 'air' });
+    f.live.position = new Vec3(2.5, -3, 0.5);
+    expect(new EndermanCamp(f.ctx, f.live).lineToOpen(f.live)).toBeNull();
   });
 });
