@@ -88,3 +88,17 @@ describe('a dig limit in a wall', () => {
     for (let i = 1; i < reached.length; i++) expect(reached[i]).toBeGreaterThan(reached[i - 1]! + 0.9);
   });
 });
+
+describe('the line of a stop that has the heights put before it', () => {
+  it('keeps the reason and what to do next within 160 characters, with the height words first', async () => {
+    const thick = over(flat, box('stone', 10, 30, FLOOR, FLOOR + 6, -R - 1, R + 1));
+    const sim = makeSim(thick, { items: [PICK] });
+    // The place is given with x and z only: the body fills in the height (its words go first in the line).
+    const outcome = await drive(sim, go(ctxOf(sim), { goals: [{ x: 36, z: 0 }], canDig: ['stone'], maxDig: 3 }));
+    expect(outcome.reason).toBe('limit_dig');
+    expect(outcome.text.length).toBeLessThanOrEqual(160);
+    expect(outcome.text.startsWith('(36,0) の高さは y=')).toBe(true);
+    expect(outcome.text).toContain('go 止まった limit_dig');
+    expect(outcome.text).toContain('maxDig');
+  });
+});

@@ -66,6 +66,7 @@ describe('a go place with no height in the Nether', () => {
     const outcome = await drive(sim, go(ctxOf(sim) as never, { goals: [{ x: 13, z: 0 }], seconds: 30 }));
     expect(outcome.ok).toBe(true);
     expect(outcome.text?.startsWith(openHeightWords(13, 0))).toBe(true);
+    expect(outcome.text).toContain(`高さは決めなかったので y=${FLOOR} で止まった`);
     const p = sim.bot.entity.position;
     expect(Math.hypot(p.x - 13.5, p.z - 0.5)).toBeLessThanOrEqual(5.5);
     expect(Math.floor(p.y)).toBe(FLOOR);

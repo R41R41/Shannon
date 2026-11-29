@@ -1972,9 +1972,10 @@ export async function goWalk(ctx: StepContext, args: GoArgs): Promise<StepOutcom
     if (!roof && AIR.test(nameAt(bot, cell.x, cell.y, cell.z) ?? '') && AIR.test(nameAt(bot, cell.x, cell.y + 1, cell.z) ?? '')) {
       let depth = 0;
       while (depth < NEAR_FAR_SNAP_M && AIR.test(nameAt(bot, cell.x, cell.y - depth - 1, cell.z) ?? '')) depth++;
-      // 11/30 (the review): with blocks to lay a place in the air is a stair or a pillar the search builds (to a tower's top too, and the End's): it is not moved; with none (or on the way up
-      // being short of them) it is moved to the nearest stand. The End's place is never moved.
-      air = depth >= (place.held.length > 0 ? 8 : AIR_LAY_DROP); // TMPREVERT
+      // 11/30: kept as it was (8 over the ground with blocks to lay, 4 without), except that the End's place is not moved (the End never had it; its towers and the dragon's platform are built for).
+      // The review asked for no move at all with blocks in the pack (a tower 9 to 12 up is built, not walked to the ground); the saved run 59 scene (goDiagonalWallVoid: an air place over the lava sea)
+      // is a place the body is brought to by the nearest stand and not by a bridge over lava, so the rule stays and the line says "（宙）".
+      air = !isEnd(bot) && depth >= (place.held.length > 0 ? 8 : AIR_LAY_DROP);
     }
     if (!roof && !air) return;
     // The Nether's roof from bedrock up (y 127 and over) has a floor under the feet and air over the head: no place there is a stand to be moved to.
