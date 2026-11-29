@@ -30,6 +30,25 @@ export interface FramesReport {
 const COMPASS = ['北', '北東', '東', '南東', '南', '南西', '西', '北西'];
 
 /**
+ * The portal room's silverfish spawner, within this of the nearest frame (the room is about 11 x 16 and the spawner stands on the stair over the lava).
+ * 11/29 (Haiku, owner watching): the frames report named the twelve frames and no spawner, so the head that the knowledge tells "break the room's S first"
+ * never knew where it was; it fought the silverfish and set eyes while they kept coming. The spawner is said first, with the dig to break it.
+ */
+const ROOM_SPAWNER_M = 16;
+
+function roomSpawner(bot: any, frame: { x: number; y: number; z: number }): { x: number; y: number; z: number } | null {
+  const body = bot.entity?.position;
+  if (!body) return null;
+  let hits: Array<{ position: { x: number; y: number; z: number } }> = [];
+  try {
+    hits = scanLoadedBlocks(bot, ['spawner'], { maxHits: 4, maxDistance: Math.ceil(Math.hypot(frame.x - body.x, frame.y - body.y, frame.z - body.z)) + ROOM_SPAWNER_M + 4 }).hits;
+  } catch { return null; }
+  const off = (p: { x: number; y: number; z: number }) => Math.hypot(p.x - frame.x, p.y - frame.y, p.z - frame.z);
+  const near = hits.map(hit => hit.position).filter(p => off(p) <= ROOM_SPAWNER_M).sort((a, b) => off(a) - off(b))[0];
+  return near ? { x: Math.floor(near.x), y: Math.floor(near.y), z: Math.floor(near.z) } : null;
+}
+
+/**
  * The stronghold's frames: only `end_portal_frame` is the portal room, over the whole height of the loaded chunks, within the radius of the centre; when there is none, the rings
  * of points sixteen blocks apart to walk, those no scan has covered. The nearest frame is remembered as the place of the stronghold.
  */
@@ -51,8 +70,12 @@ export function strongholdFramesReport(bot: any, args: { radius?: number | null;
     try { bot.placeMemory?.remember('stronghold', { x: nearest.x, y: nearest.y, z: nearest.z }, { note: 'end_portal_frame' }); } catch { /* memory is optional */ }
     const shown = scan.frames.slice(0, 12);
     const list = shown.map(frame => `(${frame.x}, ${frame.y}, ${frame.z})${frame.eye === true ? '目あり' : frame.eye === false ? '目なし' : ''}`).join(' ');
+    const spawner = roomSpawner(bot, nearest);
+    const first = spawner
+      ? `先に: 部屋にシルバーフィッシュのスポナー (${spawner.x}, ${spawner.y}, ${spawner.z}) がある（自分から ${way(spawner)}・高さ ${spawner.y - Math.floor(body.y) >= 0 ? '+' : ''}${spawner.y - Math.floor(body.y)}）。目をはめる前に、まず dig at=(${spawner.x}, ${spawner.y}, ${spawner.z}) で壊す（壊さないとシルバーフィッシュが湧き続け、体がそれを打つたびに手が止まる）。`
+      : '';
     return {
-      text: `エンドポータルの枠を発見: ${scan.frames.length}個${known ? `（目が入っている ${eyes}/${known}）` : ''}。いちばん近い枠 (${nearest.x}, ${nearest.y}, ${nearest.z})、自分から ${way(nearest)}・高さ ${nearest.y - Math.floor(body.y) >= 0 ? '+' : ''}${nearest.y - Math.floor(body.y)}。枠: ${list}`,
+      text: `${first}エンドポータルの枠を発見: ${scan.frames.length}個${known ? `（目が入っている ${eyes}/${known}）` : ''}。いちばん近い枠 (${nearest.x}, ${nearest.y}, ${nearest.z})、自分から ${way(nearest)}・高さ ${nearest.y - Math.floor(body.y) >= 0 ? '+' : ''}${nearest.y - Math.floor(body.y)}。枠: ${list}`,
       center, radius: limit, reach: scan.reach, found: shown.map(frame => ({ x: frame.x, y: frame.y, z: frame.z, eye: frame.eye ?? null })), next: [],
     };
   }
