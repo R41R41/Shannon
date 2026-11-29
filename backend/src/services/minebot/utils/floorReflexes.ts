@@ -70,6 +70,7 @@ const SPAWNER_QUICK_MS = 500;
 const SPAWNER_QUICK_CUTS = 3;
 const SPAWNER_TRIES = 3;
 const SPAWNER_GIVE_UP_MS = 30_000;
+const SPAWNER_GIVE_UP_LONG_MS = 600_000;
 const FORT_TIMEOUT_MS = 75_000;
 const FORT_GAP_MS = 20_000;
 const FORT_AFTER_MS = 3_000;
@@ -271,7 +272,7 @@ export interface FloorState {
   /** r10: the clock the floor runs on (a test's), for `reflexHeld`. */
   clock?: () => number;
   /** 11/30: the body's own break of a silverfish spawner: running now, when it began, the next look, cuts within its first half second, tries at this spawner. */
-  spawner?: { running: boolean; since: number; nextAt: number; checkAt: number; quickCuts: number; tries: number };
+  spawner?: { running: boolean; since: number; nextAt: number; checkAt: number; quickCuts: number; tries: number; giveUps?: number };
   /** The kind of the last stand that failed: the next one tries another way. */
   lastStandFailed?: LastStand['kind'];
   /** When the floor's own digs down (the cover's and the last stand's) were begun, for ESCAPE_DIGS_MAX in ESCAPE_DIG_WINDOW_MS. */
@@ -4327,7 +4328,7 @@ export function installFloorReflexes(bot: FloorBody, config: FloorConfig = floor
       const done = result as { success?: boolean; failureType?: string; result?: string } | undefined;
       const cut = done?.failureType === 'interrupted' || control.signal.aborted;
       const lived = now() - mem.since;
-      if (done?.success) { mem.quickCuts = 0; mem.tries = 0; mem.nextAt = now() + 1000; }
+      if (done?.success) { mem.quickCuts = 0; mem.tries = 0; mem.giveUps = 0; mem.nextAt = now() + 1000; }
       else {
         if (cut && lived <= SPAWNER_QUICK_MS) mem.quickCuts++;
         mem.nextAt = now() + (cut ? 1500 : 3000);
@@ -4336,7 +4337,9 @@ export function installFloorReflexes(bot: FloorBody, config: FloorConfig = floor
             ? `銀魚のスポナーを壊しに入ったが、始めてすぐ ${SPAWNER_QUICK_CUTS} 回止められた（近づいた銀魚への反射・体力の低下・別の反射が先に動いた）。体は自分では続けない。先に近くの銀魚を片づけるか体力を戻してから、break_spawner の手でもう一度`
             : `銀魚のスポナーを ${SPAWNER_TRIES} 回掘ろうとしたが壊れなかった（最後: ${String(done?.result ?? '').slice(0, 80)}）。体は自分では続けない。別の立ち位置か道具を頭が考える`;
           try { ledger.note('spawner', why, 'failed'); } catch { /* a report must not change what the reflex did */ }
-          mem.quickCuts = 0; mem.tries = 0; mem.nextAt = now() + SPAWNER_GIVE_UP_MS;
+          // The second give-up is the last for ten minutes: a break that cannot be made must not cut the head's acts every half minute.
+          mem.giveUps = (mem.giveUps ?? 0) + 1;
+          mem.quickCuts = 0; mem.tries = 0; mem.nextAt = now() + (mem.giveUps >= 2 ? SPAWNER_GIVE_UP_LONG_MS : SPAWNER_GIVE_UP_MS);
         }
       }
       handle.detail = String(done?.result ?? (cut ? 'スポナーを壊す途中で止められた' : 'スポナーを壊せなかった')).slice(0, 200);
