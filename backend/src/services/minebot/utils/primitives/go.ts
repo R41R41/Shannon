@@ -49,7 +49,7 @@ import { equipToHandVerified } from '../equipVerified.js';
 import { shoreControls } from '../shoreExit.js';
 import { searchWeight, weightedGoal } from '../goSearchWeight.js';
 import { lastNodeWithin, lastSteadyNode, stretchBy } from '../goBudget.js';
-import { dropFoeCost, edgeStepCost, EDGE_FOE_M, foesOf, foeWithin } from '../goStepCosts.js';
+import { dropFoeCost, EDGE_COST, EDGE_COST_HOLE_NETHER, edgeStepCost, EDGE_FOE_M, foesOf, foeWithin } from '../goStepCosts.js';
 import { isThreatEntity } from '../hostileMobHints.js';
 import { AROUND_XZ_M, filledHeightWords, NETHER_ROOF_Y, openHeightWords, pickNearbyStand } from '../goHeights.js';
 
@@ -931,7 +931,7 @@ export function goMovements(bot: any, args: Required<Pick<GoArgs, 'maxDrop' | 'w
     if (!stepCosts) return 0;
     const key = `${move.x},${move.y},${move.z}`;
     let edge = stepCosts.edges.get(key);
-    if (edge === undefined) { edge = edgeStepCost(read, move.x, move.y, move.z, foeWithin(stepCosts.hostile, move.x, move.y, move.z, EDGE_FOE_M)); stepCosts.edges.set(key, edge); }
+    if (edge === undefined) { edge = edgeStepCost(read, move.x, move.y, move.z, foeWithin(stepCosts.hostile, move.x, move.y, move.z, EDGE_FOE_M), nether ? EDGE_COST_HOLE_NETHER : EDGE_COST); stepCosts.edges.set(key, edge); }
     return edge + dropFoeCost(node, move, stepCosts.strong);
   };
   const getNeighbors = movements.getNeighbors.bind(movements);
@@ -2846,7 +2846,7 @@ export async function goWalk(ctx: StepContext, args: GoArgs): Promise<StepOutcom
       // x and z only, whose best point on a timeout was 38 down); a near one, or any other dimension, is the ground that is loaded toward it.
       // 11/30: a place farther than 30 m is searched with the guess weighted by 1.5 (utils/goSearchWeight), unless a hostile is within 20 m (an escape or a fight keeps the plain search).
       const calmWalk = (() => { try { if (isEnd(bot)) return false; return foesOf(Object.values(bot.entities ?? {}), bot.entity.position, 20, (entity: any) => isThreatEntity(entity, undefined, Date.now(), bot)).hostile.length === 0; } catch { return true; } })();
-      const legGoal = weightedGoal(unloaded && (leg.final || !netherOf(bot)) ? new goals.GoalNearXZ(aim.x, aim.z, 3) : leg.final ? finalGoal : leg.goal, searchWeight(distanceTo(bot, aim), calmWalk));
+      const legGoal = weightedGoal(unloaded && (leg.final || !netherOf(bot)) ? new goals.GoalNearXZ(aim.x, aim.z, 3) : leg.final ? finalGoal : leg.goal, searchWeight(distanceTo(bot, aim), calmWalk, !!netherOf(bot)));
       const movements = movementsFor();
       useMovements(movements);
       state.veto = null;

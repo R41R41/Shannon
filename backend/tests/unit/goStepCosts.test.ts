@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { makeSim, type Ground } from '../helpers/physicsBody.js';
-import { DROP_FOE_BASE_COST, DROP_FOE_PER_CELL, dropFoeCost, EDGE_COST, EDGE_COST_FOE, edgeStepCost, FRAME_TOP_COST, foesOf, foeWithin, type Foe } from '../../src/services/minebot/utils/goStepCosts.js';
+import { DROP_FOE_BASE_COST, DROP_FOE_PER_CELL, dropFoeCost, EDGE_COST, EDGE_COST_FOE, EDGE_COST_HOLE_NETHER, edgeStepCost, FRAME_TOP_COST, foesOf, foeWithin, type Foe } from '../../src/services/minebot/utils/goStepCosts.js';
 import { digRuleOf, goMovements, type GoState } from '../../src/services/minebot/utils/primitives/go.js';
 
 // 11/30: the step costs for the 11/29 shoot's two deaths at an edge: the portal room (the body on the frames' ring pushed into lava by silverfish) and death 2 (ten cells down beside a hoglin).
@@ -24,6 +24,17 @@ describe('edgeStepCost', () => {
     const hole = (depth: number): Ground => (x, y, z) => (x === 1 && z === 0 && y >= FLOOR - depth ? 'air' : flat(x, y, z));
     expect(edgeStepCost(hole(3), 0, FLOOR, 0, false)).toBe(EDGE_COST);
     expect(edgeStepCost(hole(2), 0, FLOOR, 0, false)).toBe(0);
+  });
+  it('a calm Nether walk pays EDGE_COST_HOLE_NETHER (2) for a hole beside, still EDGE_COST for lava below, and the dearer of the two when a cell has both; a hostile near makes both 12', () => {
+    const hole: Ground = (x, y, z) => (x === 1 && z === 0 && y >= FLOOR - 3 ? 'air' : flat(x, y, z));
+    const both: Ground = (x, y, z) => (x === -1 && z === 0 && y < FLOOR ? 'lava' : hole(x, y, z));
+    expect(EDGE_COST_HOLE_NETHER).toBe(2);
+    expect(edgeStepCost(hole, 0, FLOOR, 0, false, EDGE_COST_HOLE_NETHER)).toBe(2);
+    expect(edgeStepCost(hole, 0, FLOOR, 0, false)).toBe(EDGE_COST);
+    expect(edgeStepCost(hole, 0, FLOOR, 0, true, EDGE_COST_HOLE_NETHER)).toBe(EDGE_COST_FOE);
+    const pool: Ground = (x, y, z) => (x === 1 && z === 0 && y < FLOOR ? 'lava' : flat(x, y, z));
+    expect(edgeStepCost(pool, 0, FLOOR, 0, false, EDGE_COST_HOLE_NETHER)).toBe(EDGE_COST);
+    expect(edgeStepCost(both, 0, FLOOR, 0, false, EDGE_COST_HOLE_NETHER)).toBe(EDGE_COST);
   });
   it('the top of an end portal frame costs 30, whatever is beside it', () => {
     const frame: Ground = (x, y, z) => (x === 0 && z === 0 && y === FLOOR - 1 ? 'end_portal_frame' : flat(x, y, z));

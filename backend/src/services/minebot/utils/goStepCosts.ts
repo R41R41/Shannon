@@ -28,22 +28,32 @@ const OPEN = /^(?:air|cave_air|void_air)$/u;
 const NO_FLOOR = /^(?:air|cave_air|void_air|lava|water|bubble_column|kelp|kelp_plant|seagrass|tall_seagrass)$/u;
 const open = (name: string | null) => name !== null && OPEN.test(name);
 
+/**
+ * 11/30 (fix1130-gofar, the Nether's near moves): a cell beside a hole costs `holeCost` (EDGE_COST unless the caller says otherwise); a cell beside lava below the feet and the frames' top keep their own costs. On the saved Nether world
+ * (207 near moves of 8 to 30 m) the cost on every cell beside a hole made the search 1.9 times as large as before the edge costs, for 4.9 times the slowest tenth: the Nether's caverns are open at the side of most cells. The
+ * caller passes EDGE_COST_HOLE_NETHER for a calm walk there. With a hostile within EDGE_FOE_M both kinds cost EDGE_COST_FOE, as before.
+ */
+export const EDGE_COST_HOLE_NETHER = 2;
+
 /** What a step that ends with its feet at (x, y, z) costs for the edge it is on (0 when it is on none). `foeNear`: a hostile is within EDGE_FOE_M of the cell. */
-export function edgeStepCost(read: Reader, x: number, y: number, z: number, foeNear: boolean): number {
+export function edgeStepCost(read: Reader, x: number, y: number, z: number, foeNear: boolean, holeCost = EDGE_COST): number {
   const floor = read(x, y - 1, z);
   if (floor === null) return 0;
   if (floor === 'end_portal_frame') return FRAME_TOP_COST;
   if (NO_FLOOR.test(floor)) return 0;
+  let cost = 0;
   for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as const) {
     const nx = x + dx, nz = z + dz;
     // Lava under the neighbour's feet level (its floor and the two under it).
-    for (let down = 1; down <= EDGE_PIT_DEPTH; down++) if (read(nx, y - down, nz) === 'lava') return foeNear ? EDGE_COST_FOE : EDGE_COST;
+    let lava = false;
+    for (let down = 1; down <= EDGE_PIT_DEPTH && !lava; down++) lava = read(nx, y - down, nz) === 'lava';
+    if (lava) { cost = Math.max(cost, foeNear ? EDGE_COST_FOE : EDGE_COST); continue; }
     // A hole: the neighbour's feet cell and the cells under it, EDGE_PIT_DEPTH of them, open.
     let hole = open(read(nx, y, nz));
     for (let down = 1; hole && down <= EDGE_PIT_DEPTH; down++) hole = open(read(nx, y - down, nz));
-    if (hole) return foeNear ? EDGE_COST_FOE : EDGE_COST;
+    if (hole) cost = Math.max(cost, foeNear ? EDGE_COST_FOE : holeCost);
   }
-  return 0;
+  return cost;
 }
 
 /** The creatures of `entities` that count as foes for a step's cost, within `range` of `from`: the listed hostile ones (`isThreat`) and the dangerous ones named in STRONG_FOES. */

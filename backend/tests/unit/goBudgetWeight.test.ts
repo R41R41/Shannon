@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { lastNodeWithin, STRETCH_CELLS, stretchBy, stretchMax } from '../../src/services/minebot/utils/goBudget.js';
-import { FAR_WEIGHT, searchWeight, WEIGHT_FAR_M, weightedGoal } from '../../src/services/minebot/utils/goSearchWeight.js';
+import { FAR_WEIGHT, NETHER_NEAR_WEIGHT, searchWeight, WEIGHT_FAR_M, weightedGoal } from '../../src/services/minebot/utils/goSearchWeight.js';
 import { shoreControls, SHORE_M } from '../../src/services/minebot/utils/shoreExit.js';
 
 // 11/30: 25 gos stopped at their dig or place limit in the 11/29 shoot (938 s). The shortfalls that could be read (13): 1, 3, 3, 7, 8, 2, 1, 9, 1, 1, 9, 6, 1 (limits 40 to 120; 11 of them 8 or fewer).
@@ -42,6 +42,14 @@ describe('the far weight', () => {
     expect(searchWeight(30, true)).toBe(1);
     expect(searchWeight(80, false)).toBe(1);
     expect(FAR_WEIGHT).toBe(1.5);
+  });
+  it('in the Nether the weight is the same at any distance, for a calm walk only', () => {
+    expect(NETHER_NEAR_WEIGHT).toBe(1.5);
+    expect(searchWeight(8, true, true)).toBe(NETHER_NEAR_WEIGHT);
+    expect(searchWeight(30, true, true)).toBe(NETHER_NEAR_WEIGHT);
+    expect(searchWeight(80, true, true)).toBe(NETHER_NEAR_WEIGHT);
+    expect(searchWeight(8, false, true)).toBe(1);
+    expect(searchWeight(8, true, false)).toBe(1);
   });
   it('multiplies the guess and nothing else; weight 1 is the goal itself', () => {
     const weighted = weightedGoal(goal, 1.5);
