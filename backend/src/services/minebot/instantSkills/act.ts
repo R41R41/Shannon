@@ -31,7 +31,7 @@ import { mendWait } from '../utils/primitives/mendWait.js';
 import { pickup } from '../utils/primitives/pickup.js';
 import { shoot } from '../utils/primitives/shoot.js';
 import { pillarUp } from '../utils/primitives/pillarUp.js';
-import { go, goProblem } from '../utils/primitives/go.js';
+import { go, goProblem, type GoPlace } from '../utils/primitives/go.js';
 import { vertical } from '../utils/primitives/vertical.js';
 import { obsidian, obsidianProblem, OBSIDIAN_DEFAULTS, OBSIDIAN_LIMITS } from '../utils/primitives/obsidian.js';
 import { OBSIDIAN_RECOVERY_MS } from '../utils/obsidianContract.js';
@@ -196,7 +196,7 @@ const DESCRIPTION = '体に小さな手を最大12個まとめて頼む。体は
   + 'bed_burst(at:[foot,head],target:#id,count:1〜5,seconds:1〜60) は頭が施工し選んだ配置で、今のphase2→3進入またはphase3内に短く設置起爆し、竜が座った直後（phase5〜7、頭が向きを変え終えるまでの数秒）も同じ立場から続ける。次の着地は待たず、配置・移動・退避・剣切替は別の手。rel:true・repeat併用不可。爆発確認数を返し、使用だけで討伐としない。'
   + 'bed_reserve(count:1〜10 省略5,seconds:10〜150 省略120) はベッド爆破の予約。頭は座標を渡さず、使うと決めて任せる。体は予約の間ずっと竜の降りる進入（phase2）を見張り、降り始めたら自分で配置を読み、立ち位置まで間に合うか・着地した竜の翼や首が届く所を通らないかを数え、行けるなら歩いて黒曜石の遮蔽を置きベッドを撃ち、待っていた所へ戻る。間に合わない降下は見送って次を待つ。撃った回数・見送った理由・竜の体力の減りを返す。on:false で予約を取り消す。repeat併用不可。'
   + 'vertical: 縦に長く下る・上る。dir(down/up)・shape(stairs=階段 toward 必須 / shaft=真下の縦穴 down だけ / pillar=足の下に置いて真上 up だけ)・toY(足の y)・canDig(必須)・maxDig・canPlace・maxPlace・liquid(stop/seal/seal_water)・range・seconds。体は道探しをせず一段ずつ掘る・置く・歩くだけで、止まる時は「vertical 止まった <code>」の行と進んだ段数を返す。'
-  + 'go: 行き先（to か goals）へ体が道を引いて着くまで行く。canDig の物だけ掘り・canPlace の物（持っている物）だけ置き、溶岩・火・マグマ・サボテンは避ける。canDig で石を掘るとツルハシがすり減る（木 59・石 131 回で壊れる）ので、行き先の無い go に canDig stone を付けない。掘った go の行はツルハシの残りを返す。止まる時は「go 止まった <code>」の行で理由を返す。'
+  + 'go: 行き先（to か goals）へ体が道を引いて着くまで行く。行き先の高さが分からない・決めなくてよい時は y を省いて x と z だけ書くと、体がその場所で今の高さに一番近い立てる高さに合わせる。canDig の物だけ掘り・canPlace の物（持っている物）だけ置き、溶岩・火・マグマ・サボテンは避ける。canDig で石を掘るとツルハシがすり減る（木 59・石 131 回で壊れる）ので、行き先の無い go に canDig stone を付けない。掘った go の行はツルハシの残りを返す。止まる時は「go 止まった <code>」の行で理由を返す。'
   + 'obsidian: 挙げた溶岩の源（at、1〜24）を水で固めて掘り、水を汲み戻す。同じ高さでつながった溜まりは一括注水し、固まった面から続けて掘る。下が溶岩なら水で覆う（count 省略は重複を除いた at の数、seconds 5〜300・既定90、canPlace・maxPlace）。'
   + 'portal: at（枠の内側の左下）と axis（x か z）の枠 10 個を組み、火打ち金で点け、enter なら入る（足場は canPlace の物）。止まる時は「<手> 止まった <code>」の行で理由を返す。'
   + 'fight: 挙げた相手 target を戦い（stance=flee なら range m 離れるまで逃げ）、狙い・間合い・盾・クリティカル・低体力で食べる/退くは体がこなす。反射が優先。'
@@ -244,6 +244,18 @@ function cellOf(ctx: StepContext, hand: ActHand, spec: unknown): Cell | null {
     return { x: ctx.base.x + Math.round(value.x ?? 0), y: ctx.base.y + Math.round(value.y ?? 0), z: ctx.base.z + Math.round(value.z ?? 0) };
   }
   return resolvePosition(ctx, spec as PositionSpec);
+}
+/**
+ * 11/29: a place of a go, where the height may be left out: x and z alone (absolute, not `rel`) are a place whose height the go fills (utils/primitives/go
+ * `fillGoHeights`: the cell one stands in nearest the body's height in that column). Anything else is read as `cellOf` reads it.
+ */
+function goPlaceOf(ctx: StepContext, hand: ActHand, spec: unknown): GoPlace | null {
+  if (spec && typeof spec === 'object' && !hand.rel) {
+    const value = spec as { x?: unknown; y?: unknown; z?: unknown; front?: unknown; right?: unknown; up?: unknown };
+    if (value.y === undefined && typeof value.x === 'number' && Number.isFinite(value.x) && typeof value.z === 'number' && Number.isFinite(value.z)
+      && [value.front, value.right, value.up].every(v => v === undefined)) return { x: Math.floor(value.x), z: Math.floor(value.z) };
+  }
+  return cellOf(ctx, hand, spec);
 }
 function cellsOf(ctx: StepContext, hand: ActHand, specs: unknown[] | undefined): Cell[] | null {
   const cells: Cell[] = [];
@@ -330,9 +342,9 @@ async function runHand(ctx: StepContext, hand: ActHand, earlier: readonly ActHan
     }
     case 'go': {
       // Where to go is the planner's, as cells; the way (what to tread, dig, lay, and drawing it again) is the body's (utils/primitives/go).
-      const problem = goProblem(hand as Record<string, unknown>, spec => cellOf(ctx, hand, spec) !== null);
+      const problem = goProblem(hand as Record<string, unknown>, spec => goPlaceOf(ctx, hand, spec) !== null);
       if (problem) return bad(`go: ${problem}`);
-      const goals = (hand.goals ?? [hand.to]).map(spec => cellOf(ctx, hand, spec)!);
+      const goals = (hand.goals ?? [hand.to]).map(spec => goPlaceOf(ctx, hand, spec)!);
       return go(ctx, { goals, range: hand.range, canDig: hand.canDig, canPlace: hand.canPlace, maxDrop: hand.maxDrop, waterOk: hand.waterOk, seconds: hand.seconds,
         maxDig: hand.maxDig, maxPlace: hand.maxPlace, sprint: hand.sprint ?? 'auto' });
     }

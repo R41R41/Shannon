@@ -1304,7 +1304,45 @@ function besidePortals(bot: any, args: GoArgs): { args: GoArgs; said: string } {
   return said.length ? { args: { ...args, goals: moved }, said: said.join('。') } : { args, said: '' };
 }
 
-export async function go(ctx: StepContext, args: GoArgs): Promise<StepOutcome> {
+/** A place of a go as the planner may write it: the height (`y`) may be left out when x and z are enough (11/29, the owner: a go refused for a filled or open cell). */
+export interface GoPlace { x: number; y?: number; z: number }
+/** How far up and down the column a place without a height is looked for a cell one stands in (beyond it, the top of the ground). */
+export const COLUMN_STAND_REACH = 64;
+/**
+ * 11/29: the height of a place given without one. In the column (x, z): the cell whose feet and head cells are open, with a floor under it (not water), and nothing at the
+ * feet that `hazardAtFeet` names, nearest the body's own height (the one above first when two are as near). A column with no such cell in reach, or not loaded: the top of the
+ * ground (`surfaceY`); when that is not known either, the body's own height (the go's own checks then say what is there).
+ */
+export function columnStandY(bot: any, x: number, z: number, nearY: number): { y: number; how: 'stand' | 'surface' | 'here' } {
+  try {
+    const read = bodyReader(bot);
+    for (let d = 0; d <= COLUMN_STAND_REACH; d++) {
+      for (const y of d === 0 ? [nearY] : [nearY + d, nearY - d]) {
+        if (!standable(read, x, y, z) || isWaterName(nameAt(bot, x, y, z)) || hazardAtFeet(bot, x, y, z)) continue;
+        return { y, how: 'stand' };
+      }
+    }
+  } catch { /* the column is not read: the ground's top below */ }
+  const ground = surfaceY(bot, x, z);
+  return ground !== null ? { y: ground, how: 'surface' } : { y: nearY, how: 'here' };
+}
+/** The go's places with every left-out height filled (`columnStandY`), and the words that say so (empty when every place had its height). */
+export function fillGoHeights(bot: any, goals: GoPlace[]): { goals: Cell[]; said: string } {
+  const said: string[] = [];
+  const nearY = feetCell(bot)?.y ?? Math.floor(bot.entity?.position?.y ?? 64);
+  const filled = goals.map(place => {
+    if (typeof place.y === 'number' && Number.isFinite(place.y)) return place as Cell;
+    const x = Math.floor(place.x), z = Math.floor(place.z);
+    const { y, how } = columnStandY(bot, x, z, nearY);
+    said.push(`(${x},${z}) の高さは y=${y} に補った${how === 'stand' ? '' : how === 'surface' ? '（立てる所が近くに無いので地表の高さ）' : '（その列が読めないので今の高さ）'}`);
+    return { x, y, z };
+  });
+  return { goals: filled, said: said.join('。') };
+}
+
+export async function go(ctx: StepContext, input: Omit<GoArgs, 'goals'> & { goals: GoPlace[] }): Promise<StepOutcome> {
+  const heights = input.goals?.some(place => typeof place.y !== 'number') ? fillGoHeights(ctx.bot, input.goals) : null;
+  const args: GoArgs = heights ? { ...input, goals: heights.goals } : input as GoArgs;
   const { args: moved, said } = besidePortals(ctx.bot, args);
   const startedAt = feetCell(ctx.bot);
   // A drop above the plain ones (maxDrop over BIG_DROP_PLAIN_MAX) is for the End with the water-bucket clutch ready: when it is not, the go says what is missing and what else there is, and does not start.
@@ -1314,7 +1352,7 @@ export async function go(ctx: StepContext, args: GoArgs): Promise<StepOutcome> {
   if (big) {
     const ready = bigDropReadiness(ctx.bot, () => dragonHazards(ctx.bot).length);
     if (!ready.ok) {
-      return stopped(ctx.bot, 'drop_not_ready', `maxDrop ${askedDrop} で降りない。欠けた条件: ${ready.missing.join('・')}。降り方は 3 つ: 掘って降りる（canDig で縦に掘る）・足場を逆にたどる（来た道を戻る）・待つ（条件がそろうまで）。maxDrop ${BIG_DROP_PLAIN_MAX} 以下の go は今まで通り`, startedAt ?? undefined);
+      return stopped(ctx.bot, 'drop_not_ready', `${heights?.said ? `${heights.said}。` : ''}maxDrop ${askedDrop} で降りない。欠けた条件: ${ready.missing.join('・')}。降り方は 3 つ: 掘って降りる（canDig で縦に掘る）・足場を逆にたどる（来た道を戻る）・待つ（条件がそろうまで）。maxDrop ${BIG_DROP_PLAIN_MAX} 以下の go は今まで通り`, startedAt ?? undefined);
     }
   }
   // 11/29: a long stretch of water on the way (the sea, a big lake) is rowed across in a boat by the server-side MOD; the walk below goes on from the far shore.
@@ -1327,7 +1365,7 @@ export async function go(ctx: StepContext, args: GoArgs): Promise<StepOutcome> {
   let outcome: StepOutcome;
   try { outcome = await goOnce(ctx, moved); } finally { unhookSprintSwim(); }
   if (outcome.ok) noteRouteStops(ctx.bot, startedAt, outcome);
-  let text = [outcome.text, boat?.said, takeSprintSwimWords(actionHost), takeFlowFloorWords(actionHost), said].filter(Boolean).join('。');
+  let text = [outcome.text, boat?.said, takeSprintSwimWords(actionHost), takeFlowFloorWords(actionHost), said, heights?.said].filter(Boolean).join('。');
   if (big && outcome.ok) {
     const landed = feetCell(ctx.bot);
     if (startedAt && landed && startedAt.y - landed.y > BIG_DROP_PLAIN_MAX) text += `。着水で止まる見込みで降りた（落差 ${startedAt.y - landed.y}・体力 ${Math.round(health * 10) / 10}→${Math.round((ctx.bot.health ?? 0) * 10) / 10}）`;
