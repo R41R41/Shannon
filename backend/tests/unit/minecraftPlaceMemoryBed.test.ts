@@ -24,6 +24,8 @@ describe('the respawn bed in the place memory', () => {
     const { bot } = body();
     bot.placeMemory.noteBedLeft({ x: 5, y: 64, z: 2 }, 'respawn', 'gate');
     expect(respawnOf(bot)).toMatchObject({ kind: 'bed', position: { x: 5, y: 64, z: 2 }, note: RESPAWN_KEPT_GATE_NOTE });
+    expect(Object.values(bot.placeMemory.digest(10)).join(' ')).toContain('拾わない');
+    bot.placeMemory.focus = 'dragon';
     expect(bot.placeMemory.digest(10).respawn).toContain('拾わない');
   });
 

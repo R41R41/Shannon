@@ -29,7 +29,7 @@ function sleeper(options: { dimension?: string; portalAt?: Vec3 | null; framesAt
     entity: { position: new Vec3(0.5, 64, 0.5), yaw: 0 }, entities: options.zombieAt ? { 9: { name: 'zombie', position: options.zombieAt } } : {},
     time: { timeOfDay: 14000 }, game: { dimension: options.dimension ?? 'minecraft:overworld' },
     isSleeping: false, isABed: (block: any) => block?.name?.endsWith('_bed'),
-    registry: { blocksByName: { nether_portal: { id: PORTAL_ID }, end_portal_frame: { id: PORTAL_ID + 1 } } },
+    registry: { blocksByName: { nether_portal: { id: PORTAL_ID }, end_portal_frame: { id: PORTAL_ID + 1 } }, entitiesByName: { zombie: { type: 'hostile' } } },
     inventory: { items: () => inventory },
     placeMemory: { noteBedLeft, recall: (kind?: string) => (options.remembered ?? []).filter(place => place.kind === kind).map(place => ({ position: place.at })) },
     blockAt: (pos: Vec3) => { const p = pos.floored(); if (bedPlaced && p.equals(bedAt)) return { name: 'red_bed', boundingBox: 'block', position: p };
