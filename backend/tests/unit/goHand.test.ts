@@ -181,9 +181,11 @@ describe('go: across a gap (canPlace)', () => {
     expect(there.text.length).toBeLessThanOrEqual(160);
   });
 
-  it('stops at its limit of blocks before it lays one (limit_place)', async () => {
-    const sim = makeSim(canyon, { items: stacks(COBBLE(8)) });
-    const outcome = await drive(sim, run(sim, { canPlace: ['cobblestone'], maxPlace: 2 }));
+  // 11/30 (B1): a way a few cells over the limit is walked with it widened; a canyon far wider than the limit still stops at it.
+  it('stops at its limit of blocks before it lays one (limit_place) when the way is far over it', async () => {
+    const wide = over(flat, box('air', 2, 24, 58, FLOOR - 1, -R - 1, R + 1));
+    const sim = makeSim(wide, { items: stacks(COBBLE(40)) });
+    const outcome = await drive(sim, run(sim, { canPlace: ['cobblestone'], maxPlace: 2 }, goal(28, FLOOR, 0)));
     expect(outcome.reason).toBe('limit_place');
     expect(outcome.text).toContain('go 止まった limit_place:');
     // end1108h32 S9: without waterOk the stop names the swim first (39 were laid over a lake and the stop said only to raise maxPlace).

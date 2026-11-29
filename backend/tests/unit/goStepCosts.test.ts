@@ -74,12 +74,12 @@ describe('the go\'s movements add these once to a move', () => {
   it('a step onto the row beside the lava channel costs more than the same step one row off; with a hostile within 12, more again', () => {
     const sim = makeSim(channel, { start: [0.5, FLOOR, 5.5] });
     const plain = goMovements(sim.bot, args(), digRuleOf(sim.bot.registry, []), [], state());
-    const costs = costsFrom(plain, { x: 5, y: FLOOR, z: 3 });
-    const edge = costs.get(`5,${FLOOR},2`)!, off = costs.get(`5,${FLOOR},4`)!;
+    const costs = costsFrom(plain, { x: 5, y: FLOOR, z: 2 });
+    const edge = costs.get(`5,${FLOOR},1`)!, off = costs.get(`5,${FLOOR},3`)!;
     expect(edge - off).toBeGreaterThanOrEqual(EDGE_COST - 1e-9);
     sim.bot.entities = { 1: { id: 1, name: 'zombie', type: 'hostile', position: { x: 8, y: FLOOR, z: 6 } } } as never;
     const foe = goMovements(sim.bot, args(), digRuleOf(sim.bot.registry, []), [], state());
-    const foeEdge = costsFrom(foe, { x: 5, y: FLOOR, z: 3 }).get(`5,${FLOOR},2`)!;
+    const foeEdge = costsFrom(foe, { x: 5, y: FLOOR, z: 2 }).get(`5,${FLOOR},1`)!;
     expect(foeEdge - edge).toBeGreaterThanOrEqual(EDGE_COST_FOE - EDGE_COST - 1e-9);
   });
   it('a drop of 4 landing next to a hoglin costs more than the same drop with none about', () => {

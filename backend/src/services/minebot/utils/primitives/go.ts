@@ -2295,15 +2295,16 @@ export async function goWalk(ctx: StepContext, args: GoArgs): Promise<StepOutcom
    */
   const placeMore = (hint: string): string => limits.waterOk ? hint : `水・谷を渡るなら waterOk で下りて泳ぐ（橋は 1 秒に 1 個で遅い）。陸なら ${hint}`;
   /** The cells a route breaks and fills against what is left of the limits: the stop, or null. A route over the limit is not begun. */
-  const budgetOf = (digs: number, places: number): { code: string; text: string } | null => {
+  const budgetOf = (digs: number, places: number, complete = true): { code: string; text: string } | null => {
     // 11/30: a way only a few cells over a limit (8 or fewer, or a quarter of the limit) is walked, the limit widened here and said in the line (the 11/29 shoot: 11 of 13 readable shortfalls were that small).
+    // Only a way that is complete counts: a part of a way (a search that ran out) is over the limit by less than the whole of it, and widening for each part walks a wall's whole depth.
     const digShort = state.dug + digs - limits.maxDig;
-    if (digShort > 0) {
+    if (complete && digShort > 0) {
       const by = stretchBy(digShort, original.dig, stretched.dig);
       if (by > 0) { limits.maxDig += by; stretched.dig += by; blackBoxOf(host)?.note('limit_stretched', { kind: 'dig', by, now: limits.maxDig }); }
     }
     const placeShort = state.placed + places - limits.maxPlace;
-    if (placeShort > 0) {
+    if (complete && placeShort > 0) {
       const by = stretchBy(placeShort, original.place, stretched.place);
       if (by > 0) { limits.maxPlace += by; stretched.place += by; blackBoxOf(host)?.note('limit_stretched', { kind: 'place', by, now: limits.maxPlace }); }
     }
@@ -2313,14 +2314,17 @@ export async function goWalk(ctx: StepContext, args: GoArgs): Promise<StepOutcom
   };
   /** A look at the route the executor is given (its own drawing, not ours): over the limit, it is stopped before it digs. */
   let lastRoute: Cell[] = [];
+  /** The nodes of the route the executor was last given (with their digs and lays: what a limit's stop walks to). */
+  let lastRouteNodes: any[] = [];
   /** How many routes the executor has been given (11/30: a walk handed to the standard search after a time-out that sees none was held by the search, not by the ground). */
   let routesSeen = 0;
-  const watchRoute = (route: any[]) => {
+  const watchRoute = (route: any[], status?: string) => {
     routesSeen++;
+    lastRouteNodes = route;
     lastRoute = route.slice(0, 32).map(node => nodeCell(node));
     let digs = 0, places = 0;
     for (const node of route) { digs += node?.toBreak?.length ?? 0; places += node?.toPlace?.length ?? 0; }
-    state.veto = budgetOf(digs, places);
+    state.veto = budgetOf(digs, places, status === undefined || status === 'success');
     if (state.veto) { try { nav.setGoal?.(null); } catch { /* stopped below */ } }
   };
   /** Whether a dig limit is told as "vertical up first" (see goPlannedWith; under the ground, far from a place at the surface, rock is slow); `near` is read when it is asked, and a failed read is "no". */
@@ -2333,6 +2337,22 @@ export async function goWalk(ctx: StepContext, args: GoArgs): Promise<StepOutcom
   const notes: WayNotes = { opened: [], leaves: 0 };
   // Work that holds the body still on purpose: its own dig or climb, or the executor digging or laying, as long as something has been dug or laid in the last 5 s.
   const busy = () => manualBusy || ((!!nav.isMining?.() || !!nav.isBuilding?.()) && Date.now() - lastWork < 5000);
+
+  /**
+   * 11/30: a way over a dig or place limit is walked as far as the limit reaches (the last node of `nodes` within what is left), then the go stops with the limit's line: the part walked is not lost, and
+   * the head sends the go again with the number the line names. The words said of it; empty when the body did not go (no node within the limit, under 2 m nearer the place, or no time).
+   */
+  const walkWithinBudget = async (nodes: any[]): Promise<string> => {
+    const part = lastNodeWithin(nodes, state.dug, state.placed, limits.maxDig, limits.maxPlace);
+    if (part < 0 || ctx.stop?.aborted === true || timeLeft() < 1000) return '';
+    const stopAt = nodeCell(nodes[part]);
+    const goalNow = near();
+    if (distanceTo(bot, goalNow) - Math.hypot(stopAt.x - goalNow.x, stopAt.y - goalNow.y, stopAt.z - goalNow.z) < 2) return '';
+    state.veto = null; state.redraws++;
+    await timed('walkMs', () => goWith(ctx, new goals.GoalBlock(stopAt.x, stopAt.y, stopAt.z), timeLeft(), notes, { stuckMs: GO_STUCK_MS, busy, onRoute: watchRoute, onGround: true }));
+    letGo(bot);
+    return `上限の範囲の ${cellText(stopAt)} まで進んだ。`;
+  };
 
   /** The route found without walking it: its status and the cells it breaks and fills. */
   const plan = async (movements: any, goal: any, ms: number, track = true, glance = false): Promise<Plan> => {
@@ -2802,16 +2822,7 @@ export async function goWalk(ctx: StepContext, args: GoArgs): Promise<StepOutcom
             inside = exit ? `${exit}。` : '';
           }
           // 11/30: a way far over a limit is walked as far as the limit reaches, then the stop (the part walked is not lost; the head sends the go again with the number the stop names).
-          const part = lastNodeWithin(drawn.path, state.dug, state.placed, limits.maxDig, limits.maxPlace);
-          if (part >= 0 && ctx.stop?.aborted !== true) {
-            const stopAt = nodeCell(drawn.path[part]);
-            if (distanceTo(bot, aim) - Math.hypot(stopAt.x - aim.x, stopAt.y - aim.y, stopAt.z - aim.z) >= 2) {
-              state.veto = null; state.redraws++;
-              await timed('walkMs', () => goWith(ctx, new goals.GoalBlock(stopAt.x, stopAt.y, stopAt.z), timeLeft(), notes, { stuckMs: GO_STUCK_MS, busy, onRoute: watchRoute, onGround: true }));
-              letGo(bot);
-              inside += `上限の範囲の ${cellText(stopAt)} まで進んだ。`;
-            }
-          }
+          inside += await walkWithinBudget(drawn.path);
           return fail(over.code, `${over.code === 'limit_dig' ? holeNote : ''}${inside}${over.text}`, over.code === 'limit_dig' ? digAdvice('maxDig を増やすか、別の道を') : placeMore('maxPlace を増やすか、別の道を'));
         }
         const routesBefore = routesSeen;
@@ -2824,6 +2835,13 @@ export async function goWalk(ctx: StepContext, args: GoArgs): Promise<StepOutcom
         const exit = await tryHoleExit();
         if (exit === 'out') { state.veto = null; state.redraws++; continue; }
         if (exit) blocked = { ...blocked, text: `${exit}。${blocked.text}` };
+      }
+      if (blocked && (blocked.reason === 'limit_dig' || blocked.reason === 'limit_place')) {
+        // 11/30: the route the executor was given (even a part of one) went over a limit: the body walks as far as the limit reaches before the stop.
+        const veto = state.veto, nodes = lastRouteNodes;
+        letGo(bot);
+        const said = await walkWithinBudget(nodes);
+        if (said && veto) { state.veto = { ...veto, text: `${said}${veto.text}` }; blocked = vetoed() ?? blocked; }
       }
       if (blocked) { letGo(bot); return blocked; }
       if (out.magma) return fail('unsafe', magmaStopWords(bot, out.magma), '安全な床へ離れてから');
@@ -2960,7 +2978,7 @@ export async function goWalk(ctx: StepContext, args: GoArgs): Promise<StepOutcom
         const tip = found.path.length ? found.path[found.path.length - 1] : null;
         // Run 45 (hold 1, at y=33 with 61 of maxDig 80 dug): the part of the way the search had found broke more than the limit left, so it was
         // not walked, and the stop said search_timeout (道探しが終わらない). It is the limit: said as such, with what is left and what the part needs.
-        const over = tip ? budgetOf(countOf(found), found.places) : null;
+        const over = tip ? budgetOf(countOf(found), found.places, false) : null;
         if (over && partialWalks < GO_PARTIAL_WALKS) {
           return fail(over.code, `道探しは ${(searchSlice / 1000).toFixed(searchSlice < 1000 ? 2 : searchSlice % 1000 ? 1 : 0)} 秒で終わらず、見つかった途中までの道（${cellText(nodeCell(tip!))} まで）でも${over.text.replace(/^この道は/u, '')}`,
             over.code === 'limit_dig' ? digAdvice('maxDig を増やして出し直す（下りは 1 段に 2 前後掘る）') : placeMore('maxPlace を増やして出し直す'));
