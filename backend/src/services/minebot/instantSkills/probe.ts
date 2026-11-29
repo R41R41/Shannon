@@ -9,6 +9,7 @@ import { digMsWithBestTool } from '../utils/bestToolDigTime.js';
 import { bodyReader, feetCell, type Cell } from '../utils/localMap.js';
 import { eyeOf, probeAround, probeColumn, probeGaze, probePath, probeHistory, probeSight, GAZE_RANGE, type AroundEntity, type SightCreature } from '../utils/probeTools.js';
 import { handsNear } from '../utils/handHistory.js';
+import { shotSpots, shotSpotWords, type ShotSpotTarget } from '../utils/primitives/shoot.js';
 import { planRoute, summarizeRoute } from '../utils/routePlan.js';
 import { routeOptionsOf } from '../utils/routeBudget.js';
 import { keepProbeScan, scanWorld } from '../utils/worldScan.js';
@@ -34,7 +35,7 @@ import { laneProbeFields, LANE_PROJECTION_NOTE } from '../utils/huntLane.js';
  *   route   the way to `to` with walking, cuts (level, stair, shaft) and laid blocks, shortest, nothing dug that a liquid is over or lava beside; the blocks it digs and lays, before the body moves.
  * The answer is JSON: { v: 1, kind, text, ... } with the sentence first, the dangerous facts said as they are.
  */
-export const PROBE_KINDS = ['path', 'sight', 'column', 'around', 'history', 'scan', 'worksite', 'frames', 'camp', 'lane', 'den', 'bedsite', 'roofsite', 'route', 'gaze'] as const;
+export const PROBE_KINDS = ['path', 'sight', 'column', 'around', 'history', 'scan', 'worksite', 'frames', 'camp', 'lane', 'den', 'bedsite', 'roofsite', 'route', 'gaze', 'shotspot'] as const;
 const Pos = z.object({ x: z.number(), y: z.number(), z: z.number() }).strict();
 
 const DESCRIPTION = '調べる（読むだけ・決まった計算）。kind: path（to へ掘らず置かずに歩いて行けるか。行けるなら道の点、行けないなら切れ目と立てる所）/ '
@@ -47,6 +48,7 @@ const DESCRIPTION = '調べる（読むだけ・決まった計算）。kind: pa
   + 'lane（' + LANE_PROJECTION_NOTE + 'spawner の四方向のレーン計画。省略時は近い湧き場。丸石・建築順・支え・生き物・待ち場からの距離と危険。build の standAtCell は cells の足マス参照、group は同じ立ち位置で最大6マス、末尾の walk は from（既定は足）からの歩数、立ち位置なしは全て null。facts 末尾の standFact は standFacts の参照で noStand・blockedByCreature・fireNear。目から4.3以内で視線が通り、火・液体・マグマ・縁を避ける。計画のマスを避け、先行設置が成功した地形も含め四方向・上下1段までを2000マス探索し、歩数・従来順位の順に立ち位置を選ぶ。着けない場合は noStand: unreachable。実地形を確認して go で立ち位置へ→同じ group の place、占有マスは組の末尾で再確認。fireNear は立ち位置なしなら null、安全なら false。読むだけ）。'
   + 'bedsite（target:#id。エンドの現在phase2進入から、実在庫かつ黒曜石12個以内のベッド配置候補・施工セル・立場を読む。初回はpacket_history_pending。施工や起爆はしない）。'
   + 'roofsite（radius既定16内の（見える目が 0 なら体が半径 24 まで広げて読む）、3×3完成屋根の中心・既屋根外注視位置から目が見える見込みのエンダーマン（8〜48m）が多い順に5件。必要ブロック数・距離つき。予測なので go 後に fight target=enderman が再確認）。'
+  + 'shotspot（target: 生き物 "#id"（結晶なら end_crystal の #id）かブロック {x,y,z}。弓の矢が塞がれずに当たる立ち位置を、今いる所から歩いて近い順に最大 3 か所。座標・歩く距離・方角・高さの差・仰角・矢が着くまでの秒。結晶は爆発の届かない 13m 以上・64m 以内だけ。読むだけ。そこへ go してから shoot する）。'
   + '結果は JSON（text が先頭。危ない事実をそのまま書く）。';
 
 // run 10 (11/14, warped forest): 4 minutes on fungus caps, 0 kills; the head was never told a site stood on a tree (utils/huntEndermanCamp EndermanRoofSite).
@@ -62,10 +64,10 @@ class Probe extends InstantSkill {
     this.description = DESCRIPTION;
     this.maxDurationMs = 30_000;
     this.params = [
-      { name: 'kind', type: 'json', schema: z.enum(PROBE_KINDS), description: 'path・sight・column・around・history・scan・worksite・frames・camp・lane・den・bedsite・roofsite・route・gaze', required: true },
+      { name: 'kind', type: 'json', schema: z.enum(PROBE_KINDS), description: 'path・sight・column・around・history・scan・worksite・frames・camp・lane・den・bedsite・roofsite・route・gaze・shotspot', required: true },
       { name: 'to', type: 'json', schema: Pos, description: 'path: 行きたいマス' },
       { name: 'from', type: 'json', schema: Pos, description: 'path・route・sight・lane: 出発・目の位置の足のマス（既定は足）' },
-      { name: 'target', type: 'json', schema: z.union([Pos, z.string().max(64), z.number()]), description: 'sight: ブロック {x,y,z} か生き物 "#id"' },
+      { name: 'target', type: 'json', schema: z.union([Pos, z.string().max(64), z.number()]), description: 'sight・shotspot: ブロック {x,y,z} か生き物 "#id"' },
       { name: 'x', type: 'number', description: 'column: 列の x（既定は足）/ frames: 探す中心の x' },
       { name: 'z', type: 'number', description: 'column: 列の z（既定は足）/ frames: 探す中心の z' },
       { name: 'yFrom', type: 'number', description: 'column: 下端の y（既定 足−16）' },
@@ -221,6 +223,18 @@ export async function runProbe(bot: any, input: ProbeInput): Promise<{ success: 
       const creature: SightCreature = { id: Number(entity.id), name: String(entity.username ?? entity.name ?? 'unknown'), position: entity.position,
         height: entity.height, width: entity.width };
       return answer(probeSight(read, eye, { creature }));
+    }
+    case 'shotspot': {
+      // 11/29: the head walked to guessed places to shoot a crystal, and a pillar blocked the line from each; this tells where it does not.
+      if (input.target === undefined || input.target === null) return bad('shotspot には target（的の "#id" か {x,y,z}）が要る');
+      const entity = typeof input.target === 'object' ? null : creatureOf(bot, input.target);
+      if (typeof input.target !== 'object' && !entity) return { success: false, result: `的 ${String(input.target)} は見えている範囲にいない`, failureType: 'not_found' };
+      const goal: ShotSpotTarget = entity ? (entity.name === 'end_crystal' ? { crystal: entity } : { creature: entity }) : { cell: cellOf(input.target as Cell) };
+      const search = shotSpots(bot, goal);
+      const name = entity ? `${entity.name} #${entity.id}` : `(${cellOf(input.target as Cell).x},${cellOf(input.target as Cell).y},${cellOf(input.target as Cell).z})`;
+      const text = search.spots.length ? `${name} へ矢が当たる射点（歩いて近い順）: ${shotSpotWords(search)}。射点へ go で歩いてから shoot する（着いた所で shoot が矢の道を確かめ直す）`
+        : `${name} へ: ${shotSpotWords(search)}。開けた床の広い所へ動いてから読み直すか、塞ぐ物を掘る`;
+      return answer({ v: 1, kind: 'shotspot', text, spots: search.spots, examined: search.examined, truncated: search.truncated, ms: search.ms } as any);
     }
     case 'gaze': {
       const gazeLeadOf = (g: any) => {

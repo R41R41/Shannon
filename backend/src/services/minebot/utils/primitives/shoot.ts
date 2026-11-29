@@ -81,11 +81,11 @@ export function arrowBlockedAt(bot: any, eyes: Vec3, yaw: number, pitch: number,
 function crystalShotProblem(bot: any, crystal: any, speed: number, launch?: { yaw: number; pitch: number; ticks: number }): StepOutcome | null {
   const eyes = bot.entity.position.offset(0, EYE - 0.1, 0);
   const distance = crystal.position.distanceTo(bot.entity.position);
-  if (distance < CRYSTAL_SAFE_SHOT) return stopped(bot, 'too_close', `クリスタルまで ${distance.toFixed(1)}m。爆発は ${CRYSTAL_REACH}m まで届く: ${CRYSTAL_SAFE_SHOT}m 以上離れてから撃つ`);
-  if (distance > CRYSTAL_SHOT_MAX) return stopped(bot, 'too_far', `クリスタルまで ${distance.toFixed(1)}m。矢は ${CRYSTAL_SHOT_MAX}m までしか狙えない。次: ${CRYSTAL_SHOT_MAX}m 以内まで近づく（${CRYSTAL_SAFE_SHOT}m 未満には入らない）`);
+  if (distance < CRYSTAL_SAFE_SHOT) return stopped(bot, 'too_close', `クリスタルまで ${distance.toFixed(1)}m。爆発は ${CRYSTAL_REACH}m まで届く: ${CRYSTAL_SAFE_SHOT}m 以上離れてから撃つ${nearestSpotLine(bot, { crystal }, speed)}`);
+  if (distance > CRYSTAL_SHOT_MAX) return stopped(bot, 'too_far', `クリスタルまで ${distance.toFixed(1)}m。矢は ${CRYSTAL_SHOT_MAX}m までしか狙えない。次: ${CRYSTAL_SHOT_MAX}m 以内まで近づく（${CRYSTAL_SAFE_SHOT}m 未満には入らない）${nearestSpotLine(bot, { crystal }, speed)}`);
   const point = crystal.position.offset(0, 1, 0);
   const aim = launch ?? aimPitch(speed, Math.hypot(point.x - eyes.x, point.z - eyes.z), point.y - eyes.y);
-  if (!aim) return stopped(bot, 'too_far', `クリスタルまで ${distance.toFixed(1)}m。弓の山なりでは届かない。次: 近づくか、高い足場から撃つ`);
+  if (!aim) return stopped(bot, 'too_far', `クリスタルまで ${distance.toFixed(1)}m。弓の山なりでは届かない。次: 近づくか、高い足場から撃つ${nearestSpotLine(bot, { crystal }, speed)}`);
   const yaw = launch?.yaw ?? Math.atan2(-(point.x - eyes.x), -(point.z - eyes.z));
   const trace = hasShootDiagnostics(bot) ? { unreadSamples: 0 } : undefined;
   const hit = arrowBlockedAt(bot, eyes, yaw, aim.pitch, speed, aim.ticks + 2, point, trace);
@@ -93,7 +93,7 @@ function crystalShotProblem(bot: any, crystal: any, speed: number, launch?: { ya
     eyes: { x: eyes.x, y: eyes.y, z: eyes.z }, goal: { x: point.x, y: point.y, z: point.z },
     speed, distance, aim: { yaw, pitch: aim.pitch, ticks: aim.ticks }, blocker: hit ? { ...hit } : null, unreadSamples: trace?.unreadSamples ?? null,
     unreadPolicy: 'unchanged_not_solid', checkPoint: 'crystal_check' }));
-  if (hit) return stopped(bot, 'line_blocked', `クリスタルへの矢の道が (${hit.x},${hit.y},${hit.z}) の ${hit.name} に塞がれる（距離 ${distance.toFixed(1)}m）。位置を変えるか、塞ぐ物を掘る`, { x: hit.x, y: hit.y, z: hit.z });
+  if (hit) return stopped(bot, 'line_blocked', `クリスタルへの矢の道が (${hit.x},${hit.y},${hit.z}) の ${hit.name} に塞がれる（距離 ${distance.toFixed(1)}m）。位置を変えるか、塞ぐ物を掘る${nearestSpotLine(bot, { crystal }, speed)}`, { x: hit.x, y: hit.y, z: hit.z });
   return null;
 }
 
@@ -258,7 +258,7 @@ function creatureLineProblem(bot: any, creature: any, speed: number, velocity: V
   const spots = besideBody(bot, hit) ? [] : clearShotSpots(bot, creature, speed, velocity);
   const next = besideBody(bot, hit) ? `。体のすぐ隣のマス（窓）`
     : spots.length ? `。位置を変えるか、塞ぐ物を掘る。矢が届く立ち位置: ${spots.map(spot => `(${spot.x},${spot.y},${spot.z})（${spot.m}m、ほかの射手 ${spot.others} 体から見える）`).join('、')}。そこへ go してから撃つ`
-      : '。位置を変えるか、的が通る所に出るのを待つか、塞ぐ物を掘る（近く 5m に矢が届く立ち位置は無い）';
+      : `。位置を変えるか、的が通る所に出るのを待つか、塞ぐ物を掘る（近く 5m に矢が届く立ち位置は無い）${nearestSpotLine(bot, { creature }, speed)}`;
   return stopped(bot, 'line_blocked', `${creature.name} への矢の道が (${hit.x},${hit.y},${hit.z}) の ${hit.name} に塞がれる（距離 ${creature.position.distanceTo(bot.entity.position).toFixed(1)}m、真ん中・上・下・左右のどこを狙っても）${next}`, { x: hit.x, y: hit.y, z: hit.z });
 }
 
@@ -267,6 +267,150 @@ export function besideBody(bot: any, cell: { x: number; y: number; z: number }):
   const at = bot.entity.position, fx = Math.floor(at.x), fy = Math.floor(at.y), fz = Math.floor(at.z);
   const dx = Math.abs(cell.x - fx), dz = Math.abs(cell.z - fz);
   return Math.max(dx, dz) === 1 && (cell.y === fy || cell.y === fy + 1);
+}
+
+/**
+ * 11/29 (Haiku at the crystals, owner watching): the head walked somewhere and shot, and the line from there met the pillar's obsidian
+ * ("(38,94,0) の obsidian に塞がれる（距離 45.8m）") again and again; each time it walked to another guessed place and met it again. The
+ * owner: work out the flight and tell the place nearest to where she is from which an arrow reaches the target. The floor she can walk to
+ * is read outward from her feet (the order of the walk), and each cell in the bow's range is tried with the same low arc and the same
+ * blocked-cell check the shot itself runs (`aimPitch` + `arrowBlockedAt`; a creature's `creatureAim`), from the eyes over the cell's middle
+ * and from a little to each side across the line (go stops within a few tenths of the middle, and a line that grazes a pillar's rim from
+ * the middle meets it from beside). The first SPOTS_NEAREST found, a few metres apart, are told; the search stops there or at its time.
+ * It only says where: the head chooses, walks there with go and shoots.
+ */
+export interface ShotSpot { x: number; y: number; z: number; walkMeters: number; straightMeters: number; direction: string; rise: number; pitchDeg: number; flightSeconds: number }
+export interface ShotSpotSearch { spots: ShotSpot[]; examined: number; tried: number; ms: number; truncated: boolean }
+export type ShotSpotTarget = { crystal: any } | { creature: any } | { cell: Cell };
+export const SHOT_SPOT_MS = 50;
+const SHOT_SPOT_RADIUS = 48;
+const SHOT_SPOT_CELLS = 12000;
+const SPOTS_NEAREST = 3;
+/** Spots told are at least this far apart (three cells side by side say one place). */
+const SPOT_APART = 3;
+/** How far beside the cell's middle the line is tried too (go stops within about this of it). */
+const SPOT_SIDE = 0.35;
+/** A crystal's spot keeps half a block inside the shot's own limits (13 m from its blast, 64 m of reach): go does not stop on the middle. */
+const CRYSTAL_SPOT_NEAR = CRYSTAL_SAFE_SHOT + 0.5;
+const CRYSTAL_SPOT_FAR = CRYSTAL_SHOT_MAX - 0.5;
+const NOT_OPEN = /water|lava|fire|cobweb|powder_snow|sweet_berry|bubble_column|cactus/u;
+const WAYS = ['北', '北東', '東', '南東', '南', '南西', '西', '北西'];
+const wayWord = (dx: number, dz: number) => WAYS[Math.round(((Math.atan2(dx, -dz) * 180 / Math.PI + 360) % 360) / 45) % 8];
+
+/**
+ * A quick first look along the same flight (points a quarter block apart, the cells read through the search's one cache): a point inside a
+ * solid cell means the arrow meets it. The exact segment check (`arrowBlockedAt`, about a third of a millisecond a flight) is run only on
+ * the cells this lets through, so the answer is still the shot's own check, at a few times the cells tried in the same time.
+ */
+function quickBlocked(read: (x: number, y: number, z: number) => { solid?: boolean } | null, eyes: Vec3, yaw: number, pitch: number, speed: number, ticks: number, goal: Vec3): boolean {
+  let vx = -Math.sin(yaw) * Math.cos(pitch) * speed, vy = Math.sin(pitch) * speed, vz = -Math.cos(yaw) * Math.cos(pitch) * speed;
+  let x = eyes.x, y = eyes.y, z = eyes.z;
+  for (let tick = 0; tick < ticks; tick++) {
+    const parts = Math.max(1, Math.ceil(Math.hypot(vx, vy, vz) / 0.25));
+    for (let part = 1; part <= parts; part++) {
+      const px = x + vx * part / parts, py = y + vy * part / parts, pz = z + vz * part / parts;
+      if (Math.hypot(px - goal.x, py - goal.y, pz - goal.z) <= 1.2) return false;
+      if (read(Math.floor(px), Math.floor(py), Math.floor(pz))?.solid === true) return true;
+    }
+    x += vx; y += vy; z += vz; vx *= DRAG; vy = vy * DRAG - GRAVITY; vz *= DRAG;
+  }
+  return false;
+}
+
+/** The aim from feet standing on `cell`'s floor that reaches the target from the middle and both sides; null when one of them is blocked or out of reach. */
+function spotAim(bot: any, cell: Cell, target: ShotSpotTarget, speed: number, read: (x: number, y: number, z: number) => { solid?: boolean } | null): { pitch: number; ticks: number } | null {
+  const middle = new Vec3(cell.x + 0.5, cell.y + EYE - 0.1, cell.z + 0.5);
+  const goal = 'crystal' in target ? target.crystal.position.offset(0, 1, 0) : 'creature' in target
+    ? target.creature.position.offset(0, Number(target.creature.height ?? 1.8) / 2, 0) : new Vec3(target.cell.x + 0.5, target.cell.y + 0.5, target.cell.z + 0.5);
+  const flat = Math.hypot(goal.x - middle.x, goal.z - middle.z) || 1;
+  const across = new Vec3(-(goal.z - middle.z) / flat * SPOT_SIDE, 0, (goal.x - middle.x) / flat * SPOT_SIDE);
+  let first: { pitch: number; ticks: number } | null = null;
+  for (const eyes of [middle, middle.plus(across), middle.minus(across)]) {
+    if ('creature' in target) {
+      const aim = creatureAim(bot, eyes, target.creature, new Vec3(0, 0, 0), speed);
+      if (aim?.flight.kind !== 'hit') return null;
+      first ??= aim;
+      continue;
+    }
+    const aim = aimPitch(speed, Math.hypot(goal.x - eyes.x, goal.z - eyes.z), goal.y - eyes.y);
+    if (!aim) return null;
+    const yaw = Math.atan2(-(goal.x - eyes.x), -(goal.z - eyes.z));
+    if (quickBlocked(read, eyes, yaw, aim.pitch, speed, aim.ticks + 2, goal)) return null;
+    if (arrowBlockedAt(bot, eyes, yaw, aim.pitch, speed, aim.ticks + 2, goal)) return null;
+    first ??= aim;
+  }
+  return first;
+}
+
+export function shotSpots(bot: any, target: ShotSpotTarget, speed = 3, options: { budgetMs?: number; clock?: () => number; nearest?: number } = {}): ShotSpotSearch {
+  const clock = options.clock ?? (() => performance.now()), started = clock(), deadline = started + (options.budgetMs ?? SHOT_SPOT_MS);
+  const want = options.nearest ?? SPOTS_NEAREST;
+  const source = bodyReader(bot), memo = new Map<string, ReturnType<typeof source>>();
+  const read = (x: number, y: number, z: number) => {
+    const key = `${x},${y},${z}`;
+    if (!memo.has(key)) memo.set(key, source(x, y, z));
+    return memo.get(key) ?? null;
+  };
+  const open = (x: number, y: number, z: number) => { const b = read(x, y, z); return !!b && b.solid !== true && !NOT_OPEN.test(String(b.name)); };
+  const floorAt = (x: number, y: number, z: number) => { const b = read(x, y, z); return !!b && b.solid === true && !HOT.test(String(b.name)) && !NOT_OPEN.test(String(b.name)); };
+  const stand = (c: Cell) => floorAt(c.x, c.y - 1, c.z) && open(c.x, c.y, c.z) && open(c.x, c.y + 1, c.z);
+  const at = bot.entity?.position;
+  const spots: ShotSpot[] = [];
+  if (!at) return { spots, examined: 0, tried: 0, ms: 0, truncated: false };
+  const goalAt: Vec3 = 'crystal' in target ? target.crystal.position : 'creature' in target ? target.creature.position : new Vec3(target.cell.x + 0.5, target.cell.y, target.cell.z + 0.5);
+  const near = 'crystal' in target ? CRYSTAL_SPOT_NEAR : 2, far = 'crystal' in target ? CRYSTAL_SPOT_FAR : CRYSTAL_SHOT_MAX;
+  const start: Cell = { x: Math.floor(at.x), y: Math.floor(at.y + 0.001), z: Math.floor(at.z) };
+  const queue: Array<{ cell: Cell; walk: number }> = [{ cell: start, walk: 0 }], seen = new Set([`${start.x},${start.y},${start.z}`]);
+  let tried = 0, truncated = false;
+  for (let i = 0; i < queue.length; i++) {
+    if (clock() >= deadline || queue.length >= SHOT_SPOT_CELLS) { truncated = true; break; }
+    const { cell, walk } = queue[i];
+    const feet = new Vec3(cell.x + 0.5, cell.y, cell.z + 0.5), distance = feet.distanceTo(goalAt);
+    // Every other cell is tried (a checkerboard, the cell she stands on always): a try is the costly part, and spots told are 3 m apart anyway.
+    const sampled = (cell.x + cell.z) % 2 === 0 || walk === 0;
+    if (sampled && stand(cell) && distance >= near && distance <= far && !spots.some(s => Math.hypot(s.x - cell.x, s.y - cell.y, s.z - cell.z) < SPOT_APART)) {
+      tried++;
+      const aim = spotAim(bot, cell, target, speed, read);
+      if (aim) {
+        spots.push({ ...cell, walkMeters: Math.round(walk), straightMeters: Math.round(Math.hypot(feet.x - at.x, feet.z - at.z)), direction: wayWord(feet.x - at.x, feet.z - at.z),
+          rise: cell.y - start.y, pitchDeg: Math.round(aim.pitch * 180 / Math.PI), flightSeconds: Math.round(aim.ticks / 2) / 10 });
+        if (spots.length >= want) break;
+      }
+    }
+    for (const [dx, dz] of [[1, 0], [0, 1], [-1, 0], [0, -1]]) {
+      const x = cell.x + dx, z = cell.z + dz;
+      if (Math.hypot(x - start.x, z - start.z) > SHOT_SPOT_RADIUS) continue;
+      // Level, one up (the head's cell clear over the step), or down by up to three (the column over the lower cell open to her head).
+      for (const dy of [0, 1, -1, -2, -3]) {
+        const to = { x, y: cell.y + dy, z }, key = `${to.x},${to.y},${to.z}`;
+        if (seen.has(key) || !stand(to)) continue;
+        if (dy > 0 && !open(cell.x, cell.y + 2, cell.z)) continue;
+        if (dy < 0) {
+          let clear = true;
+          for (let y = to.y + 2; y <= cell.y + 1; y++) if (!open(x, y, z)) { clear = false; break; }
+          if (!clear) continue;
+        }
+        seen.add(key); queue.push({ cell: to, walk: walk + Math.hypot(1, dy) }); break;
+      }
+    }
+  }
+  return { spots: spots.sort((a, b) => a.walkMeters - b.walkMeters), examined: seen.size, tried, ms: Math.round(clock() - started), truncated };
+}
+
+/** The spots in the head's words: where, how far to walk, which way and how high, the angle and the arrow's time. */
+export function shotSpotWords(search: ShotSpotSearch): string {
+  const one = (s: ShotSpot) => s.walkMeters === 0 ? `今いる所 (${s.x},${s.y},${s.z}) から撃てる（仰角 ${s.pitchDeg}°、矢が着くまで ${s.flightSeconds} 秒）`
+    : `(${s.x},${s.y},${s.z}) 歩いて約 ${s.walkMeters}m（${s.direction}へ ${s.straightMeters}m、高さ ${s.rise > 0 ? '+' : ''}${s.rise}）仰角 ${s.pitchDeg}°、矢が着くまで ${s.flightSeconds} 秒`;
+  if (search.spots.length) return search.spots.map(one).join(' ／ ');
+  return `歩いて行ける近くの床（${search.examined} マスを読んだ${search.truncated ? '、時間で打ち切り' : ''}）に、矢が塞がれずに届く射点は無い`;
+}
+
+/** The nearest spot added to a shot's refusal (the time kept short: the hand is already refused). */
+function nearestSpotLine(bot: any, target: ShotSpotTarget, speed: number): string {
+  try {
+    const search = shotSpots(bot, target, speed, { budgetMs: 30, nearest: 1 });
+    return search.spots.length ? `。矢が当たる一番近い射点: ${shotSpotWords(search)}。そこへ go してから撃つ` : `。${shotSpotWords(search)}`;
+  } catch { return ''; }
 }
 
 /** A draw is cancelled by changing the held slot and back (releasing the bow would shoot). */
@@ -440,7 +584,10 @@ export function aimPitch(speed: number, horizontal: number, rise: number): { pit
   const STEP = 0.5 * Math.PI / 180;
   let best: { pitch: number; ticks: number; error: number } | null = null;
   let below: number | null = null;
-  for (let pitch = -89 * Math.PI / 180; pitch <= 89 * Math.PI / 180 + 1e-9; pitch += STEP) {
+  // Under the straight line to the mark the arrow only falls further under it (gravity): the climb starts just below that line, not at -89
+  // degrees (the same answer, about a third of the work; the place search and the crystal openings try hundreds of cells in tens of ms).
+  const start = Math.max(-89 * Math.PI / 180, Math.atan2(rise, horizontal) - 2 * Math.PI / 180);
+  for (let pitch = start; pitch <= 89 * Math.PI / 180 + 1e-9; pitch += STEP) {
     const at = arcAt(speed, pitch, horizontal, rise);
     if (!at) { below = null; continue; }
     if (!best || Math.abs(at.over) < best.error) best = { pitch, ticks: at.ticks, error: Math.abs(at.over) };
