@@ -44,12 +44,12 @@ describe('E: a meal under fire', () => {
   const crowd = [mob(2, 'zombie', new Vec3(1.5, 65, 0.5)), mob(3, 'blaze', new Vec3(4.5, 66, 0.5))];
   it('hurt (10 or less) with food to gain and enemies at arm\'s length: the cooked meal is chosen (before: none below 6 within 5 m, and none at all above it)', () => {
     for (const health of [10, 8, 5.5, 3]) expect(floorEatChoice(room({ health, food: 17, items: [BREAD, BEEF], mobs: crowd }))?.name, `health ${health}`).toBe('cooked_beef');
-    expect(underFireMeal(room({ health: 8, food: 17, mobs: crowd }))).toBe(true);
+    expect(underFireMeal(room({ health: 8, food: 17, items: [BEEF], mobs: crowd }))).toBe(true);
   });
   it('not above 10 health (the mending meal still waits for a quiet room), not at food 18 or more, not without a threat that reaches the body', () => {
     expect(floorEatChoice(room({ health: 12, food: 15, items: [BEEF], mobs: crowd }))).toBeNull();
     expect(floorEatChoice(room({ health: 8, food: 18, items: [BEEF], mobs: crowd }))).toBeNull();
-    expect(underFireMeal(room({ health: 8, food: 17, mobs: [] }))).toBe(false);
+    expect(underFireMeal(room({ health: 8, food: 17, items: [BEEF], mobs: [] }))).toBe(false);
     // Quiet room: the old rules (a mending meal for a hurt body with no hostile within 8 m).
     expect(floorEatChoice(room({ health: 8, food: 17, items: [BEEF], mobs: [] }))?.name).toBe('cooked_beef');
   });
