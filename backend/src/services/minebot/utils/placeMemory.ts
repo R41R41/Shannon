@@ -35,12 +35,12 @@ export interface EarlierRoute {
   /** True when the way can be taken from where the body is: a stop within ROUTE_JOIN_M of the body, or the way began where the body's new way began. */
   joins: boolean;
 }
-/** The notes a bed carries for the head (the digest says the respawn bed's note, and a bed's). */
+/** The notes a bed carries for the head. The digest shows a note only up to 24 characters (places.ts SHORT_NOTE), so each is short. */
 export const RESPAWN_NOTE = 'リスポーン地点';
-export const RESPAWN_KEPT_GATE_NOTE = 'リスポーン地点（ゲートのそばに復活用として置いたまま。拾わない）';
-export const RESPAWN_KEPT_STRONGHOLD_NOTE = 'リスポーン地点（要塞のポータル部屋のそばに復活用として置いたまま。拾わない）';
-export const BED_OLD_RESPAWN_NOTE = '前の復活用ベッド（いまの復活地点は別のベッド。ここに来たら拾ってよい）';
-export const BED_CARRY_NOTE = '後で拾うベッド（置いたまま拾えなかった）';
+export const RESPAWN_KEPT_GATE_NOTE = 'ゲート横に復活用・拾わない';
+export const RESPAWN_KEPT_STRONGHOLD_NOTE = '要塞前に復活用・拾わない';
+export const BED_OLD_RESPAWN_NOTE = '前の復活用・拾ってよい';
+export const BED_CARRY_NOTE = '後で拾うベッド';
 /** A lost respawn bed is said after the last death for this long. */
 export const RESPAWN_LOST_SHOWN_MS = 20 * 60_000;
 /** The most stops kept per dimension. */

@@ -17,6 +17,7 @@ function setup(patch: Record<string, unknown> = {}) {
   const fetcher = vi.fn(async (url: string, init: any) => { posts.push({ route: new URL(url).pathname, body: JSON.parse(init.body) }); return new Response('{}'); });
   const body: any = Object.assign(new EventEmitter(), { game: { dimension: 'minecraft:overworld' }, inventory: { items: () => [] as any[] } }, patch);
   const bridge = new CommonFcaUiModBridge({ baseUrl: () => 'http://127.0.0.1:1', fetcher: fetcher as unknown as typeof fetch, source: body });
+  bridge.start();
   const aim = () => posts.filter(post => post.route === '/task').at(-1)?.body.aim;
   return { bridge, body, aim, posts };
 }
