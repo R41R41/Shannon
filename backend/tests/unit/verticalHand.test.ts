@@ -676,14 +676,14 @@ describe('vertical: liquids (lava-seal-and-stop)', () => {
     expect(outcome.progress).toMatchObject({ done: 7, left: 0 });
   });
 
-  it('seal: water in three cells beside the way: the stair turns away from it (11/30): nothing is laid, the body is never in the water, it ends at y=57 with 7 levels and says the turn', async () => {
+  it('seal: water in three cells beside the way: the stair turns away from it (11/30): nothing is laid, the body is never in the water, it ends at y=57 (6 steps after the count is corrected for the turn) and says the turn', async () => {
     const sim = sim0(world('andesite', 64, beside('water', 3)), [0, 64, 0], [PICK, { name: 'cobblestone', count: 1 }]);
     const watch = watchLiquid(sim, /^water$/u);
     const outcome = await drive(sim, run(sim, stairs('seal', { canPlace: ['cobblestone'] })), watch.each);
     expect(outcome.ok, outcome.text).toBe(true);
     expect(outcome.text).toMatch(/向きを南から[北東西]へ変えた/u);
     expect(outcome.text).toContain('水');
-    expect(outcome.progress, JSON.stringify({ text: outcome.text, progress: outcome.progress, feet: feetCell(sim.bot) })).toMatchObject({ unit: 'step', done: 7, left: 0 });
+    expect(outcome.progress, JSON.stringify({ text: outcome.text, progress: outcome.progress, feet: feetCell(sim.bot) })).toMatchObject({ unit: 'step', done: 6, left: 0 });   // 7 levels (64 to 57) but 6 steps: the stair turned back over a step it had dug to the south, which the count corrects (corrected, step 2)
     expect(outcome.progress!.at!.y).toBe(57);
     expect(feetCell(sim.bot)).toEqual(outcome.progress!.at);
     expect(workOf(outcome)).toMatchObject({ placeAttempts: 0, placedConfirmed: 0 });

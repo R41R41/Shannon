@@ -57,9 +57,9 @@ describe('vertical (stairs): lava and water on the way (a turn must not open a h
     expect(sim.bot.placedBlocks).toEqual([]);
   });
 
-  it('lava on both sides of the north way and caves east, west and south: nothing is better, so the way asked for is kept (no turn) and the stair stops at the cave, away from the lava', async () => {
+  it('lava on both sides of the north way and caves east, west (at the two cells the stair passes) and south: nothing is better, so the way asked for is kept (no turn) and the stair stops at the cave, away from the lava', async () => {
     const flank: Layer = (x, y, z) => (Math.abs(x) === 1 && z < 0 && z >= -8 && y >= 50 && y <= 63 ? 'lava' : undefined);
-    const sim = sim0(world('andesite', 64, [flank, column('air', 0, 55, 62, 2), column('air', 2, 55, 62, 0), column('air', -2, 55, 62, 0)]));
+    const sim = sim0(world('andesite', 64, [flank, column('air', 0, 55, 62, 2), ...[0, 1].flatMap(z => [column('air', 2, 55, 62, z), column('air', -2, 55, 62, z)])]));
     const watch = watchLiquid(sim);
     const outcome = await run(sim, hand({ dir: 'down', shape: 'stairs', toward: 'south', toY: 58, canPlace: ['none'] }), watch.each);
     expect(outcome, JSON.stringify({ text: outcome.text, progress: outcome.progress, at: (outcome as any).at, feet: feetCell(sim.bot) })).toMatchObject({ ok: false, code: 'no_floor' });
