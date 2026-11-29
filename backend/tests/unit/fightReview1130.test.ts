@@ -27,6 +27,7 @@ const { dropDangerWhy } = await import('../../src/services/minebot/execution/dro
 const { breakSpawner } = await import('../../src/services/minebot/utils/primitives/breakSpawner.js');
 const { breakWanted, mayBreakSpawner, spawnerSpawns, silverfishSpawnerNear } = await import('../../src/services/minebot/utils/spawnerBreak.js');
 const { createMotorPort } = await import('../../src/services/minebot/execution/ActionExecution.js');
+const { handProblem } = await import('../../src/services/minebot/utils/actHandRules.js');
 const { strikeSweepFree } = await import('../../src/services/minebot/utils/primitives/meleeWeapon.js');
 
 const IRON_SWORD = { name: 'iron_sword', type: 1, count: 1 }, STONE_SWORD = { name: 'stone_sword', type: 2, count: 1 };
@@ -214,6 +215,10 @@ describe('F1: only a silverfish spawner is broken (a blaze spawner\'s rods are w
     const blazeHere = await breakSpawner({ bot: withKind('blaze'), stop: new AbortController().signal, deadline: Date.now() + 5000, facing: 'north', base: { x: 0, y: 64, z: 0 } } as never, { at: SPAWNER });
     expect(blazeHere.reason).toBe('not_silverfish');
     expect(hands.digs).toBe(0);
+  });
+  it('seconds out of 1 to 6 turn nothing back (the hand holds the dig to that); two cells do', () => {
+    for (const seconds of [undefined, 1, 6, 8, 30, 0]) expect(handProblem({ do: 'break_spawner', ...(seconds === undefined ? {} : { seconds }), at: [{ x: 1, y: 2, z: 3 }] }), String(seconds)).toBeNull();
+    expect(handProblem({ do: 'break_spawner', at: [{ x: 1, y: 2, z: 3 }, { x: 2, y: 2, z: 3 }] })).toMatch(/マス 1 つ/u);
   });
   it('a kind that cannot be read: only in the overworld with a portal frame within 24 m', () => {
     scan.frames = [{ x: 3, y: 64, z: 0 }];
