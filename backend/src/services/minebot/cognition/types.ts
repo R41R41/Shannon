@@ -239,6 +239,11 @@ export interface WorldObservation {
   /** The logs within 24 m of the body and how many trees they make (the same scan as the map's wood line): the amount of wood standing near, for weighing against what is needed. Absent when nothing was scanned (not the overworld, no chunks). */
   woodNear?: { logs: number; trees: number; withinM: number };
   /**
+   * What the body holds of wood and pickaxes, for the planner (utils/stockFacts): `words` is plain Japanese to show as it stands; the numbers are the same in data.
+   * `spareNow`: a spare stone pickaxe can be made now (a table carried or at hand, three stone blocks, sticks or wood); `spareDue`: fewer than two stone pickaxes, or the uses left of all of them under one stone pickaxe's worth (131).
+   */
+  stock?: { words: string; tables: number; woodLogEquivalent: number; pickaxes: Array<{ kind: string; count: number; usesLeft: number }>; usesLeftTotal: number; spareNow: 'yes' | 'no'; spareDue: boolean };
+  /**
    * What lies near, by purpose (utils/nearbyResources): wood (logs and trees within 128 m, the nearest three trees by their foot), food_animal (per kind, within 48 m), food_village (hay and fields, within 128 m), plant (sugar_cane by stand with root, height and water; wheat, carrots, potatoes, beetroots, pumpkin, melon, sweet_berry_bush; within 48 m),
    * ore (the marks' own), bed, water, lava (pools of sources within 96 m at any height, overworld; `pools` and a note per pool: sources, across, up or down, covered). Each: how many, how far the count reaches (range), the nearest places as full coordinates. The body only lists; what is enough is the planner's.
    */

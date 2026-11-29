@@ -8,6 +8,7 @@ import { goWith, walkMovements, wayWords, whyBlocked, type WayNotes } from './wa
 import { magmaAtFootprint } from '../magmaFootprint.js';
 // go -> dig -> pickup -> go: a cycle that is only called into, never read when the modules load.
 import { go } from './go.js';
+import { isLowValue, makeRoomFor } from './packRoom.js';
 
 const { goals } = pathfinder;
 
@@ -256,13 +257,24 @@ export async function pickup(ctx: StepContext, args: PickupArgs): Promise<StepOu
   ledger.enabled = ledger.enabled && ledger.left > 0;
   const digTried = new Set<number>();
   const missFull = (name: string) => { const full = `${name}（持ち物が満杯）`; if (!missed.includes(full)) missed.push(full); };
+  // 11/30: a drop worth keeping (a blaze rod, a pearl, a skull) with no room for it: the body throws one slot's worth of the lowest-value things (packRoom) and takes it. At most two slots a hand.
+  const roomNotes: string[] = [];
+  let roomMade = 0;
+  const roomFor2 = async (name: string): Promise<boolean> => {
+    if (roomFor(bot, name)) return true;
+    if (roomMade >= 2 || isLowValue(name)) return false;
+    roomMade++;
+    const made = await makeRoomFor(ctx, name, 1);
+    if (made.text) roomNotes.push(made.text);
+    return roomFor(bot, name);
+  };
   const notes: WayNotes = { opened: [], leaves: 0 };
   try {
     for (const entity of targets.slice(0, 16)) {
       if (!bot.entities?.[entity.id]) continue;
       const name = droppedName(bot, entity);
       // A full pack still takes what stacks onto a stack it holds (pearls 5/16, rods 3/64); a drop it has no room for is passed by, and the ones behind it are still looked at.
-      if (!roomFor(bot, name)) { missFull(name); continue; }
+      if (!(await roomFor2(name))) { missFull(name); continue; }
       const where = () => ({ x: entity.position.x, y: entity.position.y, z: entity.position.z });
       // A drop just thrown out is still in the air (the last drop of a mine: it showed beside the body and bounced 1.3-2 m off while the hand
       // waited for it where it first showed, 1 run in 4 of the hands check): it is let come to rest before the hand decides to walk or wait.
@@ -331,7 +343,7 @@ export async function pickup(ctx: StepContext, args: PickupArgs): Promise<StepOu
   const dugAll = ledger.dug.length + ledger.unlisted;
   const dugWords = dugAll ? `${ledger.dug.slice(0, 4).map(one => `${cellText(one.at)} ${one.name}`).join('・')}${ledger.dug.length > 4 ? ` ほか${ledger.dug.length - 4}` : ''}${ledger.unlisted ? `${ledger.dug.length ? ' ほか' : ''}場所を挙げられない ${ledger.unlisted} マス` : ''} を ${dugAll} マス掘った` : '';
   const way = [wayWords(notes), dugWords].filter(Boolean).join('、');
-  const text = `拾った: ${gained.join(' ') || 'なし'}${missed.length ? `。拾えなかった: ${missed.join('、')}` : ''}${way ? `（途中で${way}）` : ''}`;
+  const text = `拾った: ${gained.join(' ') || 'なし'}${roomNotes.length ? `（${roomNotes.join('。')}）` : ''}${missed.length ? `。拾えなかった: ${missed.join('、')}` : ''}${way ? `（途中で${way}）` : ''}`;
   const data = dugAll ? { dug: ledger.dug, dugCount: dugAll } : undefined;
   // Continue contracts (1): progress in items (the items the pack gained, counted from the pack; what was left lying is in the text).
   const progress = { unit: 'item' as const, done: gotCount, left: null };

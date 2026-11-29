@@ -2,6 +2,8 @@ import { timedEngagement } from '../utils/engagement.js';
 import { airLevel } from '../utils/airSupplyDefault.js';
 import { potionIn } from '../utils/potionContents.js';
 import { woodLine, woodNear } from '../utils/treeSearch.js';
+import { stockFacts } from '../utils/stockFacts.js';
+import { tableInReach } from '../utils/primitives/craft.js';
 import { nearbyResources } from '../utils/nearbyResources.js';
 import type { Vec3 } from 'vec3';
 import type { NearbyEntityObservation, WorldDelta, WorldFrame, WorldInventoryStack, WorldObservation, WorldVector } from './types.js';
@@ -280,6 +282,17 @@ function biomeAt(bot: WorldFrameBotLike | undefined): string | null {
   } catch { return null; }
 }
 
+/** Whether a crafting table stands within reach (a scan of the loaded blocks, kept 2 s: the observation is taken far more often). */
+const tableSeen = new WeakMap<object, { at: number; value: boolean }>();
+function tableAtHandCached(bot: object): boolean {
+  const known = tableSeen.get(bot);
+  if (known && Date.now() - known.at < 2000) return known.value;
+  let value = false;
+  try { value = !!tableInReach(bot as never); } catch { value = false; }
+  tableSeen.set(bot, { at: Date.now(), value });
+  return value;
+}
+
 /**
  * Furnaces still working, as said in the observation (the long instruction is the API's own wording). Under 900 characters, with the
  * number of furnaces left out said beside them (`jobsOmitted`): a mind that sees two of five must not think there are two.
@@ -553,6 +566,16 @@ export function captureWorldObservation(bot?: unknown, options: { threatReach?: 
         const near = woodNear(observedBot as never);
         const resources = nearbyResources(observedBot as never);
         return { ...(near ? { woodNear: near } : {}), ...(resources.length ? { nearbyResources: resources } : {}) };
+      } catch { return {}; }
+    })(),
+    ...(() => {
+      // The wood and the pickaxes in plain words (a spare stone pickaxe, tables carried): the planner has no other count of the uses left.
+      try {
+        const items = (observedBot as { inventory?: { items?(): Array<{ name: string; count: number; maxDurability?: number; durabilityUsed?: number }> } } | undefined)?.inventory?.items?.();
+        if (!items) return {};
+        let atHand = false;
+        atHand = tableAtHandCached(observedBot as object);
+        return { stock: stockFacts(items, { tableAtHand: atHand }) };
       } catch { return {}; }
     })(),
     ...(() => {

@@ -9,12 +9,20 @@ import { lifeOf } from '../life.js';
  */
 export const STATION_BLOCKS = new Set(['crafting_table', 'furnace', 'blast_furnace', 'smoker']);
 export const STATION_MAX = 8;
+/** Another player this near a station (metres), or seen there in the last PEOPLE_MS, is using it. */
+export const PEOPLE_NEAR_M = 6;
+export const PEOPLE_MS = 60_000;
+const SAMPLE_MS = 1000;
 
 export interface Station { block: string; x: number; y: number; z: number; dim: string; life: number | null; told: boolean;
   /** A furnace whose input or output slot held something when the body last looked (a batch with no `activeFurnaces` entry: the burn was not observed). */
   holds?: boolean;
   /** Pickup attempts that left the station standing (stations.ts gives up after two) and when the last one began. */
-  tries?: number; lastTry?: number }
+  tries?: number; lastTry?: number;
+  /** Times the body wanted to take it and could not for a reason that passes (an enemy, low health, the pack): it is left after the second. */
+  skips?: number;
+  /** When another player was last seen within PEOPLE_NEAR_M of it (a station someone is using is not taken). */
+  peopleAt?: number }
 
 const lists = new WeakMap<object, Station[]>();
 const dimOf = (bot: any) => String(bot?.game?.dimension ?? 'unknown');
@@ -35,6 +43,32 @@ export function noteStation(bot: object, block: string, cell: Cell): void {
   kept.push({ block, x: cell.x, y: cell.y, z: cell.z, dim: dimOf(bot), life: lifeNumber(bot), told: false });
   while (kept.length > STATION_MAX) kept.shift();
   lists.set(bot, kept);
+  watchPeople(bot);
+}
+
+/** Other players within PEOPLE_NEAR_M of the station now (`bot.players` entries with an entity, never the body itself). */
+export function peopleNear(bot: any, station: { x: number; y: number; z: number }): boolean {
+  try {
+    return Object.values(bot?.players ?? {}).some((player: any) => player?.entity?.position && player.entity !== bot.entity && player.username !== bot.username
+      && Math.hypot(player.entity.position.x - (station.x + 0.5), player.entity.position.y - (station.y + 0.5), player.entity.position.z - (station.z + 0.5)) <= PEOPLE_NEAR_M);
+  } catch { return false; }
+}
+
+/** Someone is at the station now, or was within the last PEOPLE_MS (sampled once a second while the body has any station). */
+export function peopleUsing(bot: any, station: Station, now = Date.now()): boolean {
+  return peopleNear(bot, station) || (station.peopleAt !== undefined && now - station.peopleAt <= PEOPLE_MS);
+}
+
+const watched = new WeakSet<object>();
+/** One light sampler per body: notes when a player stands near a station on the list. It never keeps the process alive and ends with the body. */
+function watchPeople(bot: any): void {
+  if (watched.has(bot) || typeof bot?.once !== 'function') return;
+  watched.add(bot);
+  const timer = setInterval(() => {
+    try { for (const station of lists.get(bot) ?? []) if (peopleNear(bot, station)) station.peopleAt = Date.now(); } catch { /* one sample */ }
+  }, SAMPLE_MS);
+  timer.unref?.();
+  bot.once('end', () => { clearInterval(timer); watched.delete(bot); });
 }
 
 /** What the furnace at `cell` holds, as the body last saw it in its window (written by furnaceWork; a station not in the list is not noted). */

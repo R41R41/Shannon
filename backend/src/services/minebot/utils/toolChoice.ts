@@ -48,6 +48,35 @@ function toolCost(block: BlockLike, item: ToolLike | null | undefined, effects: 
  * drop (an ore wanted for its drop); otherwise the hand counts too (clearing a way).
  */
 export function chooseTool<T extends ToolLike>(block: BlockLike, items: T[], options: { requireHarvest?: boolean; effects?: unknown; /** The quickest tool whatever it wears (a body in water or off its feet: every second is breath). */ fastest?: boolean } = {}): T | null {
+  const chosen = chooseByCost(block, items, options);
+  return options.fastest ? chosen : weakerAxeForWood(block, chosen, items);
+}
+
+/** Axes, weakest first: a wooden or golden axe does the least damage in a fight, a netherite one the most. */
+const AXE_RANK = ['wooden', 'golden', 'stone', 'iron', 'diamond', 'netherite'];
+const axeRank = (item: { name?: string } | null | undefined): number => {
+  const match = /^(wooden|golden|stone|iron|diamond|netherite)_axe$/u.exec(String(item?.name ?? ''));
+  return match ? AXE_RANK.indexOf(match[1]) : -1;
+};
+const WOOD_BLOCK = /(_log|_stem|_wood|_hyphae|_planks|^crafting_table)$/u;
+/** A block an axe is for (a log, a stem, planks, a table): by the registry's material, else by its name. */
+function isAxeBlock(block: BlockLike): boolean {
+  const info = block as unknown as { material?: unknown; name?: unknown };
+  return /mineable/axe/u.test(String(info.material ?? '')) || WOOD_BLOCK.test(String(info.name ?? ''));
+}
+/**
+ * With two axes or more, the one that cuts wood is the weakest, and the stronger ones stay unworn for a fight (11/29: the iron axe, the best weapon, was the one
+ * cutting logs and wearing). One axe is used as before, and a tool that is not an axe (the hand, a pickaxe) is left as chosen.
+ */
+export function weakerAxeForWood<T extends ToolLike>(block: BlockLike, chosen: T | null, items: T[]): T | null {
+  if (!chosen || axeRank(chosen) < 0 || !isAxeBlock(block)) return chosen;
+  const axes = items.filter(item => axeRank(item) >= 0);
+  if (axes.length < 2) return chosen;
+  // Of the same tier the one with fewer uses left goes first (a half-used axe is finished before a fresh one is started).
+  return axes.reduce((best, item) => axeRank(item) < axeRank(best) || (axeRank(item) === axeRank(best) && (usesLeft(item) ?? Infinity) < (usesLeft(best) ?? Infinity)) ? item : best);
+}
+
+function chooseByCost<T extends ToolLike>(block: BlockLike, items: T[], options: { requireHarvest?: boolean; effects?: unknown; fastest?: boolean }): T | null {
   const pick = (pool: T[]) => {
     const candidates: Array<T | null> = [null, ...pool];
     let best: T | null = null;

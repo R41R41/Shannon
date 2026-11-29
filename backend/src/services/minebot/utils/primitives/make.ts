@@ -9,6 +9,8 @@ import { craftEvents } from './craftEvents.js';
 import { withWoodForms } from './woodRecipes.js';
 import { resolveWoodName, syncPack } from './craftSync.js';
 import { woodNear } from '../treeSearch.js';
+import { takeFromFurnaces, ingotCounts } from './makeFurnace.js';
+import { heldCount, wornCount } from './wornArmour.js';
 
 /**
  * make: one item, and the parts it is made of, in a chain of crafts (hands-contract.md 4). The planner says what and how many; the body
@@ -119,9 +121,9 @@ export async function make(ctx: StepContext, input: MakeArgs): Promise<StepOutco
   // where the server held oak_log×10; a copy short of the result would count the resync as made).
   if (bot.currentWindow) { try { bot.closeWindow(bot.currentWindow); } catch { /* closing */ } await wait(ctx, 100); }
   await syncPack(bot);
-  const had = inventoryCount(bot, String(args.item ?? ''));
+  const had = heldCount(bot, String(args.item ?? ''));
   return withProgress(() => makeItem(ctx, args), () => {
-    const gained = Math.max(0, inventoryCount(bot, String(args.item ?? '')) - had);
+    const gained = Math.max(0, heldCount(bot, String(args.item ?? '')) - had);
     return { unit: 'item', done: gained, left: Math.max(0, wanted - gained) };
   });
 }
@@ -188,15 +190,28 @@ async function makeItem(ctx: StepContext, args: MakeArgs): Promise<StepOutcome> 
   if (!item) return fail(bot, 'no_recipe', `${name} は物の名前ではない`);
   const count = Math.max(1, Math.min(64, Math.round(args.count ?? 1)));
   if (!recipesFor(bot, name).length) return fail(bot, 'no_recipe', `${name} の作り方が無い（かまどで焼く物・掘る物・取引で得る物かもしれない）`);
-  const stock = new Map<string, number>();
-  for (const entry of (bot.inventory?.items?.() ?? []) as Array<{ name: string; count: number }>) stock.set(entry.name, (stock.get(entry.name) ?? 0) + entry.count);
-  const before = stock.get(name) ?? 0;
-  const state: State = { stock, steps: [], short: new Map(), nodes: 0 };
-  if (!obtain(bot, name, before + count, state, [])) {
+  const planFromPack = () => {
+    const stock = new Map<string, number>();
+    for (const entry of (bot.inventory?.items?.() ?? []) as Array<{ name: string; count: number }>) stock.set(entry.name, (stock.get(entry.name) ?? 0) + entry.count);
+    const before = stock.get(name) ?? 0;
+    const state: State = { stock, steps: [], short: new Map(), nodes: 0 };
+    return { stock, before, state, ok: obtain(bot, name, before + count, state, []) };
+  };
+  let plan = planFromPack();
+  // 11/30: what is short may be in a furnace of the body's own (done, or done within 30 s, in this or another furnace): it is taken, the body waits for it, and the make goes on.
+  let furnaceWords = '';
+  if (!plan.ok) {
+    try {
+      const gain = await takeFromFurnaces(ctx, plan.state.short, feetCell(bot));
+      if (gain) { furnaceWords = gain.words; plan = planFromPack(); }
+    } catch (error) { if (error instanceof StepStopped || /Action interrupted/u.test(String((error as Error)?.message))) throw error; }
+  }
+  const { stock, state } = plan;
+  if (!plan.ok) {
     const lacking = [...state.short.entries()].map(([part, n]) => `${part}×${n}`);
     const held = stacksOut(new Map([...stock.entries()].filter(([, n]) => n > 0).slice(0, 8)));
     // The hand's line is cut from the back at 160 (actReport.stoppedLine): what the head can act on (the furnaces' seconds, the table, the repeat) goes right after what is short, the long account of what is held after it.
-    return fail(bot, 'missing', `${lacking.join('・') || '?'}${missingContext(bot, lacking.join('・'))}（作る物 ${name}×${count} と途中の物の分。何も作っていない${held.length ? `。持っている ${held.join(' ')}` : ''}）${woodShortWords(bot, state.short)}`);
+    return fail(bot, 'missing', `${furnaceWords ? `${furnaceWords}が、まだ足りない。` : ''}${lacking.join('・') || '?'}${ingotCounts(bot, state.short)}${missingContext(bot, lacking.join('・'))}（作る物 ${name}×${count} と途中の物の分。何も作っていない${held.length ? `。持っている ${held.join(' ')}` : ''}）${woodShortWords(bot, state.short)}`);
   }
   // Room in the pack for what comes of it: a pack with no free slot takes the item only into a stack it already has.
   if (freeSlots(bot) === 0) {
@@ -262,7 +277,7 @@ async function makeItem(ctx: StepContext, args: MakeArgs): Promise<StepOutcome> 
   const final = made.get(name) ?? 0;
   made.delete(name);
   const parts = stacksOut(made);
-  return { ok: true, text: `make 済 ${name}×${final}${parts.length ? `（${parts.join('・')} も作った）` : ''}${placedAt ? `。作業台を ${cellText(placedAt)} に置いた${tableMade ? '（板から作った）' : ''}${STATION_ITEMS.has(name) ? `（その座標は作業台。作った ${name} は持ち物にあり、まだどこにも置かれていない。置くのは smelt）` : ''}` : ''}（今 ${inventoryCount(bot, name)} 個）` };
+  return { ok: true, text: `make 済 ${name}×${final}${parts.length ? `（${parts.join('・')} も作った）` : ''}${placedAt ? `。作業台を ${cellText(placedAt)} に置いた${tableMade ? '（板から作った）' : ''}${STATION_ITEMS.has(name) ? `（その座標は作業台。作った ${name} は持ち物にあり、まだどこにも置かれていない。置くのは smelt）` : ''}` : ''}（今 ${heldCount(bot, name)} 個${wornCount(bot, name) > 0 ? `。うち ${wornCount(bot, name)} 個は体が自動で着た` : ''}）${furnaceWords ? `。${furnaceWords}` : ''}` };
 }
 
 /** The nearest known table within `limit` metres, walked to (the way only) and returned when it is in reach then; else null. */
@@ -283,7 +298,9 @@ function fail(bot: any, reason: string, text: string): StepOutcome {
 /** One craft of a plan: `times` of the recipe, in the table's window when it is a 3x3. What the pack gained of the result is counted, not assumed. */
 async function craftStep(ctx: StepContext, step: Step, table: any, target: string, madeNames: Set<string>): Promise<{ n: number; fail?: StepOutcome }> {
   const bot = ctx.bot;
-  const before = inventoryCount(bot, step.item);
+  // The armour on the body counts with the pack: autoWearArmor puts a made piece on within a second, and the pack does not grow (11/29: "not increased" over two good crafts).
+  const before = heldCount(bot, step.item);
+  const held = () => heldCount(bot, step.item);
   if (bot.currentWindow) { try { bot.closeWindow(bot.currentWindow); } catch { /* closing */ } await wait(ctx, 100); }
   const intermediate = step.item !== target;
   const record = craftEvents(ctx, step.recipe, step.item, intermediate, madeNames);
@@ -291,17 +308,17 @@ async function craftStep(ctx: StepContext, step: Step, table: any, target: strin
     try {
       if (step.recipe.requiresTable === true || step.times === 1) {
         const crafted = await guard(ctx, Promise.resolve(bot.craft(step.recipe, step.times, step.recipe.requiresTable === true ? table : undefined)), 4000 + step.times * 400);
-        if (!crafted) return { n: 0, fail: fail(bot, 'craft_failed', `${step.item} を作る途中で時間切れ（今 ${inventoryCount(bot, step.item)} 個）`) };
+        if (!crafted) return { n: 0, fail: fail(bot, 'craft_failed', `${step.item} を作る途中で時間切れ（今 ${held()} 個）`) };
       } else {
         // In the hand, a round at a time, as the craft hand does (utils/primitives/craft): mineflayer's own loop starts the next round before the last one's result has
         // settled. S5's rig (c1, 2026-11-05): make ender_eye 12 made the twelve powder and then failed the eyes with "missing ingredient", and the head went to hunt
         // endermen for pearls it held.
         for (let round = 0; round < step.times; round++) {
-          const roundStart = inventoryCount(bot, step.item);
+          const roundStart = held();
           const crafted = await guard(ctx, Promise.resolve(bot.craft(step.recipe, 1, undefined)), 4000);
-          if (!crafted) return { n: Math.max(0, inventoryCount(bot, step.item) - before), fail: fail(bot, 'craft_failed', `${step.item} を作る途中で時間切れ（${round}/${step.times} 回目まで。今 ${inventoryCount(bot, step.item)} 個）`) };
+          if (!crafted) return { n: Math.max(0, held() - before), fail: fail(bot, 'craft_failed', `${step.item} を作る途中で時間切れ（${round}/${step.times} 回目まで。今 ${held()} 個）`) };
           if (round + 1 < step.times) await wait(ctx, ROUND_SETTLE_MS);
-          if (inventoryCount(bot, step.item) <= roundStart && round + 1 < step.times) await wait(ctx, ROUND_SETTLE_MS);
+          if (held() <= roundStart && round + 1 < step.times) await wait(ctx, ROUND_SETTLE_MS);
         }
       }
     } catch (error) {
@@ -310,10 +327,10 @@ async function craftStep(ctx: StepContext, step: Step, table: any, target: strin
       return { n: 0, fail: fail(bot, freeSlots(bot) === 0 ? 'full' : 'craft_failed', `${step.item} を作れなかった: ${String((error as Error)?.message ?? error).slice(0, 100)}`) };
     }
     await wait(ctx, 150);
-    let gained = inventoryCount(bot, step.item) - before;
+    let gained = held() - before;
     // The server's pack decides whether the result came (the copy and the server came apart in task 193a86b0).
-    if (gained <= 0 && await syncPack(bot)) gained = inventoryCount(bot, step.item) - before;
-    if (gained <= 0) return { n: 0, fail: fail(bot, freeSlots(bot) === 0 ? 'full' : 'craft_failed', `${step.item} が増えていない（前 ${before} 個、今 ${inventoryCount(bot, step.item)} 個）`) };
+    if (gained <= 0 && await syncPack(bot)) gained = held() - before;
+    if (gained <= 0) return { n: 0, fail: fail(bot, freeSlots(bot) === 0 ? 'full' : 'craft_failed', `${step.item} が増えていない（前 ${before} 個、今 ${held()} 個）`) };
     return { n: gained };
-  } finally { record(); if (intermediate && inventoryCount(bot, step.item) > before) madeNames.add(step.item); }
+  } finally { record(); if (intermediate && held() > before) madeNames.add(step.item); }
 }
