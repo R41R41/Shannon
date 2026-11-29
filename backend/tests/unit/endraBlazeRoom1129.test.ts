@@ -75,7 +75,8 @@ describe('B: the retreat starts at 14 health in a blaze spawner\'s room', () => 
     expect(fleeHealthLimit(bot)).toBe(SPAWNER_RETREAT_HEALTH);
     const threat = fleeThreat(bot);
     expect(threat?.threats.length).toBe(2);
-    expect(threat?.threats.some(at => at.distanceTo(spawner.at!) < 1e-6)).toBe(true);
+    const centre = spawner.at.offset(0.5, 0.5, 0.5);
+    expect(threat?.threats.some(at => at.distanceTo(centre) < 1e-6)).toBe(true);
     expect(fleeThreat(room({ health: SPAWNER_RETREAT_HEALTH, mobs: [blaze()] }))).not.toBeNull();
   });
   it('before: 12 health with no spawner near is not a flee; above 14 it is not either; no blaze means no blaze spawner room', () => {
@@ -98,7 +99,9 @@ describe('B: the retreat starts at 14 health in a blaze spawner\'s room', () => 
 describe('C: the last stand strikes a blaze in reach before the nearest', () => {
   it('a zombie at 1.5 m and a blaze at 3 m: the blaze; the zombie alone: the zombie; a blaze out of reach (4 m): the zombie as before', () => {
     const items = [SWORD];
+    const dbg = (value: any) => console.log('DBG', JSON.stringify(value, (key, v) => key === 'target' ? { id: v.id, name: v.name } : v));
     const both = lastStandChoice(room({ health: 4, items, mobs: [mob(2, 'zombie', new Vec3(1.5, 65, 0.5)), mob(3, 'blaze', new Vec3(3.4, 65, 0.5))] }));
+    dbg(both);
     expect(both).toMatchObject({ kind: 'hit', target: { id: 3 } });
     expect(lastStandChoice(room({ health: 4, items, mobs: [mob(2, 'zombie', new Vec3(1.5, 65, 0.5))] }))).toMatchObject({ kind: 'hit', target: { id: 2 } });
     expect(lastStandChoice(room({ health: 4, items, mobs: [mob(2, 'zombie', new Vec3(1.5, 65, 0.5)), mob(3, 'blaze', new Vec3(4.2, 65, 0.5))] }))).toMatchObject({ kind: 'hit', target: { id: 2 } });
