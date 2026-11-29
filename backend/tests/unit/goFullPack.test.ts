@@ -3,7 +3,7 @@ import { Vec3 } from 'vec3';
 import { makeSim, type Ground, type Sim } from '../helpers/physicsBody.js';
 import { go } from '../../src/services/minebot/utils/primitives/go.js';
 import { fullPackWatch } from '../../src/services/minebot/utils/primitives/common.js';
-import { packStops } from '../../src/services/minebot/instantSkills/act.js';
+import { fullPackCuts, packStops } from '../../src/services/minebot/instantSkills/act.js';
 
 // Run 47 (hold 5): a go that dug through deepslate for 69 s was stopped 2.5 m short by the act's watch ("the pack is full") because the stones it dug filled the 36 slots. A go arrives
 // without room in the pack; what it digs lies unpicked and the line says so. Only the hands whose aim is to take things stop for a full pack.
@@ -17,6 +17,12 @@ describe('which hands stop for a full pack', () => {
     expect(packStops({ do: 'dig', collect: false } as never)).toBe(false);
     for (const hand of ['go', 'vertical', 'walk', 'portal', 'place', 'pillarUp', 'use', 'look', 'jump', 'sneak', 'equip', 'attack', 'fight', 'shoot', 'eat', 'drop', 'wait']) expect(packStops({ do: hand } as never), hand).toBe(false);
     expect(packStops(null)).toBe(false);
+    // 11/30: pickup and mine make room themselves at their own step, so the watch leaves them; the other hands that take things are cut as before.
+    for (const hand of ['pickup', 'mine']) expect(fullPackCuts({ do: hand } as never, 3, 0), hand).toBe(false);
+    for (const hand of ['hunt', 'obsidian', 'chest', 'furnace', 'smelt', 'make', 'craft', 'dig']) expect(fullPackCuts({ do: hand } as never, 3, 0), hand).toBe(true);
+    for (const [hand, startFree, free] of [['chest', 3, 1], ['chest', 0, 0], ['go', 3, 0]] as const) expect(fullPackCuts({ do: hand } as never, startFree, free), `${hand} ${startFree} ${free}`).toBe(false);
+    expect(fullPackCuts({ do: 'dig', collect: false } as never, 3, 0)).toBe(false);
+    expect(fullPackCuts(null, 3, 0)).toBe(false);
   });
 });
 

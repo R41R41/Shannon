@@ -20,7 +20,6 @@ import { dimensionOf, dimensionWords, portalWalks, walk } from '../utils/primiti
 import { dig } from '../utils/primitives/dig.js';
 import { place } from '../utils/primitives/place.js';
 import { carryAway } from '../utils/primitives/stations.js';
-import { makeRoomFor } from '../utils/primitives/packRoom.js';
 import { findEntity, use } from '../utils/primitives/use.js';
 import { craft, nearestTable, tableInReach } from '../utils/primitives/craft.js';
 import { furnace } from '../utils/primitives/furnace.js';
@@ -184,6 +183,15 @@ export function packStops(hand: Pick<ActHand, 'do' | 'collect'> | null): boolean
   return PACK_TAKING.has(hand.do);
 }
 const PACK_TAKING = new Set<string>(['pickup', 'mine', 'hunt', 'obsidian', 'chest', 'furnace', 'smelt', 'make', 'craft']);
+/**
+ * 11/30 (stock): the hands that make room themselves, at a step of their own (utils/primitives/packRoom makeRoomFor), and say so when they cannot: the act's watch does not cut them when the pack fills.
+ * Room is never made from the watch, beside the hand that runs: it is a drop, a hand of up to 10 s that digs a pit, and two hands would take the dig, the look and the held item from each other.
+ */
+const MAKES_OWN_ROOM = new Set<string>(['pickup', 'mine']);
+/** Whether the act's watch cuts the hand now: the pack filled during the act (it had a free slot at the start) under a hand that takes things and makes no room itself. */
+export function fullPackCuts(hand: Pick<ActHand, 'do' | 'collect'> | null, startFree: number, free: number): boolean {
+  return startFree > 0 && free === 0 && packStops(hand) && !MAKES_OWN_ROOM.has(hand!.do);
+}
 export function handContinuesOnFail(hand: Pick<ActHand, 'do' | 'onFail'>): boolean {
   return hand.onFail ? hand.onFail === 'continue' : CONTINUES_ON_FAIL.has(hand.do);
 }
@@ -192,7 +200,7 @@ export function handContinuesOnFail(hand: Pick<ActHand, 'do' | 'onFail'>): boole
 /** Reflex kinds in the ledger that do not stop an act: the shield and the fireball struck back are part of a fight (the contract's 1.4); the budget is a notice. */
 const LEDGER_QUIET = new Set(['shield', 'fireball', 'budget', 'magma', 'pickup', 'armor', 'cover_none', 'melee_none', 'anger']);
 const REFLEX_NAMES: Record<string, string> = { 'floor-eat': '食事（飢え・瀕死）', 'floor-retreat': '退避（点火したクリーパー・矢）', 'floor-dragon': '竜の息・火の玉・止まり木の体から離れる（エンド）', 'floor-flee': '低体力の逃走', 'floor-last-stand': '逃げ道が無い時の最後の手', 'floor-cover': '燃えて射手から見えている時に射線を切る', 'floor-melee': '近接の敵が近い時の最小の 1 手（打ち返す・間にブロック・2 段上がる・空所の縁から離れる）',
-  'floor-spawner': '近くの銀魚のスポナーを体が先に壊しに入った（部屋に着いたので、頭の返事を待たず自動で。壊し終わると、止められた手は続きから走る）', 'floor-shelter': '逃げ道が無い時の囲い', 'auto-swim': '泳ぎ（呼吸）', 'constant:auto-swim': '泳ぎ（呼吸）', 'lava-escape': '溶岩からの脱出', 'floor-armor': '防具', 'floor-water-hole': '水の穴にはまって動けない時の、体の出方（丸石を 1 個置く・壁を掘る）' };
+  'floor-spawner': '近くの銀魚のスポナーを体が先に壊しに入った（部屋に着いたので、頭の返事を待たず自動で。壊し終わると、止められた手は続きから走る）', 'floor-shelter': '逃げ道が無い時の囲い', 'auto-swim': '泳ぎ（呼吸）', 'constant:auto-swim': '泳ぎ（呼吸）', 'lava-escape': '溶岩からの脱出', 'floor-armor': '防具', 'floor-fort': '怒ったエンダーマンに襲われて、水を置いて池の中で戦う', 'floor-water-hole': '水の穴にはまって動けない時の、体の出方（丸石を 1 個置く・壁を掘る）' };
 const reflexName = (reason: unknown) => { const text = String(reason ?? ''); return REFLEX_NAMES[text] ?? REFLEX_NAMES[text.replace(/^constant:/u, '')] ?? text; };
 
 /** The body's own words for the tool (the head shows its own definition: minecraftActContract.ts ACT_DESCRIPTION). */
@@ -605,9 +613,6 @@ export async function runAct(bot: any, hands: ActHand[], stopIf?: ActStopIf, fac
   const mark = ledger?.mark() ?? 0;
   const startFree = freeSlots(bot);
   let handNow: ActHand | null = null;
-  /** 11/30 (stock): the running hand's context, for the room made when the pack fills (below), and the state of that try ('trying' while it runs, 'failed' when it freed nothing). */
-  let handCtx: StepContext | null = null;
-  let roomTry: 'trying' | 'failed' | null = null;
   const watched = new Map<string, string>();
   const base0 = feetCell(bot);
   if (stopIf?.blockChanged && base0) {
@@ -709,16 +714,7 @@ export async function runAct(bot: any, hands: ActHand[], stopIf?: ActStopIf, fac
       }
       hurtOrFall();
       // Run 47 (hold 5): only a hand whose aim is to take things stops for a full pack; a go or a vertical arrives without room (what it digs falls, and its line says so).
-      if (startFree > 0 && freeSlots(bot) === 0 && packStops(handNow)) {
-        // 11/30 (stock): before the act stops for a full pack, one slot is made (the lowest-value things are thrown, utils/primitives/packRoom); with a slot free the hand goes on. It stops when nothing could be freed.
-        if (roomTry === null && handCtx) {
-          roomTry = 'trying';
-          void makeRoomFor(handCtx, undefined, 1).then(room => { roomTry = room.ok && freeSlots(bot) > 0 ? null : 'failed'; }, () => { roomTry = 'failed'; });
-          return;
-        }
-        if (roomTry === 'trying') return;
-        return stopWith('持ち物が満杯になった', 'inventory_full');
-      }
+      if (fullPackCuts(handNow, startFree, freeSlots(bot))) return stopWith('持ち物が満杯になった', 'inventory_full');
     } catch { /* a watch must not stop the body */ }
   };
   const timer = setInterval(watch, options.tickMs ?? 100);
@@ -825,7 +821,6 @@ export async function runAct(bot: any, hands: ActHand[], stopIf?: ActStopIf, fac
       if (!base) { stopWith('体が無い（接続が切れた）', 'disconnected'); skip(index); return false; }
       const made: Array<Omit<InventoryEvent, 'id' | 'obsSeq' | 'deliverySeq'>> = [];
       const ctx: StepContext = { bot, stop: control.signal, deadline, facing, base, progress: detail => emit(index, 'in_progress', detail), record: event => { made.push(event); } };
-      handCtx = ctx; roomTry = null;
       emit(index, 'in_progress');
       try { actContext?.onHandStart?.({ hand: index + 1, pass }); } catch { /* the record never stops a hand */ }
       const began = Date.now();
