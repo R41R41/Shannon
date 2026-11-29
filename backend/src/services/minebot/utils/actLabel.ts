@@ -19,6 +19,7 @@ export function stepLabel(step: StepLike): string {
     case 'use': return `use ${step.item ?? '手の物'}${at ? ` ${at}` : ''}${step.target !== undefined ? ` → ${step.target}` : ''}`;
     case 'bed_burst': return `bed_burst ${step.target ?? ''} 最大${step.count ?? '?'}床 ${at}`.trim();
     case 'bed_reserve': return (step as { on?: boolean }).on === false ? 'bed_reserve 取り消し' : `bed_reserve 爆発${step.count ?? 5}回まで ${step.seconds ?? 120}秒`;
+    case 'break_spawner': return `break_spawner ${at || '近くの銀魚のスポナー'}`.trim();
     case 'craft': return `craft ${step.item}×${step.count ?? 1}`;
     case 'attack': case 'shoot': return `${step.do} ${step.target ?? at}`;
     case 'fight': return `fight ${step.target ?? ''}${(step as { stance?: string }).stance === 'flee' ? ' 逃げ' : ''}`.trim();
