@@ -28,7 +28,8 @@ export function fightsFirst(bot: unknown, args: unknown): boolean {
   return first === 'fight' || first === 'attack';
 }
 import { craftDoneDespiteCut, craftWitness, type CraftWitness } from '../../utils/cutCraftRecovery.js';
-import { renderActReport, takeActReport } from '../../utils/actReport.js';
+import { renderActReport, takeActReport, type ActReport } from '../../utils/actReport.js';
+import { GO_RESUME_MAX, GO_RESUME_MIN_SECONDS, goResumeWords, mergeResumed, reflexCutGo, reflexKindOf, resumeBlocked, resumeHands, type ReflexKind } from './goResume.js';
 import { incidentsOf, withIncidentText, type HoldRelease } from '../../utils/incidents.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { installLife, type LifeKeeper } from '../../utils/life.js';
@@ -437,7 +438,8 @@ export class NativeCommonFcaBody implements CommonFcaActuator {
       let args: unknown[] = [];
       if (command.kind === 'skill') {
         const resolved = this.catalog.resolve(command.skill ?? '', command.arguments ?? {});
-        capability = resolved.skill.skillName; args = resolved.args; work = () => resolved.skill.run(...resolved.args);
+        // `args` is read when the skill runs: a go cut by a reflex is run again with the hands left (goResume, below).
+        capability = resolved.skill.skillName; args = resolved.args; work = () => resolved.skill.run(...args);
       } else if (command.kind === 'reflex' && command.operation) {
         const operation = command.operation, candidate = operation.candidate;
         if (JSON.stringify(operation.context) !== JSON.stringify(command.context) || candidate.sessionId !== command.context.sessionId
@@ -546,11 +548,13 @@ export class NativeCommonFcaBody implements CommonFcaActuator {
       }
       try {
       const actStartedAt = Date.now();
+      /** When each hand of the act running now began (by its number in that run): what a cut go has used of its seconds. */
+      const handStarts = new Map<number, number>();
       // Continue contracts (3, 8): what the act knows of the command (ids for its events, where each hand began, the lapses before each hand).
       const beginActContext = () => {
         setActContext(this.bot, { command: command.id, ...(command.queue?.item ? { item: command.queue.item } : {}), ...(command.queue?.queue ? { queue: command.queue.queue } : {}),
           life: Number(command.context?.life ?? this.life.number), ...(this.headBoot ? { headBoot: this.headBoot } : {}), bodyBoot: BODY_BOOT,
-          onHandStart: info => this.recordHandStart(command, info),
+          onHandStart: info => { handStarts.set(info.hand, Date.now()); this.recordHandStart(command, info); },
           lapse: first => { const bad = this.lapseOf(command, first); return bad ? { code: bad.code, why: bad.why } : null; } });
         (this.bot as { nextObsSeq?: () => number }).nextObsSeq = () => this.sequence + 1;
       };
@@ -589,6 +593,39 @@ export class NativeCommonFcaBody implements CommonFcaActuator {
       }
       if (bedWaits > 0) lead = [lead, `ベッド爆破の予約が反射のため ${bedWaits} 回止まり、そのたびに反射が放された後で体が再開した（反射を待った時間は合わせて ${(bedWaitedMs / 1000).toFixed(1)}秒）`].filter(Boolean).join('。');
       if (bedNotResumed) lead = [lead, `ベッド爆破の予約は、${bedNotResumed}、再開しないで捨てた（残りが要るなら、頭がこの残りで予約し直す）`].filter(Boolean).join('。');
+      // 11/29 (the End run): a go a reflex cut in the middle (the dragon's breath, the melee step) is gone on by the body once the reflex has let go (goResume), with the hands
+      // after it, at most GO_RESUME_MAX times; unsafe (low health, an enemy still near, the place in the breath) or past the cap, it goes back to the head with why.
+      let heldAct: ActReport | null = null;
+      if (capability === 'act' && !readOnly && command.kind === 'skill' && !isBedReserveOnly(args) && !result.success && !signal.aborted) {
+        const kinds: ReflexKind[] = [];
+        let resumes = 0, waitedMs = 0, cutAt = 0, handedBack = '';
+        for (;;) {
+          const report = takeActReport(this.bot, actStartedAt);
+          if (!report) break;
+          heldAct = heldAct ? mergeResumed(heldAct, report, cutAt) : report;
+          if (result.success || signal.aborted) break;
+          const hands = args[0] as Array<Record<string, unknown>>;
+          const cut = Array.isArray(hands) ? reflexCutGo(report, hands, args[5]) : null;
+          if (!cut) break;
+          kinds.push(reflexKindOf(report.stoppedWhy));
+          if (resumes >= GO_RESUME_MAX) { handedBack = `続けた回数が上限の ${GO_RESUME_MAX} 回に達したため`; break; }
+          const goBegan = handStarts.get(cut.index + 1) ?? actStartedAt;
+          const waited = await this.afterReflex(signal, deadline);
+          if (waited && waited.outcome !== 'free') { handedBack = waited.outcome === 'late' ? '反射が放されるのを命令の残り時間内に待てなかったため' : '命令が取り消されたため'; break; }
+          if (waited) waitedMs += waited.ms;
+          const remaining = Math.min(limit, deadline - this.now());
+          const next = resumeHands(hands, cut.index, (Date.now() - goBegan) / 1000);
+          const blocked = signal.aborted ? '命令が取り消されたため' : remaining < 5_000 ? '命令の残り時間が 5 秒に満たないため'
+            : next.seconds < GO_RESUME_MIN_SECONDS ? 'go の秒数がほぼ尽きていたため' : resumeBlocked(this.bot as never, hands[cut.index]);
+          if (blocked) { handedBack = blocked; break; }
+          cutAt += cut.index + 1;
+          args = [next.hands, ...args.slice(1)];
+          resumes++;
+          handStarts.clear();
+          result = await runAct(remaining);
+        }
+        if (kinds.length && (resumes > 0 || handedBack)) lead = [lead, goResumeWords(kinds, resumes, waitedMs, handedBack)].filter(Boolean).join('。');
+      }
       const trace = (result as { execution?: { lockAt?: number; firstMotorAt?: number; motorOps?: number } }).execution;
       if (trace?.lockAt) timing.lockAt = new Date(trace.lockAt).toISOString();
       if (trace?.firstMotorAt) timing.firstMotorAt = new Date(trace.firstMotorAt).toISOString();
@@ -614,7 +651,7 @@ export class NativeCommonFcaBody implements CommonFcaActuator {
       const note = ledger?.noteSince(mark);
       // An act says its own steps (utils/actReport): when a reflex or a cancel cut it, the action layer's answer is a bare
       // "interrupted", so the act's report is told instead, with the reflex's note and the map as it is after the reflex let go.
-      const act = capability === 'act' ? takeActReport(this.bot, actStartedAt) : null;
+      const act = capability === 'act' ? (heldAct ?? takeActReport(this.bot, actStartedAt)) : null;
       if (lapsedAfterLock.value) {
         // The lock came, and the lapse was found in that moment: no hand began.
         this.notRun(command);
