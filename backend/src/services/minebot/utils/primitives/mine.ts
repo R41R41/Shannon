@@ -5,6 +5,8 @@ import { blockAt, cellNow, cellText, eyeDistance, findItem, freeSlots, inventory
   type StepContext, type StepOutcome } from './common.js';
 import { cheaperThanAsked, dig } from './dig.js';
 import { pickup } from './pickup.js';
+import { leaveDrops, startDropWatch } from './dropWatch.js';
+import { makeRoomFor } from './packRoom.js';
 import { canWorkOn } from './getNear.js';
 import { go, sealedAtWords } from './go.js';
 import { dugCellName, noteDugCell } from './dugCells.js';
@@ -94,6 +96,11 @@ function gainedText(bot: any, before: Map<string, number>): string {
   const gained: string[] = [];
   for (const [name, count] of packCounts(bot)) if (count > (before.get(name) ?? 0)) gained.push(`${name}×${count - (before.get(name) ?? 0)}`);
   return gained.slice(0, 4).join(' ');
+}
+/** The name of the first thing this block drops (the block's own name when the registry does not say): what the room made for it is for. */
+function dropName(bot: any, block: string): string {
+  const id = ((bot.registry?.blocksByName?.[block]?.drops ?? []) as number[])[0];
+  return String(bot.registry?.items?.[id]?.name ?? block);
 }
 /** Whether the pack can take what this block drops: a free slot, or a stack of it that is not full. */
 function roomForDrops(bot: any, block: string): boolean {
@@ -189,6 +196,10 @@ async function mineVein(ctx0: StepContext, args: MineArgs, result: { dug: number
   const open = new Map<string, Cell>(starts.map(cell => [keyOf(cell), cell]));
   const attempts = new Map<string, number>();
   let sincePick = 0, failsInARow = 0, missedNote = '', fallNote = '', capped = false, footNote = '';
+  /** What the pick-up said when it let the drops go (enemies that cannot be beaten, health at the flee's line): the hand ends with it, and the reflexes have the body. */
+  let dangerText = '';
+  /** What the body threw to make room for what the cells drop (packRoom), told once in the line. */
+  let roomNote = '';
   const wetCache = new Map<string, { at: number; heavy: boolean }>();
   const oreKind = /(?:_ore|ancient_debris)$/u.test(block);
   let wetDeferred = 0, wetNote = '';
@@ -201,7 +212,7 @@ async function mineVein(ctx0: StepContext, args: MineArgs, result: { dug: number
   const pocketTried = new Set<number>();
 
   /** Picks up what the dug cells dropped. 'full' when the pack has no room for it. */
-  const collectDrops = async (walkIn = true): Promise<'ok' | 'full'> => {
+  const collectDrops = async (walkIn = true): Promise<'ok' | 'full' | 'danger'> => {
     sincePick = 0; missedNote = ''; fallNote = '';   // what is said at the end is what the last pick-up left
     if (!collect || !dugCells.length) return 'ok';
     const at = bot.entity?.position;
@@ -212,6 +223,7 @@ async function mineVein(ctx0: StepContext, args: MineArgs, result: { dug: number
     // This pick-up digs nothing (canDig []): digging to a drop that lies in rock is the walk-in below, one rule; its rock counts against maxDig for the road too, but each walked-to drop may dig at least POCKET_MIN_DIG cells even when the budget is spent, and maxDig 0 digs nothing (the pick-up's own 1-3 cell dig,
     // issue 3, is for the hands that name a drop and have no walk-in of their own; with both here the same drop would be tried twice).
     const picked = await pickup(ctx, { ids: drops.map(entity => entity.id), canDig: [] });
+    if (!picked.ok && picked.reason === 'danger') { dangerText = picked.text; return 'danger'; }
     if (!picked.ok && picked.reason === 'inventory_full') return 'full';
     const missed = /拾えなかった: (.*)$/u.exec(picked.text);
     if (missed) missedNote = `拾えなかった: ${missed[1]}`;
@@ -232,10 +244,17 @@ async function mineVein(ctx0: StepContext, args: MineArgs, result: { dug: number
       const began = Date.now();
       const spot = { x: Math.floor(entity.position.x), y: Math.floor(entity.position.y + 1e-3), z: Math.floor(entity.position.z) };
       const seconds = Math.max(5, Math.min(POCKET_SECONDS_EACH, (POCKET_SECONDS_ALL * 1000 - pocketMs) / 1000, (ctx.deadline - began) / 1000));
-      const gone = await go(ctx, { goals: [spot], range: 0, canDig: roadWords, maxDig: Math.max(POCKET_MIN_DIG, roadBudget - result.road - pocketDug - sealDug), canPlace: undefined, seconds });
+      // 11/30: the walk into the rock for a drop is watched as the pick-up's is (the same rule): when it says so the way ends, the drop is told with its place, and the hand ends.
+      const watch = startDropWatch(bot);
+      let gone: StepOutcome;
+      try { gone = await go(ctx, { goals: [spot], range: 0, canDig: roadWords, maxDig: Math.max(POCKET_MIN_DIG, roadBudget - result.road - pocketDug - sealDug), canPlace: undefined, seconds }); }
+      finally { watch.stop(); }
       pocketDug += Number(gone.data?.work?.dug ?? 0);
+      const pocketDanger = watch.why();
+      if (pocketDanger) { dangerText = `落とし物へ岩を掘って近づく途中で引いた。${leaveDrops(bot, pocketDanger, lying())}`; return 'danger'; }
       if (bot.entities?.[entity.id]) {
         const taken = await pickup(ctx, { ids: [entity.id], canDig: [] });
+        if (!taken.ok && taken.reason === 'danger') { dangerText = taken.text; return 'danger'; }
         if (!taken.ok && taken.reason === 'inventory_full') return 'full';
       }
       pocketMs += Date.now() - began;
@@ -302,11 +321,18 @@ async function mineVein(ctx0: StepContext, args: MineArgs, result: { dug: number
       continue;
     }
     if (!roomForDrops(bot, block)) {
-      await collectDrops();
-      if (!roomForDrops(bot, block)) return problem('full', '持ち物が満杯で、落ちる物を入れる所が無い', cell);
+      if (await collectDrops() === 'danger') return problem('danger', dangerText, cell);
+      if (!roomForDrops(bot, block)) {
+        // 11/30 (stock): the pack is full of what the body can spare (rock, netherrack, gravel): it throws one slot's worth (packRoom) and goes on, instead of ending the vein.
+        const made = await makeRoomFor(ctx, dropName(bot, block), 1);
+        if (made.text) roomNote = made.text;
+        if (!roomForDrops(bot, block)) return problem('full', `持ち物が満杯で、落ちる物を入れる所が無い${made.text ? `（${made.text}）` : ''}`, cell);
+      }
     }
     if (!pick.near) {
-      if (await collectDrops() === 'full') return problem('full', '拾った物で持ち物が満杯になった', cell);
+      const walked = await collectDrops();
+      if (walked === 'danger') return problem('danger', dangerText, cell);
+      if (walked === 'full') return problem('full', '拾った物で持ち物が満杯になった', cell);
       const gone = await approach(cell);
       if (gone) {
         if (gone.fatal) return problem(gone.reason, gone.text, cell);
@@ -337,7 +363,11 @@ async function mineVein(ctx0: StepContext, args: MineArgs, result: { dug: number
       if (isLava(now)) return problem('danger', `${cellText(cell)} を掘ると ${now} が流れ込んだ`, cell);
       // Water came in with the hole: the body is put on its feet (a block under them, the stream stopped) and the vein goes on.
       if (isLiquid(now)) { const steady = await steadyInWater(ctx, { toward: cell }); if (steady.words) footNote = steady.words; }
-      if (collect && sincePick >= PICK_EVERY && await collectDrops() === 'full') return problem('full', '拾った物で持ち物が満杯になった', cell);
+      if (collect && sincePick >= PICK_EVERY) {
+        const walked = await collectDrops();
+        if (walked === 'danger') return problem('danger', dangerText, cell);
+        if (walked === 'full') return problem('full', '拾った物で持ち物が満杯になった', cell);
+      }
       ctx.progress?.(`${result.dug}/${count}`);
       continue;
     }
@@ -362,10 +392,12 @@ async function mineVein(ctx0: StepContext, args: MineArgs, result: { dug: number
       }
     }
   }
-  if (await collectDrops() === 'full') return problem('full', '拾った物で持ち物が満杯になった', feetCell(bot) ?? undefined);
+  const lastWalk = await collectDrops();
+  if (lastWalk === 'danger') return problem('danger', dangerText, feetCell(bot) ?? undefined);
+  if (lastWalk === 'full') return problem('full', '拾った物で持ち物が満杯になった', feetCell(bot) ?? undefined);
 
   const got = gainedText(bot, packBefore);
-  const road = `${result.road ? `・道を ${result.road} マス掘った` : ''}${pocketDug ? `・落とし物へ岩を ${pocketDug} マス掘って近づいた` : ''}${footNote ? `・${footNote}` : ''}${roadBudget > roadAsked ? `・道を掘る上限を ${roadAsked} から ${roadBudget} に延ばした` : ''}${wetDeferred ? `・周りに水が多い鉱石 ${wetDeferred} マスは後回しにした` : ''}${wetNote ? `・${wetNote}` : ''}${startNote}`;
+  const road = `${result.road ? `・道を ${result.road} マス掘った` : ''}${pocketDug ? `・落とし物へ岩を ${pocketDug} マス掘って近づいた` : ''}${footNote ? `・${footNote}` : ''}${roomNote ? `・${roomNote}` : ''}${roadBudget > roadAsked ? `・道を掘る上限を ${roadAsked} から ${roadBudget} に延ばした` : ''}${wetDeferred ? `・周りに水が多い鉱石 ${wetDeferred} マスは後回しにした` : ''}${wetNote ? `・${wetNote}` : ''}${startNote}`;
   const avoided = skipped.filter(entry => entry.kind === 'liquid' || entry.kind === 'footing' || entry.kind === 'other');
   // The place it fell to goes first: after a long pick-up reason the act's cut (160 characters then, 240 now) took it (in the middle of a number).
   const lost = missedNote ? `。${fallNote ? `${fallNote}・` : ''}${missedNote.length > 140 ? `${missedNote.slice(0, 139)}…` : missedNote}` : '';
