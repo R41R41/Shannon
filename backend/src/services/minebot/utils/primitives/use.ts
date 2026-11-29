@@ -17,6 +17,7 @@ import { compassOf, eyeReportOf, EYE_FATE_MS, EYE_WATCH_MS, watchEyeFlight } fro
 import { barterMany, barterWithPiglin } from '../huntBarter.js';
 import { blastAt } from '../crystalBlast.js';
 import { entityHealth } from '../mapMarks.js';
+import { BodyMap } from '../../execution/motorHosts.js';
 import { boxDistance, partBox } from '../dragonParts.js';
 import { endDragonOf } from '../dragonState.js';
 
@@ -274,8 +275,10 @@ async function blowBed(ctx: StepContext, cell: Cell, block: any): Promise<StepOu
   return { ok: true, at: cell, data: seen.data, text: `${cellText(cell)} のベッドが${seen.blew}` };
 }
 
-const lastUnfilled = new WeakMap<object, { key: string; times: number }>();
-const lastPool = new WeakMap<object, Array<{ x: number; y: number; z: number; at: number }>>();
+/** Keyed by the native body (each act reads them through a new motor port); a repeat count is forgotten after UNFILLED_KEEP_MS. */
+const lastUnfilled = new BodyMap<{ key: string; times: number; at: number }>();
+const lastPool = new BodyMap<Array<{ x: number; y: number; z: number; at: number }>>();
+const UNFILLED_KEEP_MS = 300_000;
 /** Which way the eyes face against the cell: "向きは目標から右へ 40°" (0° is straight at it). */
 export function facingWords(bot: any, cell: Cell): string {
   const at = bot.entity?.position;
@@ -380,13 +383,13 @@ export async function use(ctx: StepContext, args: UseArgs): Promise<StepOutcome>
       const between = lineBlocker(bot, cell);
       const key = `${cell.x},${cell.y},${cell.z}`;
       const last = lastUnfilled.get(bot);
-      const times = last && last.key === key ? last.times + 1 : 1;
+      const times = last && last.key === key && Date.now() - last.at < UNFILLED_KEEP_MS ? last.times + 1 : 1;
       // The pool, not the cell: a source beside the last one is the same water from the same stand (run 9: seven different cells of one pool, each told "first time").
       const now = Date.now();
       const recent = (lastPool.get(bot) ?? []).filter(entry => now - entry.at < 300_000);
       const pool = recent.filter(entry => Math.hypot(entry.x - cell.x, entry.y - cell.y, entry.z - cell.z) <= 4).length + 1;
       lastPool.set(bot, [...recent, { x: cell.x, y: cell.y, z: cell.z, at: now }]);
-      lastUnfilled.set(bot, { key, times });
+      lastUnfilled.set(bot, { key, times, at: now });
       return stopped(bot, 'not_filled', `${placeText(bot, cell)} の ${block.name} を汲めなかった${times >= 2 ? `。同じ座標で ${times} 回目` : ''}${pool >= 3 ? `。この水（4 マス以内の別の源を含む）へは ${pool - 1} 回汲めなかった。原因: ${between ? `間の壁 ${cellText(between.cell)}（${between.name}）` : aims.length ? `線が通る ${aims.length} 点でも汲めず` : '視線が通らない'}` : pool >= 2 ? `。この水（4 マス以内の別の源を含む）で ${pool} 回目` : ''}（${between
         ? `目との間の ${cellText(between.cell)} が ${between.name}` : aims.length ? `${aims.length} か所を狙っても汲めなかった` : '視線が届かないか、手前に何かある'}。目から${distance.toFixed(1)}m・${facingWords(bot, cell)}。今 ${cellNow(bot, cell)}）`, cell);
     }

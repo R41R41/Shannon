@@ -1,5 +1,6 @@
 import { Vec3 } from 'vec3';
 import { feetCell } from './localMap.js';
+import { BodyMap } from '../execution/motorHosts.js';
 import { eyeHeight } from './bodyPose.js';
 
 /**
@@ -9,7 +10,9 @@ import { eyeHeight } from './bodyPose.js';
  */
 const SWIM_STOP = /泳ぎ|呼吸|酸素|浮上/u;
 const DIGGING = new Set(['dig', 'mine', 'obsidian']);
-const counts = new WeakMap<object, Map<string, number>>();
+/** Keyed by the native body (each act reads it through a new motor port); a count is forgotten after COUNT_KEEP_MS. */
+const counts = new BodyMap<{ at: number; table: Map<string, number> }>();
+const COUNT_KEEP_MS = 10 * 60_000;
 
 interface WaterBody {
   entity?: { position: { x: number; y: number; z: number }; isInWater?: boolean };
@@ -33,8 +36,9 @@ function waterDigWordsOf(bot: WaterBody, handKind: string, stoppedWhy: string | 
   if (!feetWet && !headWet && bot.entity?.isInWater !== true) return null;
   const feet = feetCell(bot as never);
   const key = feet ? `${feet.x},${feet.y},${feet.z}` : 'here';
-  const table = counts.get(bot as object) ?? new Map<string, number>();
-  counts.set(bot as object, table);
+  const now = Date.now(), held = counts.get(bot as object);
+  const table = held && now - held.at <= COUNT_KEEP_MS ? held.table : new Map<string, number>();
+  counts.set(bot as object, { at: now, table });
   const times = (table.get(key) ?? 0) + 1;
   table.set(key, times);
   const oxygen = Math.max(0, Math.round(bot.oxygenLevel ?? 20));
