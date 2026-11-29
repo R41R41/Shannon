@@ -291,7 +291,7 @@ describe('10. 11. the dragon\'s history and the fireballs that landed', () => {
 });
 
 describe('14. what the reflexes did to the pack', () => {
-  it('a meal a reflex ate in the middle of a hand is the reflex's, not the hand's, when the hand is told through a port', async () => {
+  it("a meal a reflex ate in the middle of a hand is the reflex's, not the hand's, when the hand is told through a port", async () => {
     const items = [{ name: 'bread', count: 3 }, { name: 'stone', count: 5 }];
     const bot: any = Object.assign(new EventEmitter(), {
       inventory: { items: () => items.filter(item => item.count > 0) }, heldItem: { name: 'bread' },
