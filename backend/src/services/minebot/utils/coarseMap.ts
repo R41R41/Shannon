@@ -50,7 +50,8 @@ export class CoarseMap {
     const px = Math.floor(cx / PAGE_CELLS), pz = Math.floor(cz / PAGE_CELLS), key = pageKey(px, pz);
     let page = this.pages.get(key);
     if (!page && make) {
-      page = { data: new Uint8Array(PAGE_BYTES), px, pz, used: 0 };
+      // The new page is the most recently used, so that the eviction below takes the oldest one and not this.
+      page = { data: new Uint8Array(PAGE_BYTES), px, pz, used: ++this.tick };
       this.pages.set(key, page);
       if (this.pages.size > MAX_PAGES) this.evict();
     }
@@ -85,11 +86,13 @@ export class CoarseMap {
   set(cx: number, cz: number, c: Cell): void {
     const page = this.page(cx, cz, true)!;
     const o = this.offset(cx, cz), d = page.data;
+    const before = d.slice(o, o + CELL_BYTES);
     d[o] = (c.kind & KIND_MASK) | (c.shore ? F_SHORE : 0) | (c.hint ? F_HINT : 0);
     const y = Math.max(-32768, Math.min(32767, Math.round(c.y)));
     d[o + 1] = y & 255; d[o + 2] = (y >> 8) & 255;
     d[o + 3] = u8(c.water); d[o + 4] = u8(c.tree); d[o + 5] = u8(c.cliff); d[o + 6] = u8(c.lava); d[o + 7] = Math.max(0, Math.min(255, Math.round(c.relief * 16)));
-    this.dirty = true;
+    // Only a cell that came out different needs saving (a chunk read again as it was does not).
+    for (let i = 0; i < CELL_BYTES; i++) if (before[i] !== d[o + i]) { this.dirty = true; break; }
   }
 
   /** How many cells have been seen. */

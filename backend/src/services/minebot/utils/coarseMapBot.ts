@@ -8,11 +8,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
+import { promisify } from 'node:util';
 import { CoarseMap, parseMap, serializeMap, type ColumnSampler, type Sample } from './coarseMap.js';
 
 /** What a block is for the surface: air and small plants are passed, leaves and logs are a tree over the ground, the rest of the solid ones are ground. */
 export const C_PASS = 0, C_SOLID = 1, C_WATER = 2, C_LAVA = 3, C_TREE = 4, C_HAZARD = 5;
-const PASS_NAME = /^(air|cave_air|void_air|short_grass|grass|tall_grass|fern|large_fern|dead_bush|vine|snow|light|structure_void|moss_carpet|[a-z_]*carpet|[a-z_]*sapling|[a-z_]*flower|poppy|dandelion|[a-z_]*tulip|azure_bluet|cornflower|lily_of_the_valley|allium|oxeye_daisy|blue_orchid|lilac|rose_bush|peony|sunflower|pitcher_plant|pink_petals|leaf_litter|bush|firefly_bush|brown_mushroom|red_mushroom|sugar_cane|torch|wall_torch|cobweb|glow_lichen|hanging_roots|spore_blossom|sweet_berry_bush)$/u;
+const PASS_NAME = /^(air|cave_air|void_air|short_grass|grass|tall_grass|fern|large_fern|dead_bush|vine|snow|light|structure_void|moss_carpet|[a-z_]*carpet|[a-z_]*sapling|[a-z_]*flower|poppy|dandelion|[a-z_]*tulip|azure_bluet|cornflower|lily_of_the_valley|allium|oxeye_daisy|blue_orchid|lilac|rose_bush|peony|sunflower|pitcher_plant|pink_petals|leaf_litter|bush|firefly_bush|brown_mushroom|red_mushroom|sugar_cane|lily_pad|torch|wall_torch|cobweb|glow_lichen|hanging_roots|spore_blossom|sweet_berry_bush)$/u;
 const TREE_NAME = /(?:_leaves|_log|_wood|_stem|_hyphae|_mushroom_block|mushroom_stem|bamboo|bamboo_block)$/u;
 const HAZARD_NAME = /^(cactus|magma_block|campfire|soul_campfire|powder_snow|wither_rose|fire)$/u;
 
@@ -84,8 +85,12 @@ export interface CoarseHandle {
   pending(): number;
   /** Reads waiting chunks for at most `ms`; true while more wait. */
   pump(ms?: number): boolean;
-  bindFile(file: string, worldKey: string): void;
-  flush(): void;
+  /** Starts reading the file (off the loop); resolves when the map has what the file held. */
+  bindFile(file: string, worldKey: string): Promise<void>;
+  /** Saves when the map has changed since it was last saved; compresses and writes off the loop, one save at a time. */
+  flush(): Promise<void>;
+  /** The save for the body's end: all in one go, since nothing runs after it. */
+  flushNow(): void;
 }
 
 type BotLike = {
@@ -98,6 +103,7 @@ type BotLike = {
 };
 
 const SAVE_EVERY_MS = 120_000;
+const deflate = promisify(zlib.deflate), inflate = promisify(zlib.inflate);
 
 export function coarseMapOf(bot: BotLike, now: () => number = Date.now): CoarseHandle {
   if (bot.coarseMap) return bot.coarseMap;
@@ -105,7 +111,7 @@ export function coarseMapOf(bot: BotLike, now: () => number = Date.now): CoarseH
   let classOf: ((id: number) => number) | null = null;
   const queue = new Set<string>();
   let timer: ReturnType<typeof setTimeout> | null = null;
-  let file: string | null = null, worldKey = '', savedAt = now();
+  let file: string | null = null, worldKey = '', savedAt = now(), saving = false;
   const overworld = () => !/nether|the_end/u.test(String(bot.game?.dimension ?? 'overworld'));
   const enqueue = (cx: number, cz: number) => { if (overworld()) { queue.add(`${cx},${cz}`); schedule(); } };
   const schedule = () => { if (!timer && queue.size) { timer = setTimeout(() => { timer = null; handle.pump(PUMP_STEP_MS); schedule(); }, 0); (timer as any)?.unref?.(); } };
@@ -125,30 +131,46 @@ export function coarseMapOf(bot: BotLike, now: () => number = Date.now): CoarseH
         try { map.ingestChunk(cx!, cz!, columnSampler(column, classOf)); } catch { /* a column that changed under the read */ }
         if (map.worldChanged()) { map.clear(); }
       }
-      if (file && map.dirty && now() - savedAt > SAVE_EVERY_MS) handle.flush();
+      if (file && map.dirty && !saving && now() - savedAt > SAVE_EVERY_MS) void handle.flush();
       return queue.size > 0;
     },
-    bindFile(target, key) {
+    async bindFile(target, key) {
       if (file === target && worldKey === key) return;
+      // Another world's map is not carried into this one's file.
+      if (worldKey && worldKey !== key) map = new CoarseMap();
       file = target; worldKey = key;
       try {
-        if (fs.existsSync(target)) {
-          const loaded = parseMap(zlib.inflateSync(fs.readFileSync(target)), key);
-          // What this body has read before the file was bound is newer than the file's cells: it is put over them.
-          if (loaded) { loaded.overlay(map); map = loaded; }
-        }
-      } catch { /* a file that cannot be read starts the map empty */ }
+        const bytes = await fs.promises.readFile(target);
+        const loaded = parseMap(await inflate(bytes), key);
+        // What this body has read before the file was read is newer than the file's cells: it is put over them.
+        if (loaded && file === target) { loaded.overlay(map); map = loaded; }
+      } catch { /* no file, or one that cannot be read: the map starts as it is */ }
       seed();
     },
-    flush() {
-      if (!file) return;
+    async flush() {
+      if (!file || saving || !map.dirty) return;
+      saving = true;
+      const target = file;
+      try {
+        const bytes = serializeMap(map, worldKey);
+        map.dirty = false;
+        await fs.promises.mkdir(path.dirname(target), { recursive: true });
+        const temporary = `${target}.${process.pid}.tmp`;
+        await fs.promises.writeFile(temporary, await deflate(bytes), { mode: 0o600 });
+        await fs.promises.rename(temporary, target);
+        savedAt = now();
+      } catch { map.dirty = true; /* a save that failed is tried again at the next one */ }
+      finally { saving = false; }
+    },
+    flushNow() {
+      if (!file || !map.dirty) return;
       try {
         fs.mkdirSync(path.dirname(file), { recursive: true });
         const temporary = `${file}.${process.pid}.tmp`;
         fs.writeFileSync(temporary, zlib.deflateSync(serializeMap(map, worldKey)), { mode: 0o600 });
         fs.renameSync(temporary, file);
         map.dirty = false; savedAt = now();
-      } catch { /* a save that failed is tried again at the next one */ }
+      } catch { /* the body is ending */ }
     },
   };
   // The place memory keeps a biome name per chunk and dimension; the overworld's (whatever the dimension is called there) is the first sketch of the map.
@@ -157,7 +179,7 @@ export function coarseMapOf(bot: BotLike, now: () => number = Date.now): CoarseH
   bot.coarseMap = handle;
   if (typeof bot.on === 'function') {
     bot.on('chunkColumnLoad', (corner: { x: number; z: number } | undefined) => { if (corner) enqueue(Math.floor(corner.x / 16), Math.floor(corner.z / 16)); });
-    bot.on('end', () => handle.flush());
+    bot.on('end', () => handle.flushNow());
   }
   // The columns loaded already.
   try { for (const entry of bot.world?.getColumns?.() ?? []) enqueue(Number(entry.chunkX), Number(entry.chunkZ)); } catch { /* none */ }
@@ -165,4 +187,4 @@ export function coarseMapOf(bot: BotLike, now: () => number = Date.now): CoarseH
 }
 
 /** Called where the place memory is bound to its file: the coarse map's file lies beside it, named for the same world. */
-export function bindCoarseMapFile(bot: BotLike, file: string, worldKey: string): void { coarseMapOf(bot).bindFile(file, worldKey); }
+export function bindCoarseMapFile(bot: BotLike, file: string, worldKey: string): Promise<void> { return coarseMapOf(bot).bindFile(file, worldKey); }
