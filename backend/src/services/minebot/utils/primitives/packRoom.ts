@@ -1,4 +1,4 @@
-import { freeSlots, StepStopped, type StepContext } from './common.js';
+import { freeSlots, inventoryCount, StepStopped, type StepContext } from './common.js';
 import { drop } from './body.js';
 
 /**
@@ -77,16 +77,19 @@ export async function makeRoomFor(ctx: StepContext, forItem: string | undefined,
   if (making || ctx.stop.aborted) return { ok: false, freed: 0, text: '' };
   const before = freeSlots(bot);
   const items = (bot.inventory?.items?.() ?? []) as Array<{ name: string; count: number }>;
-  const plan = planRoom(items.map(item => ({ name: String(item.name), count: Number(item.count) })), { slots, scaffoldKeep: SCAFFOLD_KEEP }, forItem);
+  const planned = planRoom(items.map(item => ({ name: String(item.name), count: Number(item.count) })), { slots, scaffoldKeep: SCAFFOLD_KEEP }, forItem);
+  const plan = planned.map(entry => ({ ...entry, have: inventoryCount(bot, entry.item) }));
   if (!plan.length) return { ok: false, freed: 0, text: '' };
   making = true;
   try {
     const sub: StepContext = { ...ctx, deadline: Math.min(ctx.deadline, Date.now() + 10_000) };
-    const thrown = await drop(sub, { items: plan });
+    const thrown = await drop(sub, { items: plan.map(entry => ({ item: entry.item, count: entry.count })) });
     const freed = Math.max(0, freeSlots(bot) - before);
-    const words = plan.map(entry => `${entry.item}×${entry.count}`).join('・');
-    if (freed > 0) return { ok: true, freed, text: `持ち物が満杯だったので ${words} を ${freed} 枠ぶん捨てた` };
-    return { ok: false, freed: 0, text: `持ち物の空きを作ろうとして ${words} を捨てたが空かなかった（${String(thrown.text).slice(0, 40)}）` };
+    // What went is counted from the pack (the drop keeps a block or two of what it throws to cover its hole).
+    const gone = plan.map(entry => ({ item: entry.item, count: Math.max(0, entry.have - inventoryCount(bot, entry.item)) })).filter(entry => entry.count > 0);
+    const words = gone.map(entry => `${entry.item}×${entry.count}`).join('・');
+    if (gone.length) return { ok: true, freed, text: `持ち物が満杯だったので ${words} を捨てて空きを作った` };
+    return { ok: false, freed: 0, text: `持ち物の空きを作ろうとしたが何も捨てられなかった（${String(thrown.text).slice(0, 40)}）` };
   } catch (error) {
     if (error instanceof StepStopped) throw error;
     return { ok: false, freed: 0, text: '' };

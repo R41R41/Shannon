@@ -43,7 +43,7 @@ describe('a full pack takes a blaze rod by throwing a slot of the lowest value (
     // The drop keeps a block or two to cover its hole: the rest of the slot went.
     expect(g.countOf('diorite')).toBeLessThanOrEqual(2);
     expect(freeSlots(g.bot)).toBeGreaterThanOrEqual(0);
-    expect(out.text).toContain('持ち物が満杯だったので diorite×40');
+    expect(out.text).toContain('持ち物が満杯だったので diorite×');
   }, 60_000);
 
   it('with nothing it may throw, the rod stays on the floor and the line says the pack is full', async () => {
