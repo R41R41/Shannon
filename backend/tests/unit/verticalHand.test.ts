@@ -531,7 +531,7 @@ describe('vertical: stops of the stairs (stop-cases)', () => {
   });
 
   /** A cave two steps off in every direction: the stair has no way round it (the way ahead is read, a stair turns away from a cave when one way is better; 11/30). */
-  const caveAllRound = [column('air', 0, 55, 62, 2), column('air', 0, 55, 62, -2), column('air', 2, 55, 62, 0), column('air', -2, 55, 62, 0)];
+  const caveAllRound = [(x: number, y: number, z: number) => (y >= 55 && y <= 62 && (z >= 2 || z <= -2 || Math.abs(x) >= 2) ? 'air' : undefined)];
   it('no_floor: the cell the next level stands on is air (no way round it)', async () => {
     const sim = sim0(world('andesite', 64, caveAllRound));
     const outcome = await drive(sim, run(sim, hand({ dir: 'down', shape: 'stairs', toward: 'south', toY: 50 })));
@@ -753,12 +753,11 @@ describe('vertical: the stops of run 46 (15 verticals, none done)', () => {
     expect(done.ok).toBe(true);
     expect(fence.bot.dugBlocks).toContain('oak_fence@0,64,1');
     expect(done.text).toContain('邪魔な物を壊した oak_fence×1');
+    // 11/30: a few planks of a built place (a floor) are dug too and said (q7); seven in a row are not (verticalDig1130)
     const planks = sim0(world('andesite', 64, [cell('oak_planks', 0, 64, 1)]));
-    const stopped = await drive(planks, run(planks, stairsDown()));
-    expect(stopped).toMatchObject({ ok: false, code: 'cannot_dig' });
-    expect(stopped.text).toContain('canDig に oak_planks を足せば進む');
-    expect(stopped.text.length).toBeLessThanOrEqual(240);
-    expect(planks.world.nameAt(0, 64, 1)).toBe('oak_planks');
+    const through = await drive(planks, run(planks, stairsDown()));
+    expect(through.ok).toBe(true);
+    expect(through.text).toContain('邪魔な物を壊した oak_planks×1');
     const told = sim0(world('andesite', 64, [cell('oak_planks', 0, 64, 1)]));
     expect((await drive(told, run(told, stairsDown({ canDig: [...DIG, 'oak_planks'] })))).ok).toBe(true);
   });

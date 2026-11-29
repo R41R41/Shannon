@@ -381,7 +381,7 @@ export async function vertical(ctx: StepContext, args: VerticalArgs): Promise<St
   /** Cells this run laid itself: a stair that lays a step to walk on may dig it again (a bridge's helper block) without any list naming it. */
   const ownLaid = new Set<string>();
   /** More blocks than the limit are laid when the way left needs at most twice what was asked (told in the line); null otherwise. */
-  const placeNeed = () => Math.max(1, leftFrom(feetCell(bot) ?? at) * (args.shape === 'stairs' && down ? 2 : 1));
+  const placeNeed = () => Math.max(1, leftFrom(feetCell(bot) ?? at) * (args.shape === 'stairs' && down ? 3 : 1));
   const placeAllowed = (): boolean => {
     if (work.placeAttempts < limits.maxPlace) return true;
     const more = extendedLimit(asked.maxPlace, work.placeAttempts, placeNeed());
@@ -692,7 +692,8 @@ export async function vertical(ctx: StepContext, args: VerticalArgs): Promise<St
     lookForOre();
     // The pace from the second level on, in words the planner can act on (a long way at a slow pace is a reason to make a better pickaxe first).
     const pace = paceWords({ levels: moved, elapsedMs: Date.now() - startedAt, left: leftFrom(here), pickaxe: bestPickaxeName(bot) });
-    ctx.progress?.(pace && (moved === 2 || moved % 4 === 0) ? `${valid()}段。${pace}` : `${valid()}段`);
+    ctx.progress?.(`${valid()}段`);
+    if (pace && (moved === 2 || moved % 4 === 0)) ctx.progress?.(`${valid()}段。${pace}`);
   };
   /** The level's feet cell reached? A body that is not there after the level is `displaced`, where it stands. */
   const arrived = async (plan: Plan, extra = 0) => {
@@ -739,6 +740,14 @@ export async function vertical(ctx: StepContext, args: VerticalArgs): Promise<St
     }
     // The helper block is dug out again whatever came of the floor: the body steps through that cell.
     if (first.ok && solid(blockAt(bot, plan.to))) await openCell(plan.to, plan);
+    // The body walks off the edge of the floor it stood on and may run one cell on before it stops (arrived allows that cell): a block is laid there too, so that it lands on something.
+    // It is the cell the next level steps into: that level digs it out again.
+    if (ok && toward) {
+      const [dx, dz] = TOWARD[toward];
+      const apron = shift(plan.to, dx, -1, dz);
+      const there = blockAt(bot, apron);
+      if (there && !solid(there) && !liquidKind(there)) await layCell(apron);
+    }
     if (ok) bridged++;
     return ok;
   };
