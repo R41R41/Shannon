@@ -102,13 +102,15 @@ export class HitRecord {
     this.blastCredits = this.blastCredits.filter(entry => entry.left > 0);
   }
   /**
-   * The own-blast damage since the last take, taken once (the same blast is never taken off twice). A blast counts when it came within OWN_BLAST_MS
-   * (older is dropped: it was felt and judged already), or when a fall of health was seen with it, which is kept for the hit window so that a late check still has it.
+   * The own-blast damage that was felt since the last take, taken once (the same blast is never taken off twice). Only a credit paired with a fall of
+   * health counts, and it is kept for the hit window so that a late check still has it. A credit with no fall yet stays where it is until OWN_BLAST_MS is up:
+   * the MOD's line may come before the health update, and a check between the two must not use the credit up while the body has not lost anything
+   * (the act's high-water mark would not move, and the fall that came next would read as a blow).
    */
   takeOwnBlastDamage(): number {
     this.matchOwnBlast();
-    const sum = this.feltBlast.reduce((total, entry) => total + entry.damage, 0) + this.blastCredits.reduce((total, entry) => total + entry.left, 0);
-    this.feltBlast = []; this.blastCredits = [];
+    const sum = this.feltBlast.reduce((total, entry) => total + entry.damage, 0);
+    this.feltBlast = [];
     return sum;
   }
   private trim(t: number): void {

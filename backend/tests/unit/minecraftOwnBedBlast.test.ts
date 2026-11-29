@@ -57,6 +57,8 @@ describe('the blast of the body\'s own bed', () => {
     const { bot } = body(clock);
     bot.emit('messagestr', line('reserved', 3, { count: 2 }));
     bot.emit('messagestr', line('bed', 3, { n: 1, playerDamage: 4.8 }));
+    expect(takeOwnBedBlastDamage(bot)).toBe(0);
+    bot.health = 15.2; bot.emit('health');
     expect(takeOwnBedBlastDamage(bot)).toBeCloseTo(4.8);
     expect(takeOwnBedBlastDamage(bot)).toBe(0);
     bot.emit('messagestr', line('bed', 3, { n: 2, playerDamage: 5 }));

@@ -101,9 +101,12 @@ describe('1. the hit record: the body\'s own bed blast is taken off once, whoeve
 
   it('the MOD\'s line heard by the body is taken by a later action\'s port, once', () => {
     const clock = { t: 1_700_000_000_000 };
-    const { bot, blast } = body(clock);
+    const { bot, blast, hurt, damageEvent } = body(clock);
     const { first, second } = portsOf(bot);
     blast(4.8);
+    // the line alone is not taken (no fall of health is paired with it yet); the fall that follows pairs it
+    expect(takeOwnBedBlastDamage(first)).toBe(0);
+    damageEvent(); hurt(15.2);
     expect(takeOwnBedBlastDamage(first)).toBeCloseTo(4.8);
     expect(takeOwnBedBlastDamage(second)).toBe(0);
     expect(takeOwnBedBlastDamage(bot)).toBe(0);
@@ -163,7 +166,8 @@ describe('1. the hit record: the body\'s own bed blast is taken off once, whoeve
   it('keeps two bodies apart', () => {
     const clock = { t: 1_700_000_000_000 };
     const one = body(clock), two = body(clock);
-    one.blast(5);
+    one.blast(5); one.damageEvent(); one.hurt(15);
+    two.damageEvent(); two.hurt(15);
     expect(takeOwnBedBlastDamage(createMotorPort(two.bot))).toBe(0);
     expect(takeOwnBedBlastDamage(createMotorPort(one.bot))).toBeCloseTo(5);
   });
@@ -224,6 +228,17 @@ describe('9. the cells this body dug', () => {
     expect(dugCellName(bot, { x: 3, y: 60, z: 4 })).toBe('oak_log');
     expect(dugCellName(createMotorPort(other), { x: 3, y: 60, z: 4 })).toBeNull();
     bot.emit('death');
+    expect(dugCellName(createMotorPort(bot), { x: 3, y: 60, z: 4 })).toBeNull();
+  });
+
+  it('the same coordinates in another dimension are not the cell that was dug', () => {
+    const bot: any = plainBot();
+    bot.game = { dimension: 'minecraft:overworld' };
+    noteDugCell(createMotorPort(bot), { x: 3, y: 60, z: 4 }, 'oak_log');
+    expect(dugCellName(createMotorPort(bot), { x: 3, y: 60, z: 4 })).toBe('oak_log');
+    bot.game.dimension = 'minecraft:the_nether';
+    expect(dugCellName(createMotorPort(bot), { x: 3, y: 60, z: 4 })).toBeNull();
+    bot.game.dimension = 'minecraft:overworld';
     expect(dugCellName(createMotorPort(bot), { x: 3, y: 60, z: 4 })).toBeNull();
   });
 });
