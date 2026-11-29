@@ -14,6 +14,26 @@ const log = createLogger('Minebot:PlaceMemory');
 
 /** 1113 N1: the stops of the way a body has gone in this dimension (a go that was done), newest last; they are the way back, not places to look up (see PlaceMemory.routeStops). */
 export const ROUTE_STOP = 'route_stop';
+/**
+ * 11/30: a way gone before. When the body comes into a dimension again (a gate, or a respawn after a death) the stops of the way it had there are not forgotten: each
+ * becomes a `route_old` stop of one numbered leg, kept as the way it was (the surface to the gate that a first descent had dug), and a new way begins. They are not mixed into
+ * the new one (a landing near an old stop would have been folded into it), and are read only as `earlierRoutes`, which says how far each is from the body.
+ */
+export const ROUTE_OLD = 'route_old';
+/** The most earlier ways kept per dimension. */
+export const ROUTE_LEGS_KEPT = 3;
+/** An earlier way joins the body's place when one of its stops is within this many metres (3D) of it, or its start is within this of where the new way begins. */
+export const ROUTE_JOIN_M = 64;
+export interface EarlierRoute {
+  /** The stops in the order they were made: `dug` the cells dug and laid on the way to each; the first stop's note says how that way began (gate or respawn), when it did. */
+  stops: Array<{ x: number; y: number; z: number; dug: number; note?: string }>;
+  /** Minutes since the way ended (the body came into the dimension again). */
+  endedMinAgo: number;
+  /** The nearest stop to the body now, and how far (m). */
+  nearest: { x: number; y: number; z: number; metres: number };
+  /** True when the way can be taken from where the body is: a stop within ROUTE_JOIN_M of the body, or the way began where the body's new way began. */
+  joins: boolean;
+}
 /** The most stops kept per dimension. */
 export const ROUTE_STOPS_KEPT = 12;
 /** Stops of the way closer than this (metres, in 3D) are folded into one (see PlaceMemory.routeStop). */
@@ -129,6 +149,11 @@ export interface PlaceMemory {
   routeStop(position: { x: number; y: number; z: number }, dug?: number, note?: string): void;
   /** The stops of the way in this dimension, from the gate on (oldest first); `dug` is the cells dug and laid on the way to the stop. */
   routeStops(): Array<{ x: number; y: number; z: number; dug: number; note?: string }>;
+  /**
+   * 11/30: the ways gone earlier in this dimension (before the body came into it again, or died and came back), newest first, at most ROUTE_LEGS_KEPT. Each says whether it
+   * `joins` where the body is; one that does not is far from it and is not a way to take. The blocks may have changed since: the one who reads it checks the way as it goes.
+   */
+  earlierRoutes(now?: number): EarlierRoute[];
   /** The nearest of each kind, one short line each, within what a decision's summary keeps (see placesDigest). */
   digest(limit?: number): Record<string, string>;
   /** The task's need: `dragon` puts the base, the portals, the stronghold, the fortress and the village first in the digest. */
@@ -702,14 +727,15 @@ export function installPlaceMemory(bot: MemoryBot, options: { file?: string } = 
   };
   const from = () => ({ dimension: dimension(), position: here() });
   /** The memory as the digest, the map and the recall read it: without the way's stops. */
-  const withoutRoute = (): PlaceMemoryState => memory.state.places.some(place => place.kind === ROUTE_STOP)
-    ? { ...memory.state, places: memory.state.places.filter(place => place.kind !== ROUTE_STOP) } : memory.state;
+  const isRoute = (place: { kind: string }) => place.kind === ROUTE_STOP || place.kind === ROUTE_OLD;
+  const withoutRoute = (): PlaceMemoryState => memory.state.places.some(isRoute)
+    ? { ...memory.state, places: memory.state.places.filter(place => !isRoute(place)) } : memory.state;
   const memory: PlaceMemory = bot.placeMemory = {
     state,
     remember(kind, position, extra = {}) { rememberPlace(memory.state, { kind, dimension: dimension(), position, ...extra }, Date.now(), from()); dirty = true; },
     recall(kind, limit = 10) {
       // The way back is not a place to look up: it is asked for by its own kind only.
-      if (kind || !memory.state.places.some(place => place.kind === ROUTE_STOP)) return recallPlaces(memory.state, { from: here(), dimension: dimension(), kind, limit });
+      if (kind || !memory.state.places.some(isRoute)) return recallPlaces(memory.state, { from: here(), dimension: dimension(), kind, limit });
       return recallPlaces(withoutRoute(), { from: here(), dimension: dimension(), kind, limit });
     },
     routeStop(position, dug = 0, note) {
@@ -736,6 +762,21 @@ export function installPlaceMemory(bot: MemoryBot, options: { file?: string } = 
       const where = dimension();
       return memory.state.places.filter(place => place.kind === ROUTE_STOP && place.dimension === where).sort((a, b) => a.firstSeenAt - b.firstSeenAt)
         .map(place => ({ ...place.position, dug: place.count ?? 0, ...(place.note ? { note: place.note } : {}) }));
+    },
+    earlierRoutes(now = Date.now()) {
+      const where = dimension(), body = here();
+      const old = memory.state.places.filter(place => place.kind === ROUTE_OLD && place.dimension === where);
+      const origin = memory.state.places.filter(place => place.kind === ROUTE_STOP && place.dimension === where).sort((a, b) => a.firstSeenAt - b.firstSeenAt)[0]?.position ?? body;
+      const legs = [...new Set(old.map(place => place.leg ?? 0))].sort((a, b) => b - a);
+      return legs.map(leg => {
+        const stops = old.filter(place => (place.leg ?? 0) === leg).sort((a, b) => a.firstSeenAt - b.firstSeenAt);
+        const metres = (at: { x: number; y: number; z: number }, from: { x: number; y: number; z: number }) => Math.hypot(at.x - from.x, at.y - from.y, at.z - from.z);
+        const nearest = stops.map(place => ({ ...place.position, metres: metres(place.position, body) })).sort((a, b) => a.metres - b.metres)[0]!;
+        const ended = Math.max(...stops.map(place => place.lastSeenAt));
+        return { stops: stops.map(place => ({ ...place.position, dug: place.count ?? 0, ...(place.note ? { note: place.note } : {}) })),
+          endedMinAgo: Math.max(0, Math.round((now - ended) / 60_000)), nearest: { ...nearest, metres: Math.round(nearest.metres) },
+          joins: nearest.metres <= ROUTE_JOIN_M || metres(stops[0]!.position, origin) <= ROUTE_JOIN_M };
+      });
     },
     digest(limit = 10) { return placesDigest(withoutRoute(), here(), dimension(), limit, memory.focus === 'dragon' ? { ensure: DRAGON_PLACES } : {}); },
     focus: null,
@@ -1043,12 +1084,26 @@ export function installPlaceMemory(bot: MemoryBot, options: { file?: string } = 
   // An unfinished column belongs to the previous world, never the new dimension.
   // The arrival is read a few ticks after the spawn: the spawn comes with the health, which may be ahead of the position.
   let pairInTicks = 0;
+  /** The stops of this dimension's way become one earlier way (`route_old`, one leg number) and the oldest legs beyond ROUTE_LEGS_KEPT go; the way's own kind is then empty for the new one. */
+  const retireRoute = (where: string) => {
+    const mine = memory.state.places.filter(place => place.kind === ROUTE_STOP && place.dimension === where);
+    if (!mine.length) return;
+    const legs = memory.state.places.filter(place => place.kind === ROUTE_OLD && place.dimension === where).map(place => place.leg ?? 0);
+    const leg = (legs.length ? Math.max(...legs) : 0) + 1;
+    for (const place of mine) {
+      place.kind = ROUTE_OLD; place.leg = leg;
+      place.id = `${ROUTE_OLD}@${where}:${place.position.x},${place.position.y},${place.position.z}#${leg}`;
+    }
+    forgetPlaces(memory.state, place => place.kind === ROUTE_OLD && place.dimension === where && (place.leg ?? 0) <= leg - ROUTE_LEGS_KEPT);
+    dirty = true;
+  };
   let routeDimension: string | null = null, routeOriginInTicks = 0, routeOriginNote = ROUTE_GATE;
   bot.on('spawn', () => {
     job = null; queue.clear(); caves = newCaveCache(); seedLoadedColumns();
     pairInTicks = 10;
     // 1113 N1: a new dimension begins a new way back (its origin is where the body stands a few ticks on: the gate it came by, or the respawn after a death there).
-    if (routeDimension !== null && routeDimension !== dimension()) { routeOriginInTicks = 11; routeOriginNote = deathAwaitingRespawn ? ROUTE_RESPAWN : ROUTE_GATE; }
+    // 11/30: so does a respawn in the same dimension (the body stands somewhere else, and the stops before the death are not the way it came now).
+    if (routeDimension !== null && (routeDimension !== dimension() || deathAwaitingRespawn)) { routeOriginInTicks = 11; routeOriginNote = deathAwaitingRespawn ? ROUTE_RESPAWN : ROUTE_GATE; }
     routeDimension = dimension();
     // In the End the stronghold has been found and used: the lines that led to it are done.
     if (dimension().includes('the_end')) { delete memory.state.eyeThrows; dirty = true; }
@@ -1082,7 +1137,7 @@ export function installPlaceMemory(bot: MemoryBot, options: { file?: string } = 
       if (pairInTicks > 0 && --pairInTicks === 0) pairPortal();
       if (routeOriginInTicks > 0 && --routeOriginInTicks === 0 && bot.entity?.position) {
         const where = dimension();
-        forgetPlaces(memory.state, place => place.kind === ROUTE_STOP && place.dimension === where);
+        retireRoute(where);
         memory.routeStop(bot.entity.position.floored(), 0, routeOriginNote);
       }
       if (tick % 5 === 0 && bot.entity?.position && bot.blockAt?.(bot.entity.position.floored())?.name === 'nether_portal') {

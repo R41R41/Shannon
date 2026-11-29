@@ -27,6 +27,8 @@ export interface Place {
    * dimension, `respawn` the bed it last set its respawn point at, `portal` a portal it went through (with its pair).
    */
   keep?: PlaceKeep;
+  /** Only for a stop of a way gone earlier (kind `route_old`): which way, counted up in the dimension (see placeMemory's retireRoute). */
+  leg?: number;
   firstSeenAt: number;
   lastSeenAt: number;
 }
