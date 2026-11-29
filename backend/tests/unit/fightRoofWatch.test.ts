@@ -76,7 +76,10 @@ describe('fight target=enderman under a roof waits for eyes to come into sight',
     await vi.advanceTimersByTimeAsync(10_000);
     const out = await running;
     expect((out as any).reason).toBe('enderman_not_visible');
-    expect(out.text).toMatch(/・倒した 0 体・パール 0 個（目標 2 個）・怒らせた 0 体・打った 0 回・場所を替えた 0 回・待った [56] 秒$/u);
+    // First in the line: the line is cut at 160 from its end (stoppedLine), and these are what the head reads.
+    expect(out.text).toMatch(/^fight 止まった enderman_not_visible: 狩りの数: 倒した 0 体・今回のパール 0 個（持ち物の合計 0 個、目標は合計 2 個）・怒らせた 0 体・打った 0 回・場所を替えた 0 回・待った [56] 秒。/u);
+    expect(stoppedLine(out.reason, out.text, undefined, out.cause)).toMatch(/持ち物の合計 0 個、目標は合計 2 個）.*待った [56] 秒。/u);
+    expect(stoppedLine(out.reason, out.text)).toMatch(/持ち物の合計 0 個、目標は合計 2 個）.*待った [56] 秒。/u);
   });
 
   it('a call without a goal is told as before: no hunt numbers on a stop with no kill and no blow', async () => {

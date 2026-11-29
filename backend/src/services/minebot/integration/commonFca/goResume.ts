@@ -11,7 +11,7 @@ import { huntThreat, threatWords } from '../../utils/huntDanger.js';
  *
  * 11/30 (review of the hunt): the same for the kind's hunt, `fight target=enderman` (the hand that stares, strikes and picks up for many minutes). A floor reflex that came for
  * a piglin cut it, and the hand ended with the head still thinking (4 to 11 s): the hunt was cut into pieces. It is gone on from after the reflex with what is left of its
- * seconds and of its pearls, while the health is at the hand's limit (retreatHp, 12 when none) and nothing but an enderman is after the body (huntDanger).
+ * seconds (its pearls are a total carried, so they stay as asked), while the health is at the hand's limit (retreatHp, 12 when none) and nothing but an enderman is after the body (huntDanger).
  */
 /** The kind's hunt: a fight hand at `enderman` by kind (not an id, not a flight, not a den). */
 export function huntHand(hand: { do?: unknown; target?: unknown; stance?: unknown; den?: unknown } | undefined): boolean {
@@ -67,12 +67,12 @@ export function reflexCutGo(report: ActReport, hands: readonly Hand[], repeat: u
 
 type Body = { health?: number; entity?: { position?: { x: number; y: number; z: number; distanceTo?(other: unknown): number } }; entities?: Record<string, unknown> };
 /** Why going on would be unsafe now, in plain words, or null when the go may go on. */
-export function resumeBlocked(bot: Body, hand: Hand, pearlsGained = 0): string | null {
+export function resumeBlocked(bot: Body, hand: Hand, pearlsHeld = 0): string | null {
   const health = Number(bot.health ?? 20);
   if (huntHand(hand)) {
     const floor = typeof hand.retreatHp === 'number' ? hand.retreatHp : HUNT_RESUME_HP;
     if (health < floor) return `体力が ${Math.round(health * 10) / 10} と、狩りの下限 ${floor} より低いため`;
-    if (typeof hand.pearls === 'number' && pearlsGained >= hand.pearls) return '目標のパールに届いていたため';
+    if (typeof hand.pearls === 'number' && pearlsHeld >= hand.pearls) return '持ち物のパールが目標の合計に届いていたため';
     const threat = huntThreat(bot);
     return threat ? `${threatWords(threat)}ため` : null;
   }
@@ -97,19 +97,17 @@ export function resumeBlocked(bot: Body, hand: Hand, pearlsGained = 0): string |
 }
 
 /** The hands to run again: the cut go with what is left of its seconds, then the hands after it (their `dependsOn` numbered anew; a hand before the go was done). */
-export function resumeHands(hands: readonly Hand[], index: number, elapsedSeconds: number, pearlsGained = 0): { hands: Hand[]; seconds: number } {
+export function resumeHands(hands: readonly Hand[], index: number, elapsedSeconds: number): { hands: Hand[]; seconds: number } {
   const go = hands[index];
   const total = typeof go.seconds === 'number' ? go.seconds : 60;
   const seconds = Math.max(0, Math.floor(total - elapsedSeconds));
-  // The hunt wants its pearls beyond what the hand began with: those got since are not wanted again.
-  const resumed = huntHand(go) && typeof go.pearls === 'number' ? { ...go, seconds, pearls: Math.max(1, go.pearls - pearlsGained) } : { ...go, seconds };
   const rest = hands.slice(index + 1).map(hand => {
     if (!Array.isArray(hand.dependsOn)) return hand;
     const dependsOn = (hand.dependsOn as unknown[]).filter((t): t is number => typeof t === 'number' && t > index).map(t => t - index);
     const { dependsOn: _old, ...others } = hand;
     return dependsOn.length ? { ...others, dependsOn } : others;
   });
-  return { hands: [resumed, ...rest], seconds };
+  return { hands: [{ ...go, seconds }, ...rest], seconds };
 }
 
 /** The report of the runs so far and the run that went on from the hand `cutAt` (1-based, in the head's numbering): one report in the head's numbering. */

@@ -549,7 +549,6 @@ export class NativeCommonFcaBody implements CommonFcaActuator {
       try {
       const actStartedAt = Date.now();
       const pearlsHeldNow = (): number => { try { return inventoryCount(this.bot as never, 'ender_pearl'); } catch { return 0; } };
-      let pearlMark = pearlsHeldNow();
       /** When each hand of the act running now began (by its number in that run): what a cut go has used of its seconds. */
       const handStarts = new Map<number, number>();
       // Continue contracts (3, 8): what the act knows of the command (ids for its events, where each hand began, the lapses before each hand).
@@ -616,14 +615,12 @@ export class NativeCommonFcaBody implements CommonFcaActuator {
           if (waited && waited.outcome !== 'free') { handedBack = waited.outcome === 'late' ? '反射が放されるのを命令の残り時間内に待てなかったため' : '命令が取り消されたため'; break; }
           if (waited) waitedMs += waited.ms;
           const remaining = Math.min(limit, deadline - this.now());
-          // The kind's hunt (a fight hand at enderman): the pearls got since the hand began are not wanted again, and it says so in its own words.
+          // The kind's hunt (a fight hand at enderman): told in its own words; its `pearls` is a total carried, so what is carried now says whether it is done.
           const hunting = huntHand(hands[cut.index] as never);
           resumedWhat = hunting ? 'エンダーマン狩り' : 'go';
-          const heldNow = pearlsHeldNow(), gained = hunting ? Math.max(0, heldNow - pearlMark) : 0;
-          pearlMark = heldNow;
-          const next = resumeHands(hands, cut.index, (Date.now() - goBegan) / 1000, gained);
+          const next = resumeHands(hands, cut.index, (Date.now() - goBegan) / 1000);
           const blocked = signal.aborted ? '命令が取り消されたため' : remaining < 5_000 ? '命令の残り時間が 5 秒に満たないため'
-            : next.seconds < GO_RESUME_MIN_SECONDS ? `${resumedWhat} の秒数がほぼ尽きていたため` : resumeBlocked(this.bot as never, hands[cut.index], gained);
+            : next.seconds < GO_RESUME_MIN_SECONDS ? `${resumedWhat} の秒数がほぼ尽きていたため` : resumeBlocked(this.bot as never, hands[cut.index], hunting ? pearlsHeldNow() : 0);
           if (blocked) { handedBack = blocked; break; }
           cutAt += cut.index + 1;
           args = [next.hands, ...args.slice(1)];

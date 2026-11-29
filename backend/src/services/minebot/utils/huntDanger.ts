@@ -18,6 +18,8 @@ const HEAVY = new Set(['piglin_brute', 'hoglin', 'zoglin']);
 const SHOOTERS = new Set(['skeleton', 'stray', 'bogged', 'blaze', 'ghast']);
 /** How long the hand stands aside for the reflexes before it gives the body back to the planner with `danger`. */
 export const THREAT_YIELD_MS = 10_000;
+/** How long a blow taken while the hand stands aside counts: the one that gave it may be dead or gone by then (the floor's reflex is there to kill it). One still about counts as near. */
+export const STRUCK_FRESH_MS = 2_000;
 
 export interface HuntThreat { name: string; id: number | null; distance: number | null; how: 'near' | 'struck' }
 
@@ -64,19 +66,20 @@ export function threatWords(threat: HuntThreat): string {
 
 /**
  * Stands aside while a threat is about: waits (200 ms steps) while a reflex holds the body or the threat is still near, for `windowMs` at most.
- * Clear: no reflex holds the body and nothing is near (a hit that was taken before the wait began is the reflex's, not looked at again).
+ * Clear: no reflex holds the body, nothing is near, and no blow in the last STRUCK_FRESH_MS (one taken before the wait began is the reflex's, not looked at again).
  * A reflex that takes a lease cuts the act itself (StepStopped): that rises to the caller, and the act layer goes on with the hunt after the reflex (goResume).
  */
 export async function waitOutThreat(ctx: StepContext, bot: any, windowMs = THREAT_YIELD_MS, endAt = Infinity): Promise<{ clear: boolean; threat: HuntThreat | null; waitedMs: number }> {
   const began = Date.now(), until = Math.min(began + windowMs, endAt);
-  let threat: HuntThreat | null = huntThreat(bot, began);
+  const about = () => huntThreat(bot, Math.max(began, Date.now() - STRUCK_FRESH_MS));
+  let threat: HuntThreat | null = about();
   while (Date.now() < until) {
     if (ctx.stop?.aborted) throw new StepStopped(String(ctx.stop.reason));
     if (Number(bot.health ?? 20) <= 0) break;
     if (!reflexHeld(bot) && !threat) break;
     await wait(ctx, 200);
-    threat = huntThreat(bot, began);
+    threat = about();
   }
-  const clear = !reflexHeld(bot) && !huntThreat(bot, began);
-  return { clear, threat: clear ? null : huntThreat(bot, began) ?? threat, waitedMs: Date.now() - began };
+  const last = about(), clear = !reflexHeld(bot) && !last;
+  return { clear, threat: clear ? null : last ?? threat, waitedMs: Date.now() - began };
 }

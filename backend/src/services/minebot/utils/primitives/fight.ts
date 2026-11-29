@@ -256,7 +256,7 @@ export function endermanMissCount(bot: any, id: number, now = Date.now()): numbe
 export function withMissStreak(bot: any, out: StepOutcome): StepOutcome {
   const host = nativeActionHost(bot);
   if (out.code === 'target_killed') { missStreaks.delete(host); return out; }
-  const head = /^fight (?:止まった ([a-z_]+): |済 )enderman #(\d+)/u.exec(out.text ?? '');
+  const head = /^fight (?:止まった ([a-z_]+): |済 )(?:狩りの数: [^。]*。)?enderman #(\d+)/u.exec(out.text ?? '');
   if (!head) return out;
   const id = Number(head[2]);
   if (out.ok) { missStreaks.delete(host); return out; }
@@ -568,13 +568,17 @@ async function fightWatched(ctx: StepContext, args: FightArgs): Promise<StepOutc
   }
   const tally = new HuntTally();
   const pearls0 = pearlsHeld(bot);
+  // `pearls` is the total carried (as the head is told): already there, no fight is begun.
+  if (want && pearls0 >= want) {
+    return { ok: true, goal: 'already', text: `fight 済 エンダーパールは持ち物に ${pearls0} 個あり、目標の合計 ${want} 個にもう届いているので、狩りは始めなかった` };
+  }
   /** A hand cut by something above it (a reflex, the act's stop) still tells the numbers of the hunt so far: also when it was cut outside a fight (the watch, a walk, a pickup). */
   const cutOf = (error: unknown): boolean => error instanceof StepStopped || CUT.test(String((error as Error)?.message ?? error));
   const handCut = (error: unknown): HandCut => {
     const summary = error instanceof HandCut ? error.summary ?? '' : '';
     if (summary) accountFight(tally, summary, false);
     tally.pearls = Math.max(0, pearlsHeld(bot) - pearls0);
-    const cut = new HandCut(error instanceof StepStopped ? error.why : String((error as Error)?.message ?? error), `${summary ? `${summary}・` : ''}狩りのここまで: ${tally.words(want || undefined)}`);
+    const cut = new HandCut(error instanceof StepStopped ? error.why : String((error as Error)?.message ?? error), `狩りのここまで: ${tally.words(want || undefined, pearlsHeld(bot))}${summary ? `・${summary}` : ''}`);
     (cut as { progress?: unknown }).progress = (error as { progress?: unknown }).progress;
     return cut;
   };
@@ -648,7 +652,7 @@ async function fightWatched(ctx: StepContext, args: FightArgs): Promise<StepOutc
       movedInRow = out.reason === 'moved' ? movedInRow + 1 : 0;
       if (movedInRow >= 3) break;
     }
-    if (want && pearlsHeld(bot) - pearls0 >= want) { goal = '目標のパールに届いた'; break; }
+    if (want && pearlsHeld(bot) >= want) { goal = '目標のパールに届いた'; break; }
     const lost = /enderman #(\d+)/u.exec(out.text);
     if (out.reason === 'not_visible' && lost) tried.add(Number(lost[1]));
     // end1108h31 (11/9): 43 such stops, 32 of them right after go to a roof site where no roof stood yet (fightOnce lays it only once it has a
@@ -719,8 +723,11 @@ async function fightWatched(ctx: StepContext, args: FightArgs): Promise<StepOutc
   tally.pearls = Math.max(0, pearlsHeld(bot) - pearls0);
   tally.waitedMs = waitedMs;
   if (goal) notes.push(goal);
-  // The numbers of the hunt, whole, at the end of the line a hunt ends with (kills, pearls, angered, blows, moves, seconds waited).
-  const numbers = hunt && (want || kills.length || tally.moves || tally.blows) ? `・${tally.words(want || undefined)}` : '';
+  // The numbers of the hunt, whole (kills, pearls got and carried, angered, blows, moves, seconds waited). With a pearl goal they come first: a line is cut at 160
+  // characters from its end (actReport), and the head reads by them how far the hunt is. Without one they stay at the end, as before.
+  const told = hunt && (want || kills.length || tally.moves || tally.blows) ? tally.words(want || undefined, pearlsHeld(bot)) : '';
+  const numbers = told && !want ? `・${told}` : '';
+  const withNumbers = (done: StepOutcome): StepOutcome => want && told ? { ...done, text: numbersFirst(done.text, told) } : done;
   if (kills.length) {
     // Told as a kill (ok, target_killed: the streak and the head read it so), every kill's line with its drops first, then how the watch ended.
     // A line holds 160 characters (actReport): with more than one kill the line is the kills, their drops summed and the health lost first
@@ -728,16 +735,21 @@ async function fightWatched(ctx: StepContext, args: FightArgs): Promise<StepOutc
     const last = kills[kills.length - 1];
     const tail = out === last ? '' : `。その後: ${out.text.replace(/^fight /u, '').slice(0, 70)}`;
     const watch = notes.length ? `（${notes.join('→')}）` : '';
-    if (kills.length === 1) return { ...last, text: `${last.text}${tail}${watch}${numbers}` };
-    return { ...last, text: `${chainedKills(kills)}${tail}${watch}${numbers}` };
+    if (kills.length === 1) return withNumbers({ ...last, text: `${last.text}${tail}${watch}${numbers}` });
+    return withNumbers({ ...last, text: `${chainedKills(kills)}${tail}${watch}${numbers}` });
   }
-  if (!notes.length && !numbers) return out;
+  if (!notes.length && !told) return out;
   // The watch's words come right after the stop's own start, ahead of the long way-on hint a line cut would take first; the first stop is not told
   // again when it is this one.
   const prefix = /^fight 止まった [a-z_]+: /u.exec(out.text)?.[0];
-  if (out === first && prefix) return { ...out, text: `${prefix}${notes.length ? `${notes.join('→')}。` : ''}${out.text.slice(prefix.length)}${numbers}` };
-  if (out === first) return { ...out, text: `${out.text}${notes.length ? `（${notes.join('→')}）` : ''}${numbers}` };
-  return { ...out, text: `${out.text}（${notes.join('→')}。最初の止まり: ${(first.cause ?? first.text).slice(0, 80)}）${numbers}` };
+  if (out === first && prefix) return withNumbers({ ...out, text: `${prefix}${notes.length ? `${notes.join('→')}。` : ''}${out.text.slice(prefix.length)}${numbers}` });
+  if (out === first) return withNumbers({ ...out, text: `${out.text}${notes.length ? `（${notes.join('→')}）` : ''}${numbers}` });
+  return withNumbers({ ...out, text: `${out.text}（${notes.join('→')}。最初の止まり: ${(first.cause ?? first.text).slice(0, 80)}）${numbers}` });
+}
+/** The hunt's numbers right after the line's own start (`fight 済 ` or `fight 止まった <reason>: `), where the cut at the line's end does not reach them. */
+export function numbersFirst(text: string, told: string): string {
+  const start = /^fight (?:済 |止まった [a-z_]+: )/u.exec(text)?.[0] ?? '';
+  return `${start}狩りの数: ${told}。${text.slice(start.length)}`;
 }
 /** The hunt (a pearl goal) goes on after these too: a stare that did not anger it, a roof moved or not laid here, a target gone. */
 function huntGoesOnAfter(out: StepOutcome): boolean {

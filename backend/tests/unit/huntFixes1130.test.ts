@@ -106,10 +106,10 @@ describe('goResume for the kind\'s hunt', () => {
     expect(reflexCutGo(cutReport(hunt), [hunt], undefined)).toEqual({ index: 0 });
     expect(reflexCutGo(cutReport({ do: 'fight', target: '#5' }), [{ do: 'fight', target: '#5' }], undefined)).toBeNull();
   });
-  it('goes on with the seconds that are left and the pearls not yet got', () => {
-    const next = resumeHands([hunt], 0, 100, 5);
+  it('goes on with the seconds that are left and the same pearls (a total carried, not how many more)', () => {
+    const next = resumeHands([hunt], 0, 100);
     expect(next.seconds).toBe(200);
-    expect(next.hands[0]).toMatchObject({ do: 'fight', target: 'enderman', seconds: 200, pearls: 7 });
+    expect(next.hands[0]).toMatchObject({ do: 'fight', target: 'enderman', seconds: 200, pearls: 12 });
   });
   it('is blocked at a health under its limit, with another creature near, or with the pearls got', () => {
     const body = (health: number, mobs: any[] = []) => ({ health, entity: { position: new Vec3(0, 64, 0) }, entities: Object.fromEntries(mobs.map(m => [m.id, m])), registry: {}, inventory: { slots: new Array(46).fill(null) } }) as any;
@@ -117,7 +117,8 @@ describe('goResume for the kind\'s hunt', () => {
     expect(resumeBlocked(body(11), hunt)).toContain('狩りの下限 12');
     expect(resumeBlocked(body(11), { ...hunt, retreatHp: 10 })).toBeNull();
     expect(resumeBlocked(body(20, [{ id: 9, name: 'piglin', position: new Vec3(4, 64, 0), isValid: true }]), hunt)).toContain('エンダーマン以外の敵が近い');
-    expect(resumeBlocked(body(20), hunt, 12)).toContain('目標のパール');
+    expect(resumeBlocked(body(20), hunt, 11)).toBeNull();
+    expect(resumeBlocked(body(20), hunt, 12)).toContain('目標の合計');
   });
   it('says it in its own words', () => {
     expect(goResumeWords(['melee'], 1, 2_000, '', 'エンダーマン狩り')).toContain('同じ エンダーマン狩り を続けた');

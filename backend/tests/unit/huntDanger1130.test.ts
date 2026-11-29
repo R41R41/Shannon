@@ -102,6 +102,41 @@ describe('waitOutThreat', () => {
     expect(out.waitedMs).toBeGreaterThanOrEqual(2_000);
     expect(out.waitedMs).toBeLessThan(4_000);
   });
+  it('a blow taken while standing aside does not hold the hunt back once its giver is gone', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const bot = plain();
+    const listeners: Record<string, Array<(packet: any) => void>> = {};
+    bot._client = { on: (event: string, fn: (packet: any) => void) => { (listeners[event] ??= []).push(fn); } };
+    installHitRecord(bot);
+    bot.entities[9] = mob(9, 'piglin', 3.5);
+    const running = waitOutThreat(ctxOf(bot) as any, bot, 10_000);
+    await vi.advanceTimersByTimeAsync(1_000);
+    listeners.damage_event[0]({ entityId: 1, sourceCauseId: 10, sourceDirectId: 0 });
+    await vi.advanceTimersByTimeAsync(500);
+    delete bot.entities[9];
+    await vi.advanceTimersByTimeAsync(10_000);
+    const out = await running;
+    expect(out).toMatchObject({ clear: true, threat: null });
+    expect(out.waitedMs).toBeGreaterThanOrEqual(2_500);
+    expect(out.waitedMs).toBeLessThan(4_500);
+  });
+  it('blows that keep coming from one not seen are still a threat when the window ends', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const bot = plain();
+    const listeners: Record<string, Array<(packet: any) => void>> = {};
+    bot._client = { on: (event: string, fn: (packet: any) => void) => { (listeners[event] ??= []).push(fn); } };
+    installHitRecord(bot);
+    bot.entities[9] = mob(9, 'skeleton', 40.5);
+    const running = waitOutThreat(ctxOf(bot) as any, bot, 6_000);
+    for (let i = 0; i < 6; i++) {
+      listeners.damage_event[0]({ entityId: 1, sourceCauseId: 10, sourceDirectId: 0 });
+      await vi.advanceTimersByTimeAsync(1_000);
+    }
+    await vi.advanceTimersByTimeAsync(1_000);
+    const out = await running;
+    expect(out.clear).toBe(false);
+    expect(out.threat).toMatchObject({ name: 'skeleton', how: 'struck' });
+  });
   it('says what is still there when the window ends', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
     const bot = plain();
@@ -188,6 +223,31 @@ describe('the hunt stands aside for another creature, and goes on (the watch bet
     const out: any = await running;
     expect(out.reason).toBe('enderman_not_visible');
     expect(out.text).toContain('反射 floor-eat が体を握ったので反射に任せ');
+  });
+
+  it('pearls is the total carried: five carried and six asked for, the sixth one ends the hunt (the numbers come first in the line)', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const bot = huntBody(true);
+    let carried = 5;
+    bot.inventory.items = () => [{ name: 'ender_pearl', count: carried }];
+    const running = fight(ctx(bot) as any, { target: 'enderman', seconds: 40, pearls: 6 } as any);
+    await vi.advanceTimersByTimeAsync(700);
+    bot.floorReflexes = { busy: 'eat', retreat: { engaged: false } };
+    await vi.advanceTimersByTimeAsync(1_000);
+    carried = 6;
+    bot.floorReflexes.busy = null;
+    await vi.advanceTimersByTimeAsync(40_000);
+    const out: any = await running;
+    expect(out.text).toContain('目標のパールに届いた');
+    expect(out.text).toMatch(/^fight 止まった [a-z_]+: 狩りの数: 倒した 0 体・今回のパール 1 個（持ち物の合計 6 個、目標は合計 6 個）/u);
+  });
+
+  it('with the total already carried no fight is begun', async () => {
+    const bot = huntBody(true);
+    bot.inventory.items = () => [{ name: 'ender_pearl', count: 12 }];
+    const out: any = await fight(ctx(bot) as any, { target: 'enderman', seconds: 40, pearls: 12 } as any);
+    expect(out).toMatchObject({ ok: true, goal: 'already' });
+    expect(out.text).toContain('持ち物に 12 個あり、目標の合計 12 個にもう届いている');
   });
 
   it('struck by something that is not an enderman, and nothing near: the floor is given a moment and the hunt goes on', async () => {

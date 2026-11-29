@@ -175,7 +175,7 @@ describe('where the hunt moves, and its count', () => {
   it('the count is told whole, with the goal when there is one', () => {
     const t = new HuntTally();
     t.kills = 9; t.pearls = 6; t.angered = 12; t.blows = 63; t.moves = 2; t.waitedMs = 48_400;
-    expect(t.words(12)).toBe('倒した 9 体・パール 6 個（目標 12 個）・怒らせた 12 体・打った 63 回・場所を替えた 2 回・待った 48 秒');
+    expect(t.words(12, 11)).toBe('倒した 9 体・今回のパール 6 個（持ち物の合計 11 個、目標は合計 12 個）・怒らせた 12 体・打った 63 回・場所を替えた 2 回・待った 48 秒');
     expect(t.words()).not.toContain('目標');
   });
 });

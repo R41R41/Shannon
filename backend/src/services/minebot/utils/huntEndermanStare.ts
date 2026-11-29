@@ -177,8 +177,13 @@ export function roofWalkable(read: BlockReader, roof: Cell3, target?: Cell3, unt
 /** The numbers of one hunt, told back whole (also when it stops half way). */
 export class HuntTally {
   kills = 0; pearls = 0; angered = 0; blows = 0; moves = 0; waitedMs = 0;
-  words(wantPearls?: number): string {
-    return `倒した ${this.kills} 体・パール ${this.pearls} 個${wantPearls ? `（目標 ${wantPearls} 個）` : ''}・怒らせた ${this.angered} 体・打った ${this.blows} 回・場所を替えた ${this.moves} 回・待った ${Math.round(this.waitedMs / 1000)} 秒`;
+  /**
+   * `pearls` is what this hand got; `held` (all the pearls carried now) and `wantPearls` (the hand's `pearls`) are both totals carried, and each is said
+   * in its own words: "6 (of 12)" beside the six just got read as six short.
+   */
+  words(wantPearls?: number, held?: number): string {
+    const goal = wantPearls ? `（${held === undefined ? '' : `持ち物の合計 ${held} 個、`}目標は合計 ${wantPearls} 個）` : '';
+    return `倒した ${this.kills} 体・今回のパール ${this.pearls} 個${goal}・怒らせた ${this.angered} 体・打った ${this.blows} 回・場所を替えた ${this.moves} 回・待った ${Math.round(this.waitedMs / 1000)} 秒`;
   }
 }
 
