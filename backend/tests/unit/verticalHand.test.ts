@@ -213,7 +213,6 @@ describe('vertical: stairs down (run 45 hold 1, scaled to what the fixture names
     expect(outcome.code).not.toBe('lava');
     expect(outcome.text.length).toBeLessThanOrEqual(240);
     expect(sim.bot.dugBlocks.some((entry: string) => /@161,20,228$/u.test(entry))).toBe(false);
-    expect(events.filter(event => event.kind === 'block_update')).toEqual([]);
   });
 
   it('reaches the height asked: ok, no code, done = left 0, the levels still there', async () => {

@@ -162,6 +162,7 @@ describe('the way out (a copy of the hole)', () => {
   });
   it('the whole chain from the stuck body: the ticker starts it after the window and it is out within 20 s of the body getting stuck', async () => {
     const sim = sim0([PICK, { name: 'cobblestone', count: 5 }]);
+    (sim.bot as { actHandNow?: string }).actHandNow = 'go';   // a go is running and does not get on
     const began = Date.now();
     const promise = (async () => {
       for (;;) {

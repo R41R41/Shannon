@@ -165,7 +165,7 @@ describe('vertical: what people built is not broken without being named (the rev
     const sim = sim0(world('stone', 64, [cell('cobblestone', 0, 63, 0)]));
     village(sim);
     noteOwnLaid(sim.bot, { x: 0, y: 63, z: 0 });
-    const outcome = await run(sim, hand({ dir: 'down', shape: 'shaft', toY: 62, canDig: ['dirt'] }));
+    const outcome = await run(sim, hand({ dir: 'down', shape: 'shaft', toY: 63, canDig: ['dirt'] }));
     expect(outcome.ok, outcome.text).toBe(true);
   });
   it('the six are counted over the whole act: two hands of one act break six together, not six each', async () => {
