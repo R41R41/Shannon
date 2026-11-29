@@ -463,8 +463,6 @@ export function standNearest(bot: any, goal: Cell | undefined, within = 6, accep
  * for a floor) with no blocks to lay is walked to the nearest cell one stands in within this many metres, and the line says so (「立てない行き先を最寄りの立てる所へ寄せた」).
  */
 export const SNAP_STAND_M = 2;
-/** 11/30: how far (m) a place inside rock the go may not dig is moved to a cell one stands in (before this it was a dead_end with the cell named). */
-export const SNAP_SEALED_M = 3;
 
 /** Why a body must not stand with its feet at this cell (the contract's hazards that cannot be lifted), or null. */
 export function hazardAtFeet(bot: any, x: number, y: number, z: number): string | null {
@@ -687,7 +685,8 @@ export function witherSkeletonSeen(bot: any): boolean {
 export function overFortressFloor(read: (x: number, y: number, z: number) => string | null, x: number, y: number, z: number): boolean {
   for (const down of [1, 2]) { const name = read(x, y - down, z); if (name && FORTRESS_FLOOR.test(name)) return true; }
   return false;
-}export function fortressOpenAt(read: (x: number, y: number, z: number) => string | null, x: number, y: number, z: number): boolean {
+}
+export function fortressOpenAt(read: (x: number, y: number, z: number) => string | null, x: number, y: number, z: number): boolean {
   const floor = read(x, y - 1, z);
   if (!floor || !FORTRESS_FLOOR.test(floor)) return false;
   let open = 0;
@@ -1971,15 +1970,7 @@ export async function goWalk(ctx: StepContext, args: GoArgs): Promise<StepOutcom
     raised.push(`${cellText(cell)}→y=${ground}`);
     return { ...cell, y: ground };
   });
-  let open = lifted.filter(cell => aroundOf(cell) > 0 || !sealedGoalWords(bot, cell, limits.range, rule, waterAllowed()));
-  // 11/30: a place in rock the go may not dig is moved to the nearest cell one stands in (not a village's wall: its way is from outside), and the line says so; a place to dig into (canDig has it) was never here.
-  if (!open.length) {
-    for (const cell of lifted) {
-      if (inVillageAt(bot, cell)) continue;
-      const near = standNearest(bot, cell, SNAP_SEALED_M);
-      if (near && !open.some(known => keyOf(known) === keyOf(near.cell))) { open.push(near.cell); snapped.push(`${cellText(cell)}→${cellText(near.cell)}（掘れない岩の中）`); }
-    }
-  }
+  const open = lifted.filter(cell => aroundOf(cell) > 0 || !sealedGoalWords(bot, cell, limits.range, rule, waterAllowed()));
   if (!open.length) {
     const [why, hint] = sealedGoalWords(bot, lifted[0], limits.range, rule, waterAllowed())!.split('|');
     return fail('dead_end', why!, hint!);

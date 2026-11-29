@@ -70,3 +70,49 @@ describe('a fortress corridor with a wither skeleton in sight (run 62 and the 11
     });
   }
 });
+
+describe('the route search: the far weight, and the standard search after a time-out', () => {
+  const firstGoal = (sim: Sim) => {
+    const seen: any[] = [];
+    const real = sim.bot.pathfinder.getPathFromTo;
+    sim.bot.pathfinder.getPathFromTo = function* (this: unknown, movements: unknown, start: unknown, goal: any, options: unknown) {
+      seen.push(goal);
+      yield* real.call(this, movements, start, goal, options);
+    } as never;
+    return seen;
+  };
+  const plain = (sim: Sim, x: number) => { void sim; return x; };
+  it('weights the guess by 1.5 for a place over 30 m with nothing hostile near, and not for a near one or with a hostile within 20 m', async () => {
+    const node = { x: 0, y: FLOOR, z: 0 };
+    const far = makeSim(flat, { start: [0.5, FLOOR, 0.5] });
+    const farSeen = firstGoal(far);
+    await drive(far, run(far, { seconds: 20 }, { x: 38, y: FLOOR, z: 0 }));
+    const farRatio = farSeen[0].heuristic(node) / Math.hypot(38 - 0, 0, 0);
+    expect(farRatio).toBeCloseTo(1.5, 1);
+    const near = makeSim(flat, { start: [0.5, FLOOR, 0.5] });
+    const nearSeen = firstGoal(near);
+    await drive(near, run(near, { seconds: 20 }, { x: 20, y: FLOOR, z: 0 }));
+    expect(nearSeen[0].heuristic(node) / Math.hypot(20, 0, 0)).toBeCloseTo(1, 1);
+    const hostile = makeSim(flat, { start: [0.5, FLOOR, 0.5] });
+    hostile.bot.entities = { 3: { id: 3, name: 'zombie', type: 'hostile', position: { x: 5, y: FLOOR, z: 5 } } } as never;
+    const hostileSeen = firstGoal(hostile);
+    await drive(hostile, run(hostile, { seconds: 20 }, { x: 38, y: FLOOR, z: 0 }));
+    expect(hostileSeen[0].heuristic(node) / Math.hypot(38, 0, 0)).toBeCloseTo(1, 1);
+    void plain;
+  });
+
+  it('q521: the first search that runs out of its time hands the walk to the standard search, which arrives', async () => {
+    const sim = makeSim(flat, { start: [0.5, FLOOR, 0.5] });
+    const real = sim.bot.pathfinder.getPathFromTo;
+    let calls = 0;
+    sim.bot.pathfinder.getPathFromTo = function* (this: unknown, movements: unknown, start: unknown, goal: unknown, options: unknown) {
+      calls++;
+      if (calls === 1) { yield { result: { status: 'timeout', path: [], visitedNodes: 3076 } }; return; }
+      yield* real.call(this, movements, start, goal, options);
+    } as never;
+    const outcome = await drive(sim, run(sim, { seconds: 30 }, { x: 10, y: FLOOR, z: 0 }));
+    expect(outcome.ok).toBe(true);
+    expect(calls).toBeGreaterThanOrEqual(2);
+    expect(Math.floor(sim.bot.entity.position.x)).toBe(10);
+  });
+});
