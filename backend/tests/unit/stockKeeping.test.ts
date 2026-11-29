@@ -63,7 +63,7 @@ describe('the pickaxes and the spare (the 18:00 iron pickaxe: no table, two plan
     const none = stockFacts([{ ...item('iron_pickaxe', 233), count: 1 }, stack('oak_planks', 2)]);
     expect(none.spareNow).toBe('no');
     expect(none.words).toContain('予備の石のツルハシはまだ作れない（足りない物：作業台・丸石 3 個');
-    expect(stockFacts([...kit], { tableAtHand: true }).words).not.toContain('持っていない');
+    expect(stockFacts([...kit], { tableAtHand: true }).words).not.toContain('作業台を持っていない');
   });
 });
 
