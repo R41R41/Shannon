@@ -2975,7 +2975,8 @@ export async function goWalk(ctx: StepContext, args: GoArgs): Promise<StepOutcom
         // not walked, and the stop said search_timeout (道探しが終わらない). It is the limit: said as such, with what is left and what the part needs.
         const over = tip ? budgetOf(countOf(found), found.places, false) : null;
         if (over && partialWalks < GO_PARTIAL_WALKS) {
-          return fail(over.code, `道探しは ${(searchSlice / 1000).toFixed(searchSlice < 1000 ? 2 : searchSlice % 1000 ? 1 : 0)} 秒で終わらず、見つかった途中までの道（${cellText(nodeCell(tip!))} まで）でも${over.text.replace(/^この道は/u, '')}`,
+          const walkedWords = await walkWithinBudget(found.path);
+          return fail(over.code, `${walkedWords}道探しは ${(searchSlice / 1000).toFixed(searchSlice < 1000 ? 2 : searchSlice % 1000 ? 1 : 0)} 秒で終わらず、見つかった途中までの道（${cellText(nodeCell(tip!))} まで）でも${over.text.replace(/^この道は/u, '')}`,
             over.code === 'limit_dig' ? digAdvice('maxDig を増やして出し直す（下りは 1 段に 2 前後掘る）') : placeMore('maxPlace を増やして出し直す'));
         }
         if (tip && partialWalks < GO_PARTIAL_WALKS) {

@@ -217,7 +217,8 @@ describe('go in the Nether', () => {
     const outcome = await drive(sim, run(sim, { canPlace: ['netherrack'], maxPlace: 40 }, { x: 8, y: FLOOR, z: 0 }));
     expect(outcome.ok).toBe(true);
     const placed = sim.bot.placedBlocks as string[];
-    const walls = placed.filter(entry => /@[345],64,(?:1|-1)$/u.test(entry));
+    // 11/30: the edge cost (a cell beside lava below the feet) makes the way lay its floor a level or two higher, over the gap, so the walls are on 64 to 66.
+    const walls = placed.filter(entry => /@[345],6[4-6],-?[12]$/u.test(entry));
     expect(walls.length).toBeGreaterThanOrEqual(2);
     expect(lastGoTiming(sim.bot)!.walls).toBeGreaterThanOrEqual(2);
   });
