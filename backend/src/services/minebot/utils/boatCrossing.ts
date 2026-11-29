@@ -394,9 +394,9 @@ async function boardBoat(ctx: StepContext, boat: any, goal: P3): Promise<boolean
 async function getOut(ctx: StepContext, bot: any): Promise<void> {
   const boat = bot.vehicle;
   if (!isBoatEntity(boat)) return;
+  // 11/30: the sneak is let go whatever ends the wait (a reflex or the command's end cut it: the key stayed down for the next hand).
   try { bot.setControlState('sneak', true); } catch { /* gone */ }
-  await waitUntil(ctx, () => !bot.vehicle, 600, 50);
-  try { bot.setControlState('sneak', false); } catch { /* gone */ }
+  try { await waitUntil(ctx, () => !bot.vehicle, 600, 50); } finally { try { bot.setControlState('sneak', false); } catch { /* gone */ } }
   if (bot.vehicle) {
     try { bot.chat(`/botboat leave ${String(bot.username ?? '')}`); } catch { /* gone */ }
     await waitUntil(ctx, () => !bot.vehicle, 2000, 50);

@@ -8,7 +8,7 @@ import { installGroundSprint } from '../groundSprint.js';
 import { airborneGround, buriedSurface, BURIED_FAR_M, dipsBelowLine, dropsBelowGoLine, FAR_LEG_M, inOverworld, LINE_DROP_MAX_M, netherOf, nextLeg, OVERWORLD_LINE_DROP_MAX_M, surfaceFirst, SURFACE_FIRST_HINT, surfaceY, underSky } from '../farLegs.js';
 import { bodyReader, feetCell, type BlockReader, type Cell } from '../localMap.js';
 import { chooseTool, canHarvest, nearlyBroken, handDigForWay } from '../toolChoice.js';
-import { installDoorRules, isDoorlike, isPortal, mapBlockOf, nodeCell, NO_ENTER, standable, standableBeside } from '../walkRules.js';
+import { floorOf, installDoorRules, isDoorlike, isPortal, mapBlockOf, nodeCell, NO_ENTER, standable, standableBeside } from '../walkRules.js';
 import { clip } from '../actReport.js';
 import { BIG_DROP_MAX, BIG_DROP_PLAIN_MAX, bigDropReadiness } from '../fallClutch.js';
 import { dragonHazards } from '../dragonDanger.js';
@@ -43,10 +43,12 @@ import { framesAround, FRAME_SEARCH_MAX } from '../huntFrameSearch.js';
 import { ROOF_KEEP, roofBlocksKeptFromGo } from '../huntEnderman.js';
 import { laidSneaking } from './placeFaces.js';
 import { crossByBoat } from '../boatCrossing.js';
+import { goByLongRoute, type LongRouteResult } from '../longRouteGo.js';
+import { dropsBelowLeg } from '../longRoute.js';
 import { equipToHandVerified } from '../equipVerified.js';
 import { shoreControls } from '../shoreExit.js';
 import { searchWeight, weightedGoal } from '../goSearchWeight.js';
-import { lastNodeWithin, stretchBy } from '../goBudget.js';
+import { lastNodeWithin, lastSteadyNode, stretchBy } from '../goBudget.js';
 import { dropFoeCost, edgeStepCost, EDGE_FOE_M, foesOf, foeWithin } from '../goStepCosts.js';
 import { isThreatEntity } from '../hostileMobHints.js';
 import { AROUND_XZ_M, filledHeightWords, NETHER_ROOF_Y, openHeightWords, pickNearbyStand } from '../goHeights.js';
@@ -212,6 +214,10 @@ export interface GoArgs {
    * (goPlanned gives it). `moved`: the body went somewhere by it, the route search goes on from there; `stop`: the go ends with it.
    */
   onSearchedOut?: (at: { dug: number; placed: number }) => Promise<{ moved: boolean; stop?: StepOutcome }>;
+  /** 11/30: the go of the head's own hand (act.ts sets it) may take the far route (longRouteGo); the go the body calls inside other actions does not. Not in the head's hand. */
+  routeOk?: boolean;
+  /** 11/30: the height under which a walk is going down a cave (a far route's leg sets it; a tip of the way lower than this is not the way). */
+  floorY?: number;
 }
 
 export const GO_DEFAULTS = { range: 0.5, maxDrop: 3, seconds: 60, maxDig: 40, maxPlace: 24 } as const;
@@ -1401,10 +1407,13 @@ function fortressFloorsIn(read: BlockReader, x: number, z: number): number[] {
   }
   return found;
 }
-/** The go's places with every left-out height filled (`columnStandY`), and the words that say so (empty when every place had its height). */
-export function fillGoHeights(bot: any, goals: GoPlace[]): { goals: Cell[]; said: string } {
+/**
+ * The go's places with every left-out height filled (`columnStandY`), and the words that say so (empty when every place had its height). `aroundY`: the height the stand is looked for
+ * nearest to (default the body's feet); a far route's leg gives the ground of its waypoint, so a cave under a hill is not taken for the hill's top.
+ */
+export function fillGoHeights(bot: any, goals: GoPlace[], aroundY?: number): { goals: Cell[]; said: string } {
   const said: string[] = [];
-  const nearY = feetCell(bot)?.y ?? Math.floor(bot.entity?.position?.y ?? 64);
+  const nearY = typeof aroundY === 'number' && Number.isFinite(aroundY) ? Math.floor(aroundY) : feetCell(bot)?.y ?? Math.floor(bot.entity?.position?.y ?? 64);
   const strict = strictHeights(bot);
   const filled = goals.map((place): Cell => {
     if (typeof place.y === 'number' && Number.isFinite(place.y)) return place as Cell;
@@ -1435,18 +1444,44 @@ export async function go(ctx: StepContext, input: Omit<GoArgs, 'goals'> & { goal
       return stopped(ctx.bot, 'drop_not_ready', `${heights?.said ? `${heights.said}。` : ''}maxDrop ${askedDrop} で降りない。欠けた条件: ${ready.missing.join('・')}。降り方は 3 つ: 掘って降りる（canDig で縦に掘る）・足場を逆にたどる（来た道を戻る）・待つ（条件がそろうまで）。maxDrop ${BIG_DROP_PLAIN_MAX} 以下の go は今まで通り`, startedAt ?? undefined);
     }
   }
-  // 11/29: a long stretch of water on the way (the sea, a big lake) is rowed across in a boat by the server-side MOD; the walk below goes on from the far shore.
-  // A line with no long water, no wood for a boat, or a server without the MOD: as before (the boat part says nothing, or one sentence).
   const goal = moved.goals?.[0];
-  const boat = goal && !big ? await crossByBoat(ctx, goal, cell => goOnce(ctx, { ...moved, goals: [cell], range: 2, seconds: Math.min(moved.seconds ?? GO_DEFAULTS.seconds, 30) })) : null;
   const actionHost = nativeActionHost(ctx.bot) as object;
   takeFlowFloorWords(actionHost); takeSprintSwimWords(actionHost);
+  // 11/30: the sprint-swim is on before the far route and the boat part (their walks swim too) and comes off however they end (a stop, a reflex, a time-out).
   const unhookSprintSwim = installSprintSwim(ctx.bot);
+  let far: LongRouteResult | null = null;
+  let boat: Awaited<ReturnType<typeof crossByBoat>> | null = null;
   let outcome: StepOutcome;
-  try { outcome = await goOnce(ctx, moved); } finally { unhookSprintSwim(); }
+  try {
+    // 11/30: a far go (150 m or more, the overworld) of the head's own hand with one place is brought along the route drawn on the coarse map, waypoint by waypoint, by this go's own walk (so the
+    // reflexes, the digging and the heights are all this go's); the walk below does what is left. The go the body calls inside other actions and a go with more places do not take it.
+    if (moved.routeOk === true && !big && moved.goals?.length === 1) {
+      far = await goByLongRoute(ctx, moved.goals[0]!, (cell, seconds) => {
+        // The leg's place is a column of the map: its height is the ground's there (not a cave under it), and a place that is a portal's cell is moved beside it as the go's own is.
+        const filled = fillGoHeights(ctx.bot, [{ x: cell.x, z: cell.z }], cell.groundY ?? undefined);
+        const leg = besidePortals(ctx.bot, { ...moved, goals: filled.goals }).args;
+        return goOnce(ctx, { ...leg, range: 3, seconds, waterOk: true, floorY: cell.floorY ?? undefined });
+      });
+      if (far?.stopped) return { ...far.stopped, text: `遠くへの道の途中（残り ${far.summary.remainingM}m）で止まった。${far.stopped.text}` };
+    }
+    if (far && far.summary.reason === 'act_time') {
+      // The act's time is spent: another go from here would only start a search it has no time to walk. The line says where it is and that the same go goes on from here.
+      return { ok: false, reason: 'timeout', text: far.text, ...(feetCell(ctx.bot) ? { at: feetCell(ctx.bot)! } : {}) };
+    }
+    // 11/29: a long stretch of water on the way (the sea, a big lake) is rowed across in a boat by the server-side MOD; the walk below goes on from the far shore.
+    // A line with no long water, no wood for a boat, or a server without the MOD: as before (the boat part says nothing, or one sentence). The far route does its own boat legs.
+    if (!far && goal && !big) boat = await crossByBoat(ctx, goal, cell => goOnce(ctx, { ...moved, goals: [cell], range: 2, seconds: Math.min(moved.seconds ?? GO_DEFAULTS.seconds, 30) }));
+    outcome = await goOnce(ctx, moved);
+  } catch (error) {
+    // 11/30: cut from outside (a reflex, the command's end, a lost connection) inside the far route or the boat part: no key held, no goal kept for the next hand.
+    letGo(ctx.bot);
+    throw error;
+  } finally { unhookSprintSwim(); }
   if (outcome.ok) noteRouteStops(ctx.bot, startedAt, outcome);
   // 11/30: the heights filled in come first (the head reads the start of a line; a height 40 cells off was cut away at the end of a long stop's line).
-  let text = [heights?.said, outcome.text, boat?.said, takeSprintSwimWords(actionHost), takeFlowFloorWords(actionHost), said].filter(Boolean).join('。');
+  // A far route that did not get there says so first (the head reads the start of a line); one that did says it after the go's own words.
+  const farFirst = far && !far.arrived ? far.text : '';
+  let text = [heights?.said, farFirst, outcome.text, far?.arrived ? far.text : '', boat?.said, takeSprintSwimWords(actionHost), takeFlowFloorWords(actionHost), said].filter(Boolean).join('。');
   if (big && outcome.ok) {
     const landed = feetCell(ctx.bot);
     if (startedAt && landed && startedAt.y - landed.y > BIG_DROP_PLAIN_MAX) text += `。着水で止まる見込みで降りた（落差 ${startedAt.y - landed.y}・体力 ${Math.round(health * 10) / 10}→${Math.round((ctx.bot.health ?? 0) * 10) / 10}）`;
@@ -1990,8 +2025,10 @@ export async function goWalk(ctx: StepContext, args: GoArgs): Promise<StepOutcom
     const top = surfaceY(bot, cell.x + 0.5, cell.z + 0.5);
     return top !== null && cell.y >= top - 2;
   };
+  // 11/30: a leg of the far route carries the height under which a way is going down a cave (`floorY`, 6 under the lowest ground of the leg); the 25-block line below stays for the go with no route.
   const dropsFromLine = (tip: Cell, aimCell: Cell): boolean =>
-    !!startPosition && inOverworld(bot) && dropsBelowGoLine(startPosition, aimCell, tip) && !(args.waterOk === true && onWaterSurface(tip));
+    (typeof args.floorY === 'number' && dropsBelowLeg(tip.y, { floorY: args.floorY }) && !(args.waterOk === true && onWaterSurface(tip))) ||
+    (!!startPosition && inOverworld(bot) && dropsBelowGoLine(startPosition, aimCell, tip) && !(args.waterOk === true && onWaterSurface(tip)));
   /** Of the points of a way, the one nearest the place that does not drop below the line and is at least 4 m (across) from the body; null when there is none. */
   const levelTip = (path: any[], aimCell: Cell): Cell | null => {
     const p = bot.entity.position;
@@ -2344,7 +2381,15 @@ export async function goWalk(ctx: StepContext, args: GoArgs): Promise<StepOutcom
    * the head sends the go again with the number the line names. The words said of it; empty when the body did not go (no node within the limit, under 2 m nearer the place, or no time).
    */
   const walkWithinBudget = async (nodes: any[]): Promise<string> => {
-    const part = lastNodeWithin(nodes, state.dug, state.placed, limits.maxDig, limits.maxPlace);
+    // 11/30: the body is left on a floor that was there (not one the way would lay), not beside lava or the edge of a drop, not in water: the last such node within the limits, back toward where it began.
+    const read = bodyReader(bot);
+    const steady = (node: any): boolean => {
+      const c = nodeCell(node);
+      if (!floorOf(read(c.x, c.y - 1, c.z)) || isWaterName(nameAt(bot, c.x, c.y, c.z)) || hazardAtFeet(bot, c.x, c.y, c.z)) return false;
+      for (const dy of [0, 1]) for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as const) if (nameAt(bot, c.x + dx, c.y + dy, c.z + dz) === 'lava') return false;
+      return edgeStepCost((x, y, z) => read(x, y, z)?.name ?? null, c.x, c.y, c.z, false) === 0;
+    };
+    const part = lastSteadyNode(nodes, lastNodeWithin(nodes, state.dug, state.placed, limits.maxDig, limits.maxPlace), steady);
     if (part < 0 || ctx.stop?.aborted === true || timeLeft() < 1000) return '';
     const stopAt = nodeCell(nodes[part]);
     const goalNow = near();

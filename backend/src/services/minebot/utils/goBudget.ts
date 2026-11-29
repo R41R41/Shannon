@@ -36,3 +36,12 @@ export function lastNodeWithin(path: readonly Node[], dug: number, placed: numbe
   }
   return last;
 }
+
+/**
+ * 11/30: where a stop at a limit leaves the body. From the last node within the limits (`from`) back toward the start, the first node that `steady` accepts (a floor that is there already, not an edge, not
+ * lava's side, not water: the caller's reading of the world now); -1 when none is. A node the way would lay its own floor for, or one beside lava, is not a place to be left standing in.
+ */
+export function lastSteadyNode<N>(path: readonly N[], from: number, steady: (node: N) => boolean): number {
+  for (let i = Math.min(from, path.length - 1); i >= 0; i--) if (steady(path[i]!)) return i;
+  return -1;
+}
