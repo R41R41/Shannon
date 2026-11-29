@@ -259,6 +259,8 @@ describe('a bed that is not one set down this night: whose it is was settled bef
     const w = setup({ x: X, beds: 1 });
     w.placed.set(`${X + 4},64,0`, 'white_bed');
     w.memory().remember('bed', { x: X + 4, y: 64, z: 0 }, { note: BED_CARRY_NOTE });
+    // hostileNear asks the game's own table which kinds are hostile.
+    w.bot.registry.entitiesByName.zombie = { type: 'hostile' };
     const lie = w.bot.sleep;
     w.bot.sleep = vi.fn(async (...args: unknown[]) => {
       await lie(...args);
