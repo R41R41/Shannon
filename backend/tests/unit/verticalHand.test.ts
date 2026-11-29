@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Vec3 } from 'vec3';
 import { makeHandsSim, type Ground, type HandsSim, type Stack } from '../helpers/handsSim.js';
+import { watchLiquid } from '../helpers/liquidWatch.js';
 import { vertical, verticalProblem, PILLAR_MARGIN, VERTICAL_EVIDENCE_EVENT, type VerticalArgs, type VerticalEvidence } from '../../src/services/minebot/utils/primitives/vertical.js';
 import { StepStopped, type StepContext, type StepOutcome } from '../../src/services/minebot/utils/primitives/common.js';
 import { handProblem } from '../../src/services/minebot/utils/actHandRules.js';
@@ -148,6 +149,7 @@ const sim0 = (ground: Ground, start: [number, number, number] = [0, 64, 0], item
   makeHandsSim(ground, { start: [start[0] + 0.5, start[1], start[2] + 0.5], items });
 const workOf = (outcome: StepOutcome) => outcome.progress!.work!;
 
+
 describe('run 48: stairs up leave the support under gravel above the body intact', () => {
   it.each(['gravel', 'sand', 'red_sand', 'white_concrete_powder'])('returns %s to the planner before digging the roof', async falling => {
     const ground = world('andesite', 72, [cell('air', 0, 64, 0), cell('air', 0, 65, 0), cell(falling, 0, 67, 0)]);
@@ -203,16 +205,32 @@ describe('vertical: the hand\'s fields and the refusals before the body moves', 
 });
 
 describe('vertical: stairs down (run 45 hold 1, scaled to what the fixture names)', () => {
-  it('lava ahead (the run 45 scene): the stair no longer walks into it, it turns to the rock (11/30: a liquid is no rock to count on)', async () => {
+  it('lava ahead (the run 45 scene): the stair turns to the rock before the lava; the body never touches it, its health holds, and it reaches y=10 (11/30)', async () => {
     const fx = fixture('r45-hold1-stairs-down');
     expect(fx.input.hand.toY).toBe(10);
     const ground = world('andesite', 90, [column('air', 161, 33, 36, 214), cell('lava', 161, 20, 228)], 161, 214);
     const sim = sim0(ground, [161, 33, 214]);
-    const events = evidenceOf(sim);
-    const outcome = await drive(sim, run(sim, hand({ dir: 'down', shape: 'stairs', toward: 'south', toY: 10, maxDig: 80, seconds: 120 }), { ms: 600_000 }));
-    expect(outcome.code).not.toBe('lava');
+    const watch = watchLiquid(sim);
+    const outcome = await drive(sim, run(sim, hand({ dir: 'down', shape: 'stairs', toward: 'south', toY: 10, maxDig: 80, seconds: 120 }), { ms: 600_000 }), watch.each);
+    // it got there: ok, the height reached, nothing left, the place told
+    expect(outcome.ok, outcome.text).toBe(true);
+    expect(outcome.code).toBeUndefined();
+    expect(outcome.progress).toMatchObject({ unit: 'step', left: 0 });
+    expect(outcome.progress!.at!.y).toBeLessThanOrEqual(10);
+    expect(feetCell(sim.bot)!.y).toBeLessThanOrEqual(10);
+    // what it did by itself is in the line: the turn, and what the way met
+    expect(outcome.text).toContain('向きを南から北へ変えた');
+    expect(outcome.text).toContain('溶岩');
     expect(outcome.text.length).toBeLessThanOrEqual(240);
+    // the lava: never entered, never against the body, never against a cell that was dug (nor sealed over: nothing was laid), the body never came near it, the health held
+    expect(watch.seen.inLiquid).toBe(0);
+    expect(watch.seen.standAgainst).toBe(0);
+    expect(watch.seen.dugAgainst).toEqual([]);
+    expect(watch.seen.maxZ).toBeLessThanOrEqual(226);
+    expect(sim.bot.health).toBe(20);
+    expect(sim.nameAt(161, 20, 228)).toBe('lava');
     expect(sim.bot.dugBlocks.some((entry: string) => /@161,20,228$/u.test(entry))).toBe(false);
+    expect(sim.bot.placedBlocks).toEqual([]);
   });
 
   it('reaches the height asked: ok, no code, done = left 0, the levels still there', async () => {
@@ -658,11 +676,37 @@ describe('vertical: liquids (lava-seal-and-stop)', () => {
     expect(outcome.progress).toMatchObject({ done: 7, left: 0 });
   });
 
-  it('seal: water in three cells beside the way: the stair turns away from the water (11/30), so nothing is laid', async () => {
+  it('seal: water in three cells beside the way: the stair turns away from it (11/30): nothing is laid, the body is never in the water, it ends at y=57 with 7 levels and says the turn', async () => {
     const sim = sim0(world('andesite', 64, beside('water', 3)), [0, 64, 0], [PICK, { name: 'cobblestone', count: 1 }]);
-    const outcome = await drive(sim, run(sim, stairs('seal', { canPlace: ['cobblestone'] })));
-    expect(outcome.text).toContain('向きを');
-    expect(sim.bot.placedBlocks.length).toBe(0);
+    const watch = watchLiquid(sim, /^water$/u);
+    const outcome = await drive(sim, run(sim, stairs('seal', { canPlace: ['cobblestone'] })), watch.each);
+    expect(outcome.ok, outcome.text).toBe(true);
+    expect(outcome.text).toMatch(/向きを南から[北東西]へ変えた/u);
+    expect(outcome.text).toContain('水');
+    expect(outcome.progress).toMatchObject({ unit: 'step', done: 7, left: 0 });
+    expect(outcome.progress!.at!.y).toBe(57);
+    expect(feetCell(sim.bot)).toEqual(outcome.progress!.at);
+    expect(workOf(outcome)).toMatchObject({ placeAttempts: 0, placedConfirmed: 0 });
+    expect(sim.bot.placedBlocks).toEqual([]);
+    expect(watch.seen.inLiquid).toBe(0);
+    expect(watch.seen.dugAgainst).toEqual([]);
+    for (const [x, y, z] of [[1, 59, 5], [-1, 59, 5], [0, 59, 6]]) expect(sim.nameAt(x, y, z)).toBe('water');
+  });
+
+  /** Water in the way of every other direction as well, at the levels the stair passes (a way round that does not exist): the turn cannot avoid the three cells beside the fifth level. */
+  const noWayRound: Layer[] = [cell('water', 0, 59, 1), cell('water', 2, 59, 3), cell('water', -2, 59, 3), cell('water', 0, 58, 2), cell('water', 2, 58, 4), cell('water', -2, 58, 4)];
+  it('seal: water in three cells and one block, no way round it: one is covered, then seal_failed (no_block) with the place and the count; the stair did not turn (it had nowhere better)', async () => {
+    const sim = sim0(world('andesite', 64, [...beside('water', 3), ...noWayRound]), [0, 64, 0], [PICK, { name: 'cobblestone', count: 1 }]);
+    const watch = watchLiquid(sim, /^water$/u);
+    const outcome = await drive(sim, run(sim, stairs('seal', { canPlace: ['cobblestone'] })), watch.each);
+    expect(outcome).toMatchObject({ ok: false, code: 'seal_failed' });
+    expect(outcome.text).toContain('no_block');
+    expect(outcome.text).not.toContain('向きを');
+    expect(outcome.progress).toMatchObject({ unit: 'step', done: 4 });
+    expect(workOf(outcome)).toMatchObject({ placeAttempts: 1, placedConfirmed: 1 });
+    expect([at(1, 59, 5), at(-1, 59, 5), at(0, 59, 6)]).toContainEqual(outcome.at);
+    expect(feetCell(sim.bot)).toEqual(at(0, 60, 4));
+    expect(watch.seen.inLiquid).toBe(0);
   });
 
   it('seal: the budget is maxPlace (seal_failed, budget); seal_water: water is covered, lava stops', async () => {

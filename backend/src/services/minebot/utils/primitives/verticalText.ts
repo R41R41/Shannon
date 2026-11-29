@@ -19,6 +19,8 @@ export function extendedLimit(asked: number, used: number, need: number): number
   return total <= Math.max(2 * asked, asked + 1) ? total : null;
 }
 
+/** The share of the elapsed time spent waiting at which a slow stair is told as waiting (and not as a weak tool). */
+export const WAIT_SHARE = 0.3;
 const PICKAXES = ['netherite_pickaxe', 'diamond_pickaxe', 'iron_pickaxe', 'stone_pickaxe', 'golden_pickaxe', 'wooden_pickaxe'] as const;
 /** The best pickaxe in the pack, or null (bare hands). */
 export function bestPickaxeName(bot: any): string | null {
@@ -30,12 +32,16 @@ export function bestPickaxeName(bot: any): string | null {
  * The pace of the stair so far in plain words (from the second level on): how long a level takes, what the whole way would take at that pace, and, when a level takes long,
  * what holds it back (no pickaxe, a weak one) so that the planner can decide to make a better tool early. `null` before there is a pace.
  */
-export function paceWords(input: { levels: number; elapsedMs: number; left: number; pickaxe: string | null }): string | null {
+export function paceWords(input: { levels: number; elapsedMs: number; left: number; pickaxe: string | null; /** How long of it was spent waiting for falling blocks or water to settle. */ waitedMs?: number }): string | null {
   if (input.levels < 2 || input.left <= 0) return null;
   const each = input.elapsedMs / input.levels / 1000;
   const total = Math.ceil(each * input.left);
   const tool = input.pickaxe ? (/^(?:wooden|stone|golden)_/u.test(input.pickaxe) ? `${input.pickaxe}（弱い）` : null) : '素手（ツルハシが無い）';
-  const slow = each >= 10 && tool ? `。${tool}のため 1 段が遅い。強いツルハシを作ってから続けるほうが早い` : '';
+  // A stair that mostly waits (gravel, sand and water coming down) is not slow for its tool: a better pickaxe would not make it faster, so it is not asked for then.
+  const waited = Math.max(0, input.waitedMs ?? 0);
+  const waiting = each >= 10 && input.elapsedMs > 0 && waited / input.elapsedMs >= WAIT_SHARE;
+  const slow = waiting ? `。落ちる物や水が収まるのを待つ時間が長い（ここまでで ${Math.round(waited / 1000)} 秒）のが遅い理由で、道具のせいではない`
+    : each >= 10 && tool ? `。${tool}のため 1 段が遅い。強いツルハシを作ってから続けるほうが早い` : '';
   return `ここまで 1 段 ${each.toFixed(1)} 秒、残り ${input.left} 段で全部あと約 ${total} 秒${slow}`;
 }
 

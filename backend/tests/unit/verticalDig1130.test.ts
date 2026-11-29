@@ -184,8 +184,8 @@ describe('vertical: liquids are no rock to turn to; a block laid to seal is not 
   it('a lake to the north and a cave to the south: the stair does not turn to the lake as to "the longest rock"', async () => {
     const sim = sim0(world('andesite', 64, [column('air', 0, 55, 62, 2), column('water', 0, 55, 62, -2)]));
     const outcome = await run(sim, hand({ dir: 'down', shape: 'stairs', toward: 'south', toY: 58, liquid: 'stop' }));
-    if (outcome.text.includes('向きを')) expect(outcome.text).not.toContain('南から北へ');
-    expect(sim.bot.dugBlocks.some((entry: string) => /@0,d+,-2$/u.test(entry))).toBe(false);
+    expect(outcome.text).not.toContain('南から北へ');
+    expect(sim.bot.dugBlocks.some((entry: string) => /@0,\d+,-2$/u.test(entry))).toBe(false);
   });
   it('water in the next cell, liquid=seal: it is sealed, and the sealed block is not dug back even when canDig names it', async () => {
     const sim = sim0(world('stone', 64, [cell('water', 0, 62, 0)]), [0, 64, 0], [PICK, COBBLE]);

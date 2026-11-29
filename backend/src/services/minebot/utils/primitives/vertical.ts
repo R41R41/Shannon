@@ -13,8 +13,8 @@ import { laidSneaking, opensOnClick } from './placeFaces.js';
 import { ThreatExposedError, threatsExposedBy } from '../exposureGuard.js';
 import { exposeAllows } from './dig.js';
 import { verticalProblem } from '../actHandRules.js';
-import { chooseToward, MAX_TURNS, towardWord, type AheadKind } from './verticalAhead.js';
-import { actStructureCount, addActStructure, humanBuiltNear, isOwnLaid, noteOwnLaid } from './builtGuard.js';
+import { nextToward, openAt, towardWord, type AheadKind } from './verticalAhead.js';
+import { actStructureCount, addActStructure, humanBuiltNear, isOwnDam, isOwnLaid, markOwnDam } from './builtGuard.js';
 import { bestPickaxeName, composeVerticalLine, extendedLimit, paceWords, STRUCTURE_LIGHT, STRUCTURE_LIGHT_MAX } from './verticalText.js';
 
 export { verticalProblem };
@@ -398,8 +398,8 @@ export async function vertical(ctx: StepContext, args: VerticalArgs): Promise<St
   const layCell = async (cell: Cell, purpose: 'step' | 'seal' = 'step'): Promise<Laid> => {
     const laid = await layCellOnce(cell);
     if (!laid.ok) layWhy = layWords[laid.reason]();
-    else if (purpose === 'seal') { sealed.set(keyOf(cell), (sealed.get(keyOf(cell)) ?? 0) + 1); sealsMade++; }
-    else { ownLaid.add(keyOf(cell)); noteOwnLaid(bot, cell); }
+    else if (purpose === 'seal') { sealed.set(keyOf(cell), (sealed.get(keyOf(cell)) ?? 0) + 1); sealsMade++; markOwnDam(bot, cell); }
+    else ownLaid.add(keyOf(cell));
     return laid;
   };
   const layCellOnce = async (cell: Cell): Promise<Laid> => {
@@ -440,11 +440,16 @@ export async function vertical(ctx: StepContext, args: VerticalArgs): Promise<St
     return builtWhy.get(key) ?? null;
   };
   const allowed = (name: string) => rule.names.has(name) || INCIDENTAL_IN_THE_WAY.test(name) || ROCK_IN_THE_WAY.test(name);
-  /** A cell this body laid itself (this run, or an earlier call) is dug without any list naming it, except what was laid to stop a liquid. Planks and cobblestone nobody named are dug only where no one built (up to STRUCTURE_LIGHT_MAX in the act). */
+  /**
+   * A cell this body laid itself (this run, or any earlier hand: the body's placeBlock wrote it down) is dug without any list naming it, except what was laid to stop a liquid or
+   * against one (a seal, a dam: water and lava come back round a block dug out of it; the list's `dam`). Planks and cobblestone nobody named are dug only where no one built
+   * (up to STRUCTURE_LIGHT_MAX in the act).
+   */
   const allowedAt = (cell: Cell, name: string) => {
     if (sealed.has(keyOf(cell))) return false;
-    if (ownLaid.has(keyOf(cell)) || isOwnLaid(bot, cell) || allowed(name)) return true;
-    return STRUCTURE_LIGHT.test(name) && structureBroken() < STRUCTURE_LIGHT_MAX && builtAt(cell) === null;
+    if (ownLaid.has(keyOf(cell))) return true;
+    if (isOwnLaid(bot, cell, name)) return !isOwnDam(bot, cell, name) || allowed(name);
+    return allowed(name) || (STRUCTURE_LIGHT.test(name) && structureBroken() < STRUCTURE_LIGHT_MAX && builtAt(cell) === null);
   };
   const refuseDig = (cell: Cell, block: any): VStop => {
     const name = nameOf(block);
@@ -472,14 +477,18 @@ export async function vertical(ctx: StepContext, args: VerticalArgs): Promise<St
     return entity?.name === 'falling_block' && p && cells.some(cell => Math.floor(p.x) === cell.x
       && Math.floor(p.z) === cell.z && p.y >= cell.y - 1 && p.y <= cell.y + 8);
   });
+  /** How long the hand has waited for falling blocks to settle (told in the pace: a stair that mostly waits is not slow for want of a pickaxe). */
+  let waitedMs = 0;
   const settleFalling = async (cells: Cell[], plan: Plan) => {
     const began = Date.now();
-    while (Date.now() < fallingUntil || fallingThrough(cells)) {
-      checkClock();
-      if (Date.now() - began >= SETTLE_ROUNDS * 350) throw new VStop('no_foothold', '次の段の落下物が収まらず、空間の安定を確認できない', cells[0], '落下が収まるのを待つか、別の経路へ');
-      if (plan.kind !== 'shaft') await handleLiquid(plan);
-      await wait(ctx, 50);
-    }
+    try {
+      while (Date.now() < fallingUntil || fallingThrough(cells)) {
+        checkClock();
+        if (Date.now() - began >= SETTLE_ROUNDS * 350) throw new VStop('no_foothold', '次の段の落下物が収まらず、空間の安定を確認できない', cells[0], '落下が収まるのを待つか、別の経路へ');
+        if (plan.kind !== 'shaft') await handleLiquid(plan);
+        await wait(ctx, 50);
+      }
+    } finally { waitedMs += Date.now() - began; }
   };
   /** How many digs the way left needs: the solid (or unloaded) cells the levels ahead open, three a level beyond what is scanned (a pillar two, a shaft one). */
   const digNeed = (): number => {
@@ -502,7 +511,7 @@ export async function vertical(ctx: StepContext, args: VerticalArgs): Promise<St
       if (!block) throw new VStop('unloaded', `${cellText(cell)} はまだ読み込まれていない`, cell);
       if (!solid(block)) return;
       if (!allowedAt(cell, String(block.name))) throw refuseDig(cell, block);
-      if (!rule.names.has(String(block.name)) && !ownLaid.has(keyOf(cell)) && !isOwnLaid(bot, cell)) {
+      if (!rule.names.has(String(block.name)) && !ownLaid.has(keyOf(cell)) && !isOwnLaid(bot, cell, String(block.name))) {
         broke.set(String(block.name), (broke.get(String(block.name)) ?? 0) + 1);
         if (STRUCTURE_LIGHT.test(String(block.name))) { structureLocal++; addActStructure(ctx.stop); }
       }
@@ -571,7 +580,7 @@ export async function vertical(ctx: StepContext, args: VerticalArgs): Promise<St
       const pending = cells.some(fallsInto);
       const filled = cells.filter(cell => solid(blockAt(bot, cell)));
       if (!pending && !filled.length) return;
-      if (!filled.length) await wait(ctx, 350);
+      if (!filled.length) { const waitedFrom = Date.now(); await wait(ctx, 350); waitedMs += Date.now() - waitedFrom; }
       for (const cell of filled) await openCell(cell, plan);
     }
     throw new VStop('no_foothold', '掘っても次の段が埋まり、空間の安定を確認できない', cells[0], '別の経路へ');
@@ -614,6 +623,16 @@ export async function vertical(ctx: StepContext, args: VerticalArgs): Promise<St
     };
     for (const cell of core) consider(cell, 0);
     for (const cell of own) for (const [ox, oy, oz] of NEIGHBOURS) consider(shift(cell, ox, oy, oz), 1);
+    // Lava hidden behind a falling block: the gravel or sand over a cell that is opened comes down into it and the lava over that follows. It is told as lava touching the cell.
+    for (const cell of own) {
+      if (!FALLING.test(nameOf(blockAt(bot, shift(cell, 0, 1, 0))))) continue;
+      for (let up = 2; up <= 12; up++) {
+        const over = blockAt(bot, shift(cell, 0, up, 0));
+        if (FALLING.test(nameOf(over))) continue;
+        if (liquidKind(over) === 'lava') consider(shift(cell, 0, up, 0), 1);
+        break;
+      }
+    }
     if (radius >= 2) {
       // One cell further: only when a cell that is not solid lies between it and a cell of the level.
       for (const cell of own) for (const [ox, oy, oz] of NEIGHBOURS) {
@@ -700,11 +719,31 @@ export async function vertical(ctx: StepContext, args: VerticalArgs): Promise<St
     if (solid(block)) return 'rock';
     return 'open';
   };
+  /**
+   * How the ways to turn TO are read: a way whose landing, floor or room has lava against it is not a way round (the stair would stop at that lava, or seal it, at the first levels), and
+   * so has water when the liquid option is `stop` (a stair stops at water beside it too). The way asked for is read with `aheadKind` alone: what makes a stair turn is unchanged.
+   */
+  const cautiousKind = (cell: Cell): AheadKind => {
+    const kind = aheadKind(cell);
+    if (kind !== 'rock') return kind;
+    const hazard = NEIGHBOURS.some(([ox, oy, oz]) => { const name = liquidKind(blockAt(bot, shift(cell, ox, oy, oz))); return name === 'lava' || (name === 'water' && args.liquid === 'stop'); });
+    return hazard ? 'open' : 'rock';
+  };
+  /** What the first opening of a way is, in the words the head reads: a pool of lava, water, or a cave (air). */
+  const openingWord = (from: Cell, way: VerticalToward): string => {
+    const found = openAt(aheadKind, from, way, down, Math.max(1, Math.min(10, leftFrom(from))));
+    const kind = found ? liquidKind(blockAt(bot, found.cell)) : null;
+    return kind === 'lava' ? '溶岩' : kind === 'water' ? '水' : '洞窟などの空き';
+  };
+  /**
+   * Before each level of a stair: the way is read ahead, and a way that meets a cave, a lake or a pool of lava within 3 steps is left for the one whose rock runs longest (at most MAX_TURNS
+   * times in a run). The liquid option still decides what happens at a liquid the stair does meet. The turn is told in the line (what the way ran into, the way the stair goes now).
+   */
   const reconsiderToward = (from: Cell) => {
-    if (args.shape !== 'stairs' || !toward || turns.length >= MAX_TURNS) return;
-    const choice = chooseToward(aheadKind, from, toward, down, leftFrom(from));
+    if (args.shape !== 'stairs' || !toward) return;
+    const choice = nextToward(aheadKind, from, toward, down, leftFrom(from), turns.length, cautiousKind);
     if (!choice.changed) return;
-    turns.push(`向きを${towardWord(toward)}から${towardWord(choice.toward)}へ変えた（${towardWord(toward)}は ${choice.was} 段先に洞窟などの空きがあり、${towardWord(choice.toward)}は${choice.now === null ? 'しばらく岩が続く' : ` ${choice.now} 段先まで岩が続く`}）`);
+    turns.push(`向きを${towardWord(toward)}から${towardWord(choice.toward)}へ変えた（${towardWord(toward)}は ${choice.was} 段先に${openingWord(from, toward)}があり、${towardWord(choice.toward)}は${choice.now === null ? 'しばらく岩が続く' : ` ${choice.now} 段先まで岩が続く`}）`);
     toward = choice.toward;
   };
 
@@ -717,7 +756,7 @@ export async function vertical(ctx: StepContext, args: VerticalArgs): Promise<St
     try { trailOf(bot).add(plan.from, plan.to); } catch { /* the trail is a help */ }
     lookForOre();
     // The pace from the second level on, in words the planner can act on (a long way at a slow pace is a reason to make a better pickaxe first).
-    const pace = paceWords({ levels: moved, elapsedMs: Date.now() - startedAt, left: leftFrom(here), pickaxe: bestPickaxeName(bot) });
+    const pace = paceWords({ levels: moved, elapsedMs: Date.now() - startedAt, left: leftFrom(here), pickaxe: bestPickaxeName(bot), waitedMs });
     ctx.progress?.(`${valid()}段`);
     if (pace && (moved === 2 || moved % 4 === 0)) ctx.progress?.(`${valid()}段。${pace}`);
   };
@@ -823,7 +862,7 @@ export async function vertical(ctx: StepContext, args: VerticalArgs): Promise<St
       }
     }
     // Run 47: a stair down into a cave (the next foothold is air with rock one or two cells under it) is taken as a fall of at most three, which does no harm; up, and onto liquid, magma or a drop
-    // beyond that, it stays a stop.
+    // beyond that, it stays a stop. (A floor laid over air above is only for air: a step into liquid is never laid over, handleLiquid has the liquid beside the level and floorDrop refuses a liquid floor.)
     const extra = floorDrop(bot as never, plan.floor, down);
     if (extra === null || (!down && extra !== 0)) {
       const under = nameOf(blockAt(bot, plan.floor));
