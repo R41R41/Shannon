@@ -106,7 +106,6 @@ const ALLOWED: Allowed[] = [
   { file: 'utils/primitives/go.ts', name: 'sprintSwims', why: NATIVE },
   { file: 'utils/primitives/go.ts', name: 'flowFloors', why: NATIVE },
   { file: 'utils/primitives/go.ts', name: 'goTimings', why: NATIVE_CALLERS },
-  { file: 'utils/primitives/make.ts', name: 'lastMissing', why: 'keyed by the port here: the stock owner fixes make.ts last (bodymap review 15), with BodyMap or nativeActionHost' },
   { file: 'utils/primitives/stationLedger.ts', name: 'lists', why: 'keyed by the port here: the stock owner keys it by the native body (nativeActionHost) in claude/fix1130-body-stock; take that version when merging' },
   { file: 'utils/primitives/walk.ts', name: 'portalWalks', why: SAME_ACTION },
   { file: 'utils/rockTravel.ts', name: 'walkMemory', why: 'keyed by bot.pathfinder, a new Proxy on every read through a port; a native key would give a 4-second-old answer after a dig or a place (bodymap review 12), decided later' },
