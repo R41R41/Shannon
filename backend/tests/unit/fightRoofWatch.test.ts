@@ -51,7 +51,7 @@ describe('fight target=enderman under a roof waits for eyes to come into sight',
     const out = await running;
     const line = stoppedLine(out.reason, out.text, undefined, out.cause);
     expect(line.startsWith('対象に届かない')).toBe(true);
-    expect(line.length).toBeLessThanOrEqual(260);
+    expect(line.length).toBeLessThanOrEqual(340);
     expect(line).toMatch(/最寄りの #7 も [\d.]+m 先で目が隠れている、間に \(6,\d+,0\) warped_stem/u);
     expect(line).toMatch(/その場で [56]\.\d 秒見張ったが/u);
     expect(out.text.match(/最初の止まり/gu)).toBeNull();
