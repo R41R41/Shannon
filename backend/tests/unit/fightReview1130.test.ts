@@ -144,7 +144,7 @@ describe('the head\'s fight holds the kind it names, not every other enemy (hunt
     // (the body reads its health at every tick, 50 ms apart; the test reads it the same way at each step)
     for (const [by, health] of [[10, 16.3], [11, 12.6], [10, 9.3]] as Array<[number, number]>) { struck(bot, handlers, by, health); floor.fleeHealthLimit(bot); bot.emit('physicsTick'); await idle(60); }
     await idle(250);
-    expect(entries(bot).some(entry => entry.kind === 'flee')).toBe(true);
+    expect(bot.floorReflexes.engagements.flee ?? 0).toBeGreaterThan(0);   // a flee episode began (its ledger line is written when it ends)
   });
   it('through the reflex entrance: only the named enderman near: nothing is struck by the reflexes (the hunt\'s hand strikes it); without the mark it would be', async () => {
     const angry = (id: number) => mob(id, 'enderman', 2.6, 0.5, { metadata: [0, 0, true] });
@@ -313,7 +313,7 @@ describe('F3: health that fell for a reason that is not a fight does not lift th
       bot.health = health; bot.emit('health'); bot.emit('physicsTick'); await idle(60);
     }
     expect(trail.dynamicFleeHealth(bot, Date.now())).toBe(8);
-    expect(entries(bot).some(entry => entry.kind === 'flee')).toBe(false);
+    expect(bot.floorReflexes.engagements.flee ?? 0).toBe(0);
   });
 });
 
@@ -454,7 +454,7 @@ describe('the flee\'s line through the reflex entrance (the case llmcR9Body no l
     struck(bot, handlers, 10, 9);
     floor.fleeHealthLimit(bot);
     bot.emit('physicsTick'); await idle(300);
-    expect(entries(bot).some(entry => entry.kind === 'flee')).toBe(true);
+    expect(bot.floorReflexes.engagements.flee ?? 0).toBeGreaterThan(0);   // a flee episode began (its ledger line is written when it ends)
   });
   it('the same blow with no creature near and no record of a creature (a fall): the line stays 8 and nothing flees', async () => {
     const { bot } = fixture([], { items: [IRON_SWORD], health: 15.5 });
@@ -462,6 +462,6 @@ describe('the flee\'s line through the reflex entrance (the case llmcR9Body no l
     bot.health = 9; bot.emit('health');
     bot.emit('physicsTick'); await idle(200);
     expect(floor.fleeHealthLimit(bot)).toBe(8);
-    expect(entries(bot).some(entry => entry.kind === 'flee')).toBe(false);
+    expect(bot.floorReflexes.engagements.flee ?? 0).toBe(0);
   });
 });
