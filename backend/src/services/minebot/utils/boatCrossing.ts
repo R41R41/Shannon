@@ -19,6 +19,8 @@ import { inOverworld } from './farLegs.js';
 import { waitUntil, wait, type StepContext, type StepOutcome } from './primitives/common.js';
 import { make } from './primitives/make.js';
 import { tableInReach } from './primitives/craft.js';
+import { noteBoatTrip } from './boatPlan.js';
+import { nativeActionHost } from '../execution/ActionExecution.js';
 
 export interface P2 { x: number; z: number }
 export interface P3 { x: number; y: number; z: number }
@@ -39,6 +41,12 @@ export const BOAT_MAX_LEGS = 14;
 export const BOAT_HELLO_MS = 3000;
 /** How far the line is read ahead of the body. */
 export const BOAT_SCAN_M = 400;
+
+/** A boat floating this near the body (one it got off, or was knocked off, earlier) is got back into before another is made. */
+export const BOAT_REJOIN_M = 20;
+
+/** What the caller of a crossing may widen: the go's own start is for water within 48 m; a leg of a long route (longRoute.ts) names its shore, so it looks as far as its leg. */
+export interface CrossOptions { startWithin?: number; minRun?: number; scanM?: number }
 
 /** What one sample of the line is: the face of water (its top cell's y), land, or not loaded. */
 export type Sample = { kind: 'water'; y: number } | { kind: 'land' } | { kind: 'unknown' };
@@ -142,8 +150,9 @@ export function boatFailWords(reason: string | undefined): string {
 /** When the MOD was found missing on this connection: no boat is tried again until this passes. */
 const missingUntil = new WeakMap<object, number>();
 export const BOAT_MOD_MISSING_MS = 120_000;
-export const boatModMayBePresent = (bot: object, now = Date.now()) => now >= (missingUntil.get(bot) ?? 0);
-export const noteBoatModMissing = (bot: object, now = Date.now()) => { missingUntil.set(bot, now + BOAT_MOD_MISSING_MS); };
+// Kept on the native body: each action has its own motor port, and a record keyed by the port is not there for the next action.
+export const boatModMayBePresent = (bot: object, now = Date.now()) => now >= (missingUntil.get(nativeActionHost(bot)) ?? 0);
+export const noteBoatModMissing = (bot: object, now = Date.now()) => { missingUntil.set(nativeActionHost(bot), now + BOAT_MOD_MISSING_MS); };
 
 const BOAT_ITEM = /(?:^|_)(?:boat|raft)$/u;
 const BOAT_WOODS = ['oak', 'spruce', 'birch', 'jungle', 'acacia', 'dark_oak', 'mangrove', 'cherry', 'pale_oak'];
@@ -193,7 +202,7 @@ const isBoatEntity = (entity: any) => BOAT_ITEM.test(String(entity?.name ?? ''))
  * The boat part of a go, before its walk. Returns quietly (NONE) when the line has no long water, so a go over land is as before. `walkTo` is the go's own walk
  * (used to reach the shore when the water begins a little ahead).
  */
-export async function crossByBoat(ctx: StepContext, goal: P3, walkTo: (cell: P3) => Promise<StepOutcome>): Promise<CrossResult> {
+export async function crossByBoat(ctx: StepContext, goal: P3, walkTo: (cell: P3) => Promise<StepOutcome>, options: CrossOptions = {}): Promise<CrossResult> {
   const bot = ctx.bot;
   if (!inOverworld(bot) || typeof bot.blockAt !== 'function') return NONE;
   const name = String(bot.username ?? '');
@@ -202,14 +211,15 @@ export async function crossByBoat(ctx: StepContext, goal: P3, walkTo: (cell: P3)
   if (Math.hypot(goal.x - feet.x, goal.z - feet.z) < BOAT_MIN_GO_M) return NONE;
   const read: ColumnReader = (x, y, z) => { const block = bot.blockAt(new Vec3(x, y, z), false); return block ? String(block.name) : null; };
   const inBoat = isBoatEntity(bot.vehicle);
-  const run = waterRunAlong(read, feet, goal);
+  const run = waterRunAlong(read, feet, goal, options);
   if (!run && !inBoat) return NONE;
+  const floating = inBoat ? null : floatingBoatNear(bot, BOAT_REJOIN_M);
   const sea = run ? `${run.open ? `${run.endM - run.startM + 1}m 以上` : `${run.endM - run.startM + 1}m`} の水` : '水';
   if (typeof bot.chat !== 'function' || typeof bot.on !== 'function') return NONE;
   if (!boatModMayBePresent(bot)) return NONE;
   const held = boatHeld(bot);
   const wood = held ? null : boatFromWood(bot);
-  if (!inBoat && !held && !wood?.enough) {
+  if (!inBoat && !held && !floating && !wood?.enough) {
     return { rowed: false, said: `行く先に${sea}があったが、ボートを作る板（5 枚、作業台が無ければ 9 枚）も原木も足りず、ボートは使わなかった` };
   }
 
@@ -239,8 +249,11 @@ export async function crossByBoat(ctx: StepContext, goal: P3, walkTo: (cell: P3)
     lines.length = 0;
 
     if (!inBoat) {
-      // To the shore first when the water begins farther than an arm's length.
-      if (run && run.startM > BOAT_SHORE_M) {
+      // A boat floating by (the body was cut off it by a reflex, or got off): back to it, no other is made.
+      if (floating && floating.position.distanceTo(feet) > 3.5) {
+        await walkTo({ x: Math.floor(floating.position.x), y: Math.floor(floating.position.y), z: Math.floor(floating.position.z) });
+      } else if (run && run.startM > BOAT_SHORE_M) {
+        // To the shore first when the water begins farther than an arm's length.
         const before = Math.max(0, run.startM - 1);
         const dir = { x: (goal.x - feet.x), z: (goal.z - feet.z) };
         const len = Math.hypot(dir.x, dir.z);
@@ -250,7 +263,7 @@ export async function crossByBoat(ctx: StepContext, goal: P3, walkTo: (cell: P3)
       }
       // The boat in hand: held, or made from the wood.
       let boat = boatHeld(bot);
-      if (!boat && wood) {
+      if (!boat && !floating && wood) {
         let made = await make(ctx, { item: wood.boat });
         if (!made.ok && made.reason === 'no_table') {
           const table = await make(ctx, { item: 'crafting_table' });
@@ -279,6 +292,7 @@ export async function crossByBoat(ctx: StepContext, goal: P3, walkTo: (cell: P3)
         : { x: Math.floor(here.x + ((goal.x - here.x) / len) * legM), y: ahead.y, z: Math.floor(here.z + ((goal.z - here.z) / len) * legM) };
       lines.length = 0;
       rowing = true;
+      const legFrom = boatAt(), legStarted = Date.now();
       bot.chat(`/botboat goto ${name} ${target.x} ${target.y} ${target.z}`);
       ctx.progress?.(`ボートで ${Math.round(legM)}m 先へ漕いでいる`);
       const heard = await waitUntil(ctx, () => lines.length > 0 || unknown, BOAT_HELLO_MS, 50);
@@ -289,6 +303,9 @@ export async function crossByBoat(ctx: StepContext, goal: P3, walkTo: (cell: P3)
       if (!ended || !result) { lastFail = 'timeout'; failures++; try { bot.chat(`/botboat stop ${name}`); } catch { /* gone */ } continue; }
       if (result.status === 'failed') { lastFail = result.reason ?? ''; failures++; continue; }
       failures = 0;
+      // The pace this leg was rowed at goes to the book the long route's boat time is read from.
+      const legNow = boatAt();
+      noteBoatTrip(bot, Math.hypot(legNow.x - legFrom.x, legNow.z - legFrom.z), (Date.now() - legStarted) / 1000);
     }
     const now = boatAt();
     const rowedM = Math.round(Math.hypot(now.x - startAt.x, now.z - startAt.z));
@@ -305,6 +322,19 @@ export async function crossByBoat(ctx: StepContext, goal: P3, walkTo: (cell: P3)
     bot.removeListener?.('messagestr', listener);
     bot._client?.removeListener?.('set_passengers', onPassengers);
   }
+}
+
+/** A boat entity floating within `within` m of the body, the nearest, or null. */
+export function floatingBoatNear(bot: any, within: number): any | null {
+  const feet = bot.entity?.position;
+  if (!feet) return null;
+  let best: any = null, bestD = within;
+  for (const entity of Object.values(bot.entities ?? {}) as any[]) {
+    if (entity === bot.entity || !isBoatEntity(entity) || !entity.position) continue;
+    const d = entity.position.distanceTo?.(feet);
+    if (typeof d === 'number' && d <= bestD) { best = entity; bestD = d; }
+  }
+  return best;
 }
 
 /** Puts the held boat on the water ahead (toward the goal) and gets in. True when seated. */
@@ -364,9 +394,9 @@ async function boardBoat(ctx: StepContext, boat: any, goal: P3): Promise<boolean
 async function getOut(ctx: StepContext, bot: any): Promise<void> {
   const boat = bot.vehicle;
   if (!isBoatEntity(boat)) return;
+  // 11/30: the sneak is let go whatever ends the wait (a reflex or the command's end cut it: the key stayed down for the next hand).
   try { bot.setControlState('sneak', true); } catch { /* gone */ }
-  await waitUntil(ctx, () => !bot.vehicle, 600, 50);
-  try { bot.setControlState('sneak', false); } catch { /* gone */ }
+  try { await waitUntil(ctx, () => !bot.vehicle, 600, 50); } finally { try { bot.setControlState('sneak', false); } catch { /* gone */ } }
   if (bot.vehicle) {
     try { bot.chat(`/botboat leave ${String(bot.username ?? '')}`); } catch { /* gone */ }
     await waitUntil(ctx, () => !bot.vehicle, 2000, 50);

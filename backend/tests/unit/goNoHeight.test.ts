@@ -66,7 +66,7 @@ describe('a go place with no height', () => {
     expect(columnStandY(sim.bot, 5, 0, FLOOR)).toEqual({ y: FLOOR, how: 'surface' });
     expect(columnStandY(sim.bot, 100, 0, FLOOR)).toEqual({ y: FLOOR, how: 'here' });
     expect(fillGoHeights(sim.bot, [{ x: 5, z: 0 }, { x: 100, z: 0 }, { x: 3, y: 70, z: 3 }]).said)
-      .toBe('(5,0) の高さは y=64 に補った（立てる所が近くに無いので地表の高さ）。(100,0) の高さは y=64 に補った（その列が読めないので今の高さ）');
+      .toBe('(5,0) の高さは y=64 に補った（地表）。(100,0) の高さは y=64 に補った（列が読めず今の高さ）');
   });
 
   it('a place with its height is kept as it is (nothing said)', () => {

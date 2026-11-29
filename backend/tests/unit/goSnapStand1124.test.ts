@@ -42,10 +42,18 @@ describe('try1124b: a go to a place that is not stood in goes to the nearest cel
     expect(outcome.ok).toBe(true);
   });
 
-  it('still stops at once as no_floor when no cell one stands in is within 2 m (a place 6 up in the air)', async () => {
+  // 11/30 (B4): a place in the air 4 or more cells over the ground (8 when blocks are held to lay for it) is moved to the nearest cell one stands in within 12 m before the search, and the line says so.
+  it('moves a place 6 up in the air to the ground under it and says so (11/30)', async () => {
     const sim = makeSim(flat, { start: [0.5, FLOOR, 0.5], items: [] });
     const outcome = await drive(sim, go(ctxOf(sim), { goals: [{ x: 4, y: FLOOR + 6, z: 0 }], seconds: 30 }));
+    expect(outcome.ok).toBe(true);
+    expect(outcome.text).toContain('立てない行き先を最寄りの立てる所へ寄せた: (4,70,0)→(4,64,0)（宙）');
+  });
+
+  it('still stops at once as no_floor when no cell one stands in is within 12 m (a place 30 up in the air)', async () => {
+    const sim = makeSim(flat, { start: [0.5, FLOOR, 0.5], items: [] });
+    const outcome = await drive(sim, go(ctxOf(sim), { goals: [{ x: 4, y: FLOOR + 30, z: 0 }], seconds: 30 }));
     expect(outcome.ok).toBe(false);
-    expect(outcome.text).toMatch(/^go 止まった no_floor: 行き先 \(4,70,0\) は宙/u);
+    expect(outcome.text).toMatch(/^go 止まった no_floor: 行き先 \(4,94,0\) は宙/u);
   });
 });

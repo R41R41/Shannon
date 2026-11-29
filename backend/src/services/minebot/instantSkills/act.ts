@@ -60,6 +60,7 @@ import { stepLabel } from '../utils/actLabel.js';
 import { ACT_CONDITION, conditionHolds, conditionMetText, type ActCondition } from '../utils/actConditions.js';
 import { noteHand } from '../utils/handHistory.js';
 import { DEN_DIRECTIONS, endermanDenProblem } from '../utils/huntEndermanDen.js';
+import { routeActMs } from '../utils/longRouteGo.js';
 
 export { stepLabel };
 
@@ -351,7 +352,7 @@ async function runHand(ctx: StepContext, hand: ActHand, earlier: readonly ActHan
       if (problem) return bad(`go: ${problem}`);
       const goals = (hand.goals ?? [hand.to]).map(spec => goPlaceOf(ctx, hand, spec)!);
       return go(ctx, { goals, range: hand.range, canDig: hand.canDig, canPlace: hand.canPlace, maxDrop: hand.maxDrop, waterOk: hand.waterOk, seconds: hand.seconds,
-        maxDig: hand.maxDig, maxPlace: hand.maxPlace, sprint: hand.sprint ?? 'auto' });
+        maxDig: hand.maxDig, maxPlace: hand.maxPlace, sprint: hand.sprint ?? 'auto', routeOk: true });
     }
     case 'vertical': {
       // The direction, shape and height are the planner's; each level (dig, lay, walk) is the body's, with no route search (utils/primitives/vertical).
@@ -571,7 +572,8 @@ export async function runAct(bot: any, hands: ActHand[], stopIf?: ActStopIf, fac
   // A fight on the kind enderman may run past the ordinary 180 s (its seconds go up to 150): the hands' fight seconds, summed, count as the obsidian batch does.
   const fightSeconds = hands.filter(hand => hand.do === 'fight' && typeof hand.seconds === 'number' && hand.seconds <= fightSecondsMax({ target: String(hand.target ?? '') }))
     .reduce((sum, hand) => sum + (hand.seconds as number), 0);
-  const deadline = startedAt + (options.maxMs ?? Math.max(180_000, obsidianSeconds * 1000 + OBSIDIAN_RECOVERY_MS, fightSeconds > 180 ? fightSeconds * 1000 + FIGHT_RECOVERY_MS : 0));
+  // 11/30: an act with a far go in it (one place 150 m or more off, the overworld) may run 300 s: the long route's own clock ends it with a line that says where it stopped.
+  const deadline = startedAt + Math.max(options.maxMs ?? Math.max(180_000, obsidianSeconds * 1000 + OBSIDIAN_RECOVERY_MS, fightSeconds > 180 ? fightSeconds * 1000 + FIGHT_RECOVERY_MS : 0), routeActMs(hands, bot));
   const facing: Facing = (['north', 'east', 'south', 'west'] as const).find(name => name === facingName) ?? facingOfYaw(Number(bot.entity?.yaw ?? 0));
   // Task queue: the hand list may be run up to `repeat` times, and `done` ends the act ok where it holds (the head's contract; both optional).
   const passes = Math.max(1, Math.min(8, Math.floor(options.repeat ?? 1)));
