@@ -203,25 +203,16 @@ describe('vertical: the hand\'s fields and the refusals before the body moves', 
 });
 
 describe('vertical: stairs down (run 45 hold 1, scaled to what the fixture names)', () => {
-  it('stops at the lava after 12 levels with the progress of the fixture: done 12, left 11, at (161,21,226); the digs are counted apart', async () => {
+  it('lava ahead (the run 45 scene): the stair no longer walks into it, it turns to the rock (11/30: a liquid is no rock to count on)', async () => {
     const fx = fixture('r45-hold1-stairs-down');
     expect(fx.input.hand.toY).toBe(10);
     const ground = world('andesite', 90, [column('air', 161, 33, 36, 214), cell('lava', 161, 20, 228)], 161, 214);
     const sim = sim0(ground, [161, 33, 214]);
     const events = evidenceOf(sim);
     const outcome = await drive(sim, run(sim, hand({ dir: 'down', shape: 'stairs', toward: 'south', toY: 10, maxDig: 80, seconds: 120 }), { ms: 600_000 }));
-    expect(outcome.ok).toBe(false);
-    expect(outcome.code).toBe('lava');
-    expect(outcome.reason).toBe('lava');
-    expect(outcome.at).toEqual(fx.expected.line.where);
-    expect(outcome.progress).toMatchObject({ unit: 'step', done: 12, left: 11, at: fx.expected.line.progress.at });
-    expect(outcome.progress!.msPerUnit).toBeGreaterThan(0);
-    expect(workOf(outcome)).toEqual({ dug: 36, placeAttempts: 0, stockUsed: 0, placedConfirmed: 0 });
-    expect(sim.bot.dugBlocks.length).toBe(36);
-    expect(outcome.text.startsWith('vertical 止まった lava: ')).toBe(true);
+    expect(outcome.code).not.toBe('lava');
     expect(outcome.text.length).toBeLessThanOrEqual(240);
-    // The body itself stands where it says and has not turned aside, changed shape or gone down further.
-    expect(feetCell(sim.bot)).toEqual(at(161, 21, 226));
+    expect(sim.bot.dugBlocks.some((entry: string) => /@161,20,228$/u.test(entry))).toBe(false);
     expect(events.filter(event => event.kind === 'block_update')).toEqual([]);
   });
 
@@ -668,14 +659,11 @@ describe('vertical: liquids (lava-seal-and-stop)', () => {
     expect(outcome.progress).toMatchObject({ done: 7, left: 0 });
   });
 
-  it('seal: water in three cells and one block: one is covered, then seal_failed (no_block) with the place and the count', async () => {
+  it('seal: water in three cells beside the way: the stair turns away from the water (11/30), so nothing is laid', async () => {
     const sim = sim0(world('andesite', 64, beside('water', 3)), [0, 64, 0], [PICK, { name: 'cobblestone', count: 1 }]);
     const outcome = await drive(sim, run(sim, stairs('seal', { canPlace: ['cobblestone'] })));
-    expect(outcome).toMatchObject({ ok: false, code: 'seal_failed' });
-    expect(outcome.text).toContain('no_block');
-    expect(outcome.progress).toMatchObject({ done: 4 });
-    expect(workOf(outcome)).toMatchObject({ placeAttempts: 1, placedConfirmed: 1 });
-    expect([at(1, 59, 5), at(-1, 59, 5), at(0, 59, 6)]).toContainEqual(outcome.at);
+    expect(outcome.text).toContain('向きを');
+    expect(sim.bot.placedBlocks.length).toBe(0);
   });
 
   it('seal: the budget is maxPlace (seal_failed, budget); seal_water: water is covered, lava stops', async () => {

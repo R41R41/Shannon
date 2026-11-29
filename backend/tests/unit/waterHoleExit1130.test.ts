@@ -102,7 +102,7 @@ describe('when it does not start (the review: standing in water is not being stu
   });
 });
 
-describe('the records are the body's, not a motor port's (the port is made again for every action)', () => {
+describe('the records are of the body, not of a motor port (the port is made again for every action)', () => {
   it('createMotorPort(bot) twice gives two ports; the window filled through one, the other and the native body is one record, and it starts', async () => {
     const holeSim = makeHandsSim(holeGround(), { start: [0.5, 49, 0.5], items: [PICK] });
     const first = createMotorPort(holeSim.bot), second = createMotorPort(holeSim.bot);
@@ -213,7 +213,7 @@ describe('the way out (a copy of the hole)', () => {
     expect(sim.bot.placedBlocks.length).toBe(0);
     expect(result.text).toContain('水の穴から出る');
   });
-  it('a wall of planks, glass or stone bricks is not dug for a foothold (a person's well or pool); a wall of stone is', () => {
+  it('a wall of planks, glass or stone bricks is not dug for a foothold (a well or pool of people); a wall of stone is', () => {
     const cells = new Map<string, string>();
     const set = (x: number, y: number, z: number, name: string) => cells.set(`${x},${y},${z}`, name);
     const bot = { blockAt: (p: { x: number; y: number; z: number }) => { const name = cells.get(`${p.x},${p.y},${p.z}`) ?? 'stone'; return { name, boundingBox: name === 'air' || name === 'water' ? 'empty' : 'block', diggable: true }; } };

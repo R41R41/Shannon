@@ -455,7 +455,7 @@ export async function vertical(ctx: StepContext, args: VerticalArgs): Promise<St
     const built = STRUCTURE_LIGHT.test(name) ? builtAt(cell) : null;
     const unbreakable = block?.diggable === false || name === 'bedrock' || refusedByRule || neverDug;
     const why = unbreakable ? `${name}${cellText(cell)} は${refusedByRule ? ' canDig に書かれているが体は壊さない決まりの' : neverDug ? ' 体は壊さない決まりの' : '壊せない'}ブロック` : `${name}${cellText(cell)} は canDig に無い（${away(cell)}）${built ? `。${built}なので勝手には壊さない` : STRUCTURE_LIGHT.test(name) && structureBroken() >= STRUCTURE_LIGHT_MAX ? `。名指しされていない板・丸石をこの act で ${STRUCTURE_LIGHT_MAX} 個壊した` : ''}`;
-    return new VStop('cannot_dig', why, cell, unbreakable ? (neverDug ? 'toward を変えるか別の列で下りる' : undefined) : `壊してよいなら canDig に ${name} を足す（${built ? `${built}を壊すことになる` : '名指しした物は壊す'}）`);
+    return new VStop('cannot_dig', why, cell, unbreakable ? (neverDug ? 'toward を変えるか別の列で下りる' : undefined) : built ? `壊してよいなら canDig に ${name} を足す（${built}を壊すことになる）` : `canDig に ${name} を足せば進む`);
   };
   /** Before anything of a level is dug: a cell it must open that is not allowed stops it now, not after two others were dug. */
   const precheckDig = (cells: Cell[]) => {

@@ -124,7 +124,7 @@ describe('vertical: a few planks and cobblestone of a built place are dug withou
     const sim = sim0(world('stone', 64, [column('oak_planks', 0, 57, 63, 0)]));
     const outcome = await run(sim, hand({ dir: 'down', shape: 'shaft', toY: 50, canDig: ['stone', 'dirt'] }));
     expect(outcome).toMatchObject({ ok: false, code: 'cannot_dig' });
-    expect(outcome.text).toContain('canDig に oak_planks を足す');
+    expect(outcome.text).toContain('canDig に oak_planks を足せば進む');
     expect(sim.bot.dugBlocks.filter((entry: string) => entry.startsWith('oak_planks')).length).toBe(6);
   });
   it('a block that is no building (diamond_block) still asks for the word', async () => {
@@ -134,10 +134,10 @@ describe('vertical: a few planks and cobblestone of a built place are dug withou
   });
 });
 
-describe('vertical: what people built is not broken without being named (the review: a village floor, a friend's house)', () => {
+describe('vertical: what people built is not broken without being named (the review: a village floor, a friend house)', () => {
   const village = (sim: HandsSim) => { (sim.bot as { landmarks?: unknown }).landmarks = [{ kind: 'village', position: { x: 0, y: 64, z: 0 } }]; };
   const shaft = (toY = 60) => hand({ dir: 'down', shape: 'shaft', toY, canDig: ['stone', 'dirt'] });
-  it('planks in a village are not dug: the stop says it is a village's, and which name to add', async () => {
+  it('planks in a village are not dug: the stop says it is a of a village, and which name to add', async () => {
     const sim = sim0(world('stone', 64, [cell('oak_planks', 0, 63, 0)]));
     village(sim);
     const outcome = await run(sim, shaft());
@@ -146,7 +146,7 @@ describe('vertical: what people built is not broken without being named (the rev
     expect(outcome.text).toContain('canDig に oak_planks を足す');
     expect(sim.bot.dugBlocks.filter((entry: string) => entry.startsWith('oak_planks')).length).toBe(0);
   });
-  it('cobblestone beside a bed (8 cells or less) is a house's: not dug; the same cobblestone with nothing built near is', async () => {
+  it('cobblestone beside a bed (8 cells or less) belongs to a house: not dug; the same cobblestone with nothing built near is', async () => {
     const near = sim0(world('stone', 64, [cell('cobblestone', 0, 63, 0), cell('white_bed', 4, 63, 3)]), [0, 64, 0]);
     const refused = await run(near, hand({ dir: 'down', shape: 'shaft', toY: 60, canDig: ['dirt'] }));
     expect(refused).toMatchObject({ ok: false, code: 'cannot_dig' });
