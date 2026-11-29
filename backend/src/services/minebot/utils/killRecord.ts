@@ -1,8 +1,8 @@
 /**
  * The deaths the body caused (11/30): `state.combat.ownKills`, one entry `{ id, name, at }` per creature that the body hit and that the server then showed
  * dying, the last 30 seconds. The head says "killed" only for what is listed here: its own reading of "a threat that was near is gone from the frame" was
- * true for a creeper that blew up, an enderman that teleported, a blaze out of sight and a piglin another player struck (11/29: 42 "killed" lines, 17 of
- * them with no blow of the body's near them).
+ * true for a creeper that blew up, an enderman that teleported, a blaze out of sight and a piglin another player struck (11/29: 42 "killed" lines, 16 of
+ * them with no kill of the body's own reported by its hands in the 45 seconds before).
  *
  * Two signals only, both the server's: who hurt a creature (`damage_event`, the packet that names a cause, as utils/hitRecord reads it for the body) and
  * that it died (`entityDead`, the server's death animation of a creature the body can see). Out of the list are by construction:
