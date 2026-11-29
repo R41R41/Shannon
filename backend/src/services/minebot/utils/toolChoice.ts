@@ -62,7 +62,7 @@ const WOOD_BLOCK = /(_log|_stem|_wood|_hyphae|_planks|^crafting_table)$/u;
 /** A block an axe is for (a log, a stem, planks, a table): by the registry's material, else by its name. */
 function isAxeBlock(block: BlockLike): boolean {
   const info = block as unknown as { material?: unknown; name?: unknown };
-  return /mineable/axe/u.test(String(info.material ?? '')) || WOOD_BLOCK.test(String(info.name ?? ''));
+  return /mineable\/axe/u.test(String(info.material ?? '')) || WOOD_BLOCK.test(String(info.name ?? ''));
 }
 /**
  * With two axes or more, the one that cuts wood is the weakest, and the stronger ones stay unworn for a fight (11/29: the iron axe, the best weapon, was the one
