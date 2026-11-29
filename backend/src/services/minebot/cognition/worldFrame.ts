@@ -21,6 +21,7 @@ import { nearbyNeeds } from '../utils/nearbyNeeds.js';
 import { bodyReader, feetCell, localMapFor, recentStopLines, relativeWords } from '../utils/localMap.js';
 import { campFrameLines, campSite } from '../utils/huntCamp.js';
 import { ROUTE_GATE, ROUTE_RESPAWN } from '../utils/placeMemory.js';
+import { earlierRouteLine } from './earlierRouteLine.js';
 import { insideStructure, mapMarkLines, watchedEntityFacts } from '../utils/mapMarks.js';
 import { deepWaterWords } from '../utils/primitives/waterExit.js';
 import { feetWaterWords } from '../utils/primitives/footing.js';
@@ -575,7 +576,13 @@ export function captureWorldObservation(bot?: unknown, options: { threatReach?: 
     ...(live ? (() => {
       // 1113 N1, N2: the way back from the gate, and the camp cells at a blaze spawner in sight.
       const out: Pick<WorldObservation, 'routeBack' | 'campSites'> = {};
-      try { const line = routeBackLine(observedBot); if (line) out.routeBack = line; } catch { /* none */ }
+      try {
+        // 11/30: the way gone before (kept by placeMemory) follows the way back in the same field, within what the head keeps of it (ROUTE_BACK_MAX).
+        const line = routeBackLine(observedBot);
+        const earlier = earlierRouteLine(observedBot, ROUTE_BACK_MAX - (line ? line.length + 1 : 0));
+        const said = [line, earlier].filter((part): part is string => !!part).join(' ');
+        if (said) out.routeBack = said;
+      } catch { /* none */ }
       try { const camp = campSitesLines(observedBot); if (camp.length) out.campSites = camp; } catch { /* none */ }
       return out;
     })() : {}),
