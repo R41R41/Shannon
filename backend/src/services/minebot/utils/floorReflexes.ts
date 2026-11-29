@@ -4342,7 +4342,7 @@ export function installFloorReflexes(bot: FloorBody, config: FloorConfig = floor
           const why = mem.quickCuts >= SPAWNER_QUICK_CUTS
             ? `銀魚のスポナーを壊しに入ったが、始めてすぐ ${SPAWNER_QUICK_CUTS} 回止められた（近づいた銀魚への反射・体力の低下・別の反射が先に動いた）。体は自分では続けない。先に近くの銀魚を片づけるか体力を戻してから、break_spawner の手でもう一度`
             : `銀魚のスポナーを ${SPAWNER_TRIES} 回掘ろうとしたが壊れなかった（最後: ${String(done?.result ?? '').slice(0, 80)}）。体は自分では続けない。別の立ち位置か道具を頭が考える`;
-          try { ledger.note('spawner', why, 'failed'); } catch { /* a report must not change what the reflex did */ }
+          try { ledger.end(ledger.begin('spawner', why, 200), 'failed'); } catch { /* a report must not change what the reflex did */ }
           // The second give-up is the last for ten minutes: a break that cannot be made must not cut the head's acts every half minute.
           mem.giveUps = (mem.giveUps ?? 0) + 1;
           mem.quickCuts = 0; mem.tries = 0; mem.nextAt = now() + (mem.giveUps >= 2 ? SPAWNER_GIVE_UP_LONG_MS : SPAWNER_GIVE_UP_MS);

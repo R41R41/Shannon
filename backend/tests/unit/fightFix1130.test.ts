@@ -147,6 +147,8 @@ describe('A2: a walk for drops is let go of when it costs health (death 1: 2.8 s
     expect(fleeLimitFromLoss(slow, 17, 6000)).toBe(FLEE_FLOOR);
     expect(fleeLimitFromLoss([{ at: 0, health: 20 }], 20, 5000)).toBe(FLEE_FLOOR);
     expect(FLEE_CEILING).toBe(12);
+    // A big blow at once reads as a fall: 15.5 to 9 in one blow puts the limit at 10 (the flee goes first there, where the fixed limit would have let a blow back go on).
+    expect(fleeLimitFromLoss([{ at: 0, health: 15.5 }, { at: 100, health: 9 }], 9, 300)).toBe(10);
     // Through the body: the trail is made as the flee asks.
     const bot = { health: 20 } as { health: number };
     expect(dynamicFleeHealth(bot, 1000)).toBe(FLEE_FLOOR);

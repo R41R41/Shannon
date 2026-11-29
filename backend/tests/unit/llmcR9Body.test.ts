@@ -184,9 +184,10 @@ describe('run 33\'s piglin: a normal piglin with a golden sword, level ground, h
     await rounds(six.bot, clock, 1);
     expect(six.bot.__swings).toEqual([]);
     expect(six.bot.__placed).toEqual([]);
-    // Nine is above the flee's health (8; at or under it the flee goes first, film 11/10): the blow.
+    // Eleven is above the flee's health (8; at or under it the flee goes first, film 11/10): the blow. (11/30: the flee's health is 8 to 12 by the fall of the last seconds; a single blow of 4.5 is no rate
+    // over its two seconds, so it stays at 8. A blow of 6.5 (15.5 to 9) would put it at 10 and the flee would go first: tested in fightFix1130.test.ts.)
     const seven = scene(field, new Vec3(0.5, 64, 0.5), { health: 15.5, items: [IRON_SWORD, COBBLE, SHIELD], mobs: { 1677: piglin(1677, 2.6, 64, 0.5) }, now: () => clock.at });
-    await hurtTo(seven.bot, clock, 9);
+    await hurtTo(seven.bot, clock, 11);
     await rounds(seven.bot, clock, 1);
     expect(seven.bot.__swings).toHaveLength(2);
     // Nothing to put, no blade, health 15: a step away (r8's hand).
