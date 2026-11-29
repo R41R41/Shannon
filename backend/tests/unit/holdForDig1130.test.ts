@@ -376,3 +376,31 @@ describe('the verified dig under every other hand', () => {
     expect(await emptyTheHand(bot)).toBe(true);
   });
 });
+
+// ---- the mine hand, on the practice ground (real pathfinder, real dig times, no API), through a motor port
+
+describe('the mine hand: what is in the hand when it chops (practice ground)', () => {
+  it('after a meal, three logs with no axe: nothing in the hand, each dug by hand; with a stone axe: the axe', async () => {
+    vi.useRealTimers();
+    const { createGround, stepContext } = await import('../helpers/practiceGround.js');
+    const { mine } = await import('../../src/services/minebot/utils/primitives/mine.js');
+    for (const withAxe of [false, true]) {
+      const g = createGround({ pathfinder: true, at: [2, 64, 2] });
+      g.bot.activeFurnaces = [];
+      g.start();
+      try {
+        g.give('stone_pickaxe', 1); g.give('mutton', 5);
+        if (withAxe) g.give('stone_axe', 1);
+        const cells = [64, 65, 66].map(y => ({ x: 5, y, z: 2 }));
+        for (const cell of cells) g.set(cell.x, cell.y, cell.z, 'oak_log');
+        g.bot.heldItem = g.slots.find((item: any) => item?.name === 'mutton');
+        const outcome = await mine(stepContext(createMotorPort(g.bot), undefined, 60), { block: 'oak_log', at: cells, count: 3, seconds: 60 });
+        expect(outcome.ok, outcome.text).toBe(true);
+        const tools = g.dugLog.filter((entry: any) => entry.name === 'oak_log').map((entry: any) => entry.tool);
+        expect(tools).toHaveLength(3);
+        expect(tools.every((tool: string) => tool === (withAxe ? 'stone_axe' : 'hand')), tools.join(',')).toBe(true);
+        expect(g.bot.heldItem?.name ?? 'hand').toBe(withAxe ? 'stone_axe' : 'hand');
+      } finally { g.stop(); }
+    }
+  }, 120_000);
+});
