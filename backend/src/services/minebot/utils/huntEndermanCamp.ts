@@ -15,10 +15,11 @@ function itemsSince(bot: any, baseline: ReadonlySet<number>, near: Vec3, radius:
 import { nativeActionHost } from '../execution/ActionExecution.js';
 import { reflexHeld } from './floorReflexes.js';
 import { isHostileEntity } from './hostileMobHints.js';
+import { dropDangerWhy } from '../execution/dropDanger.js';
 import { PLACE_REPLACEABLE, place } from './primitives/place.js';
 import { removeRoofSupport } from './huntEndermanSupport.js';
 import { dig } from './primitives/dig.js';
-import { cellText, guard, inventoryCount, letGo, stopped, wait, type StepContext, type StepOutcome } from './primitives/common.js';
+import { cellText, guard, inventoryCount, letGo, StepStopped, stopped, wait, type StepContext, type StepOutcome } from './primitives/common.js';
 import { goWith, walkMovements } from './primitives/walk.js';
 
 const { goals } = pathfinder;
@@ -49,13 +50,13 @@ const SIGHT_MS = BLIND_WATCH_MS;
 const HIDDEN_NEAR_M = 4, HIDDEN_FORGET_MS = 120_000;
 const hiddenUnderRoof = new WeakMap<object, Map<number, { roof: Cell; at: Cell; until: number }>>();
 export function noteHiddenFromRoof(bot: any, id: number, roof: Cell, at: Cell, now = Date.now()): void {
-  let seen = hiddenUnderRoof.get(bot);
-  if (!seen) { seen = new Map(); hiddenUnderRoof.set(bot, seen); }
+  let seen = hiddenUnderRoof.get(nativeActionHost(bot));
+  if (!seen) { seen = new Map(); hiddenUnderRoof.set(nativeActionHost(bot), seen); }
   seen.set(id, { roof: { ...roof }, at: { ...at }, until: now + HIDDEN_FORGET_MS });
 }
 /** The roof `entity` was found hidden from, while the body is still under it (its feet within the 3x3) and the enderman near where it stood; else null. */
 export function hiddenFromRoof(bot: any, entity: any, now = Date.now()): Cell | null {
-  const mark = entity ? hiddenUnderRoof.get(bot)?.get(entity.id) : undefined;
+  const mark = entity ? hiddenUnderRoof.get(nativeActionHost(bot))?.get(entity.id) : undefined;
   const feet = feetCell(bot), p = entity?.position;
   if (!mark || now > mark.until || !feet || !p) return null;
   if (feet.y !== mark.roof.y || Math.abs(feet.x - mark.roof.x) > 1 || Math.abs(feet.z - mark.roof.z) > 1) return null;
@@ -80,7 +81,7 @@ const ROOF_EXIT_STEP_MS = 2 * RECOVERY_STEP_MS;
  * second. Out only when the target is EXIT_MIN_GAP or more from the exit cell and nothing else hostile is within EXIT_CLEAR of it; back at once when the target
  * comes within EXIT_ABORT of the body. A way back that is blocked or pushed off is walked round once (HOME_WALK_MS) before the hand stops.
  */
-const EXIT_MIN_GAP = 10, EXIT_CLEAR = 8, EXIT_ABORT = 7, HOME_WALK_MS = 3_000;
+const EXIT_MIN_GAP = 12, EXIT_CLEAR = 8, EXIT_ABORT = 7, HOME_WALK_MS = 3_000;
 /**
  * The walk out to a stand that sees the eyes (the owner's 11/29 trial, warped forest: 13 minutes, two pearls; about 255 s of it under one roof
  * waiting for eyes that never came into its sight, and the two-cell exit saw none either). The roof centre is kept; a stand within SIGHT_STAND_STEPS
@@ -103,8 +104,7 @@ function countSightTrip(bot: object, id: number): void {
   if (!trips) sightTrips.set(host, trips = new Map());
   trips.set(id, (trips.get(id) ?? 0) + 1);
 }
-/** The piglin family: calm ones too (a stare out in the open near one ends in a fight in the roof's absence; the sweep of 11/29 woke one). */
-const PIGLIN_KIND = /^(piglin|piglin_brute|hoglin|zombified_piglin|zoglin)$/u;
+/** 11/30: the exits and walks out no longer refuse for a piglin that is merely near: `isHostileEntity` already says which ones go for the body (a piglin at a body without gold, a brute, a hoglin, one that has struck). */
 const SIGHT_UNSAFE = /lava|fire|magma|water|powder_snow|cactus|sweet_berry|wither_rose|campfire|cobweb/u;
 const passable = (read: BlockReader, x: number, y: number, z: number) => {
   const b = read(x, y, z);
@@ -154,7 +154,7 @@ function sightStandClear(bot: any, targetId: number, targetAt: Vec3, stand: Cell
   const at = new Vec3(stand.x + 0.5, stand.y, stand.z + 0.5);
   if (targetAt.distanceTo(at) < EXIT_MIN_GAP) return false;
   return !(Object.values(bot.entities ?? {}) as any[]).some(e => e && e.id !== targetId && e !== bot.entity && e.position && e.isValid !== false
-    && (e.name === 'enderman' || isHostileEntity(e, bot) || PIGLIN_KIND.test(String(e.name ?? ''))) && e.position.distanceTo(at) < EXIT_CLEAR);
+    && (e.name === 'enderman' || isHostileEntity(e, bot)) && e.position.distanceTo(at) < EXIT_CLEAR);
 }
 /** The stand a fight under the roof at `roof` would walk out to for `entity` (fight's pick, when no eyes are seen from the roof), or null. Cached 2 s. */
 const standCache = new WeakMap<object, Map<string, { at: number; stand: { cell: Cell; steps: number } | null }>>();
@@ -183,7 +183,7 @@ const PICKUP_RADIUS = 8, PICKUP_CLEAR = 6, PICKUP_MS = 9_000, PICKUP_ITEM_MS = 3
  * PICKUP_THREAT_M (the first death of 11/29 lost 11 health on the way to a drop, and no reflex began). The drop's place is kept in the result and for
  * the hunt's next quiet moment (pickUpRemembered).
  */
-const PICKUP_HP = 15, PICKUP_THREAT_M = 16;
+const PICKUP_HP = 12, PICKUP_THREAT_M = 16;
 const rememberedDrops = new WeakMap<object, { at: Cell; roof: Cell; until: number }>();
 /** How many angry endermen and hostile creatures (not the one just killed) are within PICKUP_THREAT_M. */
 export function angryNear(bot: any, exceptId: number | null = null): number {
@@ -191,29 +191,40 @@ export function angryNear(bot: any, exceptId: number | null = null): number {
   if (!me) return 0;
   return (Object.values(bot.entities ?? {}) as any[]).filter(e => e && e !== bot.entity && e.id !== exceptId && e.position && e.isValid !== false
     && e.position.distanceTo(me) <= PICKUP_THREAT_M
-    && ((e.name === 'enderman' && endermanAngry(bot.registry, e)) || (e.name !== 'enderman' && e.type !== 'player' && isHostileEntity(e, bot) && e.type === 'hostile'))).length;
+    && ((e.name === 'enderman' && endermanAngry(bot.registry, e)) || (e.name !== 'enderman' && e.type !== 'player' && isHostileEntity(e, bot)))).length;
 }
 /** Whether the walk out for drops must stop now: health under PICKUP_HP, health lost since `hp0`, or two or more angry about. */
-export function pickupUnsafe(bot: any, hp0: number, exceptId: number | null = null): string | null {
+export function pickupUnsafe(bot: any, hp0: number, exceptId: number | null = null, limit = PICKUP_HP): string | null {
   const hp = Number(bot.health ?? 20);
-  if (hp < PICKUP_HP) return `体力 ${hp.toFixed(1)} が ${PICKUP_HP} 未満`;
+  if (hp < limit) return `体力 ${hp.toFixed(1)} が ${limit} 未満`;
   if (hp < hp0 - 0.01) return `打たれた（体力 ${hp0.toFixed(1)}→${hp.toFixed(1)}）`;
   if (angryNear(bot, exceptId) >= 2) return `${PICKUP_THREAT_M}m 内に怒った敵が 2 体以上`;
+  // The pickup's own reading of the enemies about (execution/dropDanger: two near, or one near at low health), the one the planner's pickup walk uses too.
+  const near = dropDangerWhy(bot, hp0);
+  if (near) return near;
   return null;
 }
 /** The drops left behind at a stop, walked to when it is quiet (health at PICKUP_HP or more, no angry one near); then back under the roof. Null: nothing to do. */
-export async function pickUpRemembered(ctx: StepContext): Promise<string | null> {
+export async function pickUpRemembered(ctx: StepContext, limit = PICKUP_HP): Promise<string | null> {
   const bot = ctx.bot, host = nativeActionHost(bot), mark = rememberedDrops.get(host);
   if (!mark) return null;
   if (Date.now() > mark.until) { rememberedDrops.delete(host); return null; }
-  if (pickupUnsafe(bot, 0) || reflexHeld(bot)) return null;
+  if (pickupUnsafe(bot, Number(bot.health ?? 20), null, limit) || reflexHeld(bot)) return null;
   rememberedDrops.delete(host);
   const pearls0 = inventoryCount(bot, 'ender_pearl');
-  const reached = await walkTo(ctx, mark.at, PICKUP_ITEM_MS + 1_500, false, 1);
-  await wait(ctx, 300);
+  // The walk is watched as the kill's own pickup is (100 ms: struck, under the line, a second angry one near ends it and the goal is let go).
+  const hp0 = Number(bot.health ?? 20);
+  let cut = '';
+  const watcher = setInterval(() => {
+    const why = pickupUnsafe(bot, hp0, null, limit);
+    if (why && !cut) { cut = why; try { bot.pathfinder?.setGoal(null); } catch { /* stopped */ } }
+  }, 100);
+  let reached = false;
+  try { reached = await walkTo(ctx, mark.at, PICKUP_ITEM_MS + 1_500, false, 1); } finally { clearInterval(watcher); }
+  if (!cut) await wait(ctx, 300);
   const home = await walkTo(ctx, mark.roof, HOME_WALK_MS + 2_000, true);
   const got = Math.max(0, inventoryCount(bot, 'ender_pearl') - pearls0);
-  return `覚えていた落とし物の所 ${cellText(mark.at)} へ${reached ? '行き' : '行けず'}、パール ${got} 個${home ? '・屋根の下へ戻った' : '・屋根へ戻れなかった'}`;
+  return `覚えていた落とし物の所 ${cellText(mark.at)} へ${reached ? '行き' : cut ? `行く途中で止め（${cut}）` : '行けず'}、パール ${got} 個${home ? '・屋根の下へ戻った' : '・屋根へ戻れなかった'}`;
 }
 /** A roof the hand left for drops and could not walk back to: the next fight of the same hand walks to it first instead of laying another. */
 const roofToReturn = new WeakMap<object, { cell: Cell; until: number }>();
@@ -245,7 +256,7 @@ async function walkTo(ctx: StepContext, cell: Cell, ms: number, sprint: boolean,
     } catch { /* the walk with the movements it has */ }
     const goal = near > 0 ? new goals.GoalNear(cell.x, cell.y, cell.z, near) : new goals.GoalBlock(cell.x, cell.y, cell.z);
     await goWith(ctx, goal, Math.min(ms, Math.max(300, ctx.deadline - Date.now())), { opened: [], leaves: 0 });
-  } catch { /* judged by where the feet are */ }
+  } catch (error) { if (error instanceof StepStopped) throw error; /* judged by where the feet are */ }
   finally { letGo(bot); try { if (previous) navigator.setMovements(previous); } catch { /* kept */ } }
   const feet = feetCell(bot);
   if (!feet) return false;
@@ -395,6 +406,8 @@ export class EndermanCamp {
   private reach: { from: Cell; to: Cell; at: number } | null = null;
   private reachSteps = 0;
   private reachFarSince = 0;
+  /** The health under which the body does not walk out for drops: the hand's retreatHp (12 when the planner named none). */
+  pickupHp = PICKUP_HP;
 
   constructor(private readonly ctx: StepContext, private readonly target: any) {
     const bot = ctx.bot;
@@ -468,6 +481,21 @@ export class EndermanCamp {
     return this.clock.sample(now, look, this.angeredAt > 0 || endermanAngry(bot.registry, live));
   }
   private stareDone(): boolean { return this.clock.missed; }
+  /** The body stands under the finished roof (the nine caps up, a roof interior cell): nothing gets at it from above and the roof is what keeps an angry enderman off. */
+  insideRoof(): boolean {
+    if (this.phase === 'build') return false;
+    const feet = feetCell(this.ctx.bot);
+    if (!feet || Math.abs(feet.x - this.cell.x) > 1 || Math.abs(feet.z - this.cell.z) > 1 || feet.y !== this.cell.y) return false;
+    try { return this.capsStanding() === 9 && roofInterior(bodyReader(this.ctx.bot), this.cell, feet); } catch { return false; }
+  }
+  /** Back to the roof's centre (an exit, a walk out, or a push left the body outside it): the walk of HOME_WALK_MS and more, no dig, no block laid. True when under the roof. */
+  async goHome(ms = HOME_WALK_MS + 2_000): Promise<boolean> {
+    if (this.insideRoof()) return true;
+    this.stopShift(); this.stopReach(); this.stopExit(); this.stopSight(); this.guard(true);
+    if (this.phase === 'build' || this.capsStanding() !== 9) return false;
+    await walkTo(this.ctx, this.cell, ms, true);
+    return this.insideRoof();
+  }
   /** Put everything back (the hand's end). */
   release(): void { this.stopShift(); this.stopReach(); this.stopExit(); this.stopSight(); this.guard(true); }
 
@@ -654,7 +682,7 @@ export class EndermanCamp {
     if (live.position.distanceTo(exitAt) < EXIT_MIN_GAP) return { why: `対象が出口から ${EXIT_MIN_GAP}m 内` };
     const bot = this.ctx.bot;
     if ((Object.values(bot.entities ?? {}) as any[]).some(e => e && e.id !== this.targetId && e !== bot.entity && e.position && e.isValid !== false
-      && (e.name === 'enderman' || isHostileEntity(e, bot) || PIGLIN_KIND.test(String(e.name ?? ''))) && e.position.distanceTo(exitAt) < EXIT_CLEAR)) return { why: `出口の ${EXIT_CLEAR}m 内に別の敵` };
+      && (e.name === 'enderman' || isHostileEntity(e, bot)) && e.position.distanceTo(exitAt) < EXIT_CLEAR)) return { why: `出口の ${EXIT_CLEAR}m 内に別の敵` };
     return { why: null, to };
   }
 
@@ -687,7 +715,7 @@ export class EndermanCamp {
     if (!goOutOk(2, Math.hypot(live.position.x - (this.cell.x + 0.5), live.position.z - (this.cell.z + 0.5)))) return false;
     const bot = this.ctx.bot;
     if ((Object.values(bot.entities ?? {}) as any[]).some(e => e && e.id !== this.targetId && e !== bot.entity && e.position && e.isValid !== false
-      && (e.name === 'enderman' || isHostileEntity(e, bot) || PIGLIN_KIND.test(String(e.name ?? ''))) && e.position.distanceTo(at) < EXIT_CLEAR)) return false;
+      && (e.name === 'enderman' || isHostileEntity(e, bot)) && e.position.distanceTo(at) < EXIT_CLEAR)) return false;
     this.sideExits++;
     this.blindSince = now;
     this.restares++; this.exitStare = this.restares;
@@ -1064,7 +1092,7 @@ export class EndermanCamp {
         const feet = feetCell(bot);
         if (!feet || feet.x !== step.x || feet.y !== step.y || feet.z !== step.z) await walkTo(this.ctx, step, Math.min(PICKUP_ITEM_MS, until - Date.now() - 1_000), false);
       } else {
-        const unsafe = pickupUnsafe(bot, hp0, this.targetId);
+        const unsafe = pickupUnsafe(bot, hp0, this.targetId, this.pickupHp);
         if (unsafe) { cutWhy = unsafe; cutAt = at; break; }
         const other = threat();
         if (other) {
@@ -1074,7 +1102,7 @@ export class EndermanCamp {
         // The walk is watched: struck, hurt past the line, or a second angry one near ends it at once (the goal is let go; the body then goes home).
         let cut = '';
         const watcher = setInterval(() => {
-          const why = pickupUnsafe(bot, hp0, this.targetId);
+          const why = pickupUnsafe(bot, hp0, this.targetId, this.pickupHp);
           if (why && !cut) { cut = why; try { bot.pathfinder?.setGoal(null); } catch { /* stopped */ } }
         }, 100);
         try { await walkTo(this.ctx, at, Math.min(PICKUP_ITEM_MS, until - Date.now() - 1_000), false, 1); } finally { clearInterval(watcher); }
@@ -1481,6 +1509,8 @@ const ROOF_SITES_CACHE_MS = 2_000;
 /** The read budgets (ms). Held in an object only so that a test can read a small world whole on a slow machine; nothing else changes them. */
 export const roofSitesBudget = { stopMs: 300, probeMs: 800 };
 const roofSitesCache = new WeakMap<object, Map<string, { at: number; value: { sites: EndermanRoofSite[]; endermen: number } }>>();
+/** The ground read for one site may take this long at most, and at least this many sites are read before the deadline counts. */
+const ROOF_WALK_SITE_MS = 120, ROOF_WALK_MIN = 6;
 export function endermanRoofSites(bot: any, radius = 16, limit = 5, seenCap = Infinity, around?: Cell): { sites: EndermanRoofSite[]; endermen: number } {
   const feetNow = feetCell(bot);
   if (!feetNow) return { sites: [], endermen: 0 };
@@ -1543,11 +1573,15 @@ function readRoofSites(bot: any, radius: number, limit: number, seenCap: number,
   sites.sort((a, b) => worth(b) - worth(a) || a.blocks - b.blocks || a.distance - b.distance);
   // 11/30: a site more than PICK_DY_MAX above or below where they stand is never chosen (9-13 off took 25-128 s or never: the plateau hut of 11/29 sat about 27 above
   // the forest), nor one whose ground does not walk out to the 10-16 m ring they jump to (a tree top, a plateau with a cliff all round). Only the best few are read for this.
+  // Each read of the ground has its own cap (ROOF_WALK_SITE_MS) and the whole has the deadline: at least ROOF_WALK_MIN sites are read, then the clock decides.
   const fit: EndermanRoofSite[] = [];
+  let read1 = 0;
   for (const site of sites) {
     if (fit.length >= limit) break;
     if (level !== null && Math.abs(site.above) > PICK_DY_MAX) continue;
-    if (!roofWalkable(read, site.cell)) continue;
+    if (read1 >= ROOF_WALK_MIN && Date.now() > deadline) break;
+    read1++;
+    if (!roofWalkable(read, site.cell, undefined, Math.min(deadline + 200, Date.now() + ROOF_WALK_SITE_MS))) continue;
     fit.push(site);
   }
   return { sites: fit, endermen: endermen.length };

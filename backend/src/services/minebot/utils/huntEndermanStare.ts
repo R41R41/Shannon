@@ -39,6 +39,8 @@ export function coneHalfAngle(d: number): number { return Math.acos(Math.max(-1,
  * Counts the time the look is in the cone, in ms (not frames: one frame took 150 ms in the record). `sample` is called each time the loop looks;
  * the state at the last sample holds until the next. Anger ends it for good ('angry'); STARE_CONE_MS in the cone with no anger is 'missed'.
  */
+/** Two samples farther apart than this are not one look: the line was cut, or the loop did not look, between them (that stretch counts neither as time in the cone nor toward the wall). */
+export const STARE_GAP_MS = 600;
 export class StareClock {
   private last = 0;
   private lastIn = false;
@@ -52,7 +54,8 @@ export class StareClock {
   sample(now: number, inCone: boolean, angry: boolean): 'angry' | 'missed' | 'keep' {
     this.samples++;
     this.beganAt ||= now;
-    if (this.last && this.lastIn) this.inConeMs += Math.max(0, now - this.last);
+    if (this.last && now - this.last > STARE_GAP_MS) this.beganAt += now - this.last;
+    else if (this.last && this.lastIn) this.inConeMs += Math.max(0, now - this.last);
     if (inCone && !this.firstInAt) this.firstInAt = now;
     this.last = now; this.lastIn = inCone;
     if (angry) { this.angryAt ||= now; return 'angry'; }
@@ -134,7 +137,7 @@ function walkable(read: BlockReader, c: Cell3): boolean {
  * The cells an enderman can walk to round the roof (within `radius`, 16 by default: nearer than that it walks, farther it jumps to 16 m and walks):
  * breadth first from the cells at the roof's edge, ±1 a step, 3 free cells over a floor. A cliff or a wall of trees shrinks it.
  */
-export function walkableAround(read: BlockReader, roof: Cell3, radius = TELEPORT_TO_M, budget = 4_000): Set<string> {
+export function walkableAround(read: BlockReader, roof: Cell3, radius = TELEPORT_TO_M, budget = 4_000, until = Infinity): Set<string> {
   const key = (c: Cell3) => `${c.x},${c.y},${c.z}`;
   const seen = new Set<string>(), queue: Cell3[] = [];
   for (let dx = -2; dx <= 2; dx++) for (let dz = -2; dz <= 2; dz++) {
@@ -142,6 +145,8 @@ export function walkableAround(read: BlockReader, roof: Cell3, radius = TELEPORT
     for (const dy of [0, 1, -1]) { const c = { x: roof.x + dx, y: roof.y + dy, z: roof.z + dz }; if (walkable(read, c) && !seen.has(key(c))) { seen.add(key(c)); queue.push(c); break; } }
   }
   for (let i = 0; i < queue.length && i < budget; i++) {
+    // The clock is looked at every 32 cells (a read of the world is slow when many sites are weighed): past `until` the area read so far stands (a ring short of cells fails).
+    if (i % 32 === 0 && Date.now() > until) break;
     const c = queue[i];
     for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) for (const dy of [0, 1, -1]) {
       const n = { x: c.x + dx, y: c.y + dy, z: c.z + dz };
@@ -157,8 +162,8 @@ export function walkableAround(read: BlockReader, roof: Cell3, radius = TELEPORT
  * and, for a target within 16 m, its own cell is in the walk. A roof on a tree top or a high plateau (a cliff all round) has no such ring.
  */
 export const RING_MIN = 12;
-export function roofWalkable(read: BlockReader, roof: Cell3, target?: Cell3): boolean {
-  const area = walkableAround(read, roof);
+export function roofWalkable(read: BlockReader, roof: Cell3, target?: Cell3, until = Infinity): boolean {
+  const area = walkableAround(read, roof, TELEPORT_TO_M, 4_000, until);
   let ring = 0;
   for (const k of area) { const [x, , z] = k.split(',').map(Number); if (Math.hypot(x - roof.x, z - roof.z) >= 10) ring++; }
   if (ring < RING_MIN) return false;
