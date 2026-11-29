@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { BodyMap } from '../execution/motorHosts.js';
 import type { Dim, LifeView } from '../integration/commonFca/continueContract.js';
 
 /**
@@ -155,7 +156,8 @@ export class LifeKeeper {
   }
 }
 
-const keepers = new WeakMap<object, LifeKeeper>();
+/** Keyed by the native body: every skill run reads it through a new motor port. */
+const keepers = new BodyMap<LifeKeeper>();
 export function lifeOf(bot: object): LifeKeeper | null { return keepers.get(bot) ?? null; }
 /** The body's life keeper: made once per bot (at the login, or by the control body when it is not there yet). */
 export function installLife(bot: any, options: LifeOptions = {}): LifeKeeper {
