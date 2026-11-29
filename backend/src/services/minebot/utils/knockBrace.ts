@@ -53,7 +53,15 @@ type BraceBot = EdgeGuardBot & {
   knockBrace?: KnockBraceState;
 };
 /** `launches` counts throws the body did not make itself; `braced` those it leaned against, `ticks` for how long in all. */
-export interface KnockBraceState { enabled: boolean; launches: number; braced: number; ticks: number }
+export interface KnockBraceState {
+  enabled: boolean; launches: number; braced: number; ticks: number;
+  /**
+   * 11/30: the last throws (level unit vector of each push and when), kept for PUSH_KEEP_MS. The melee reflex at a rim reads them: a body pushed outward twice in a row with less than a block to the edge
+   * steps back inward on the ground (the lean above only buys blows, as the note says: standing at the rim and struck again and again, it goes over).
+   */
+  pushes?: Array<{ at: number; x: number; z: number }>;
+}
+export const PUSH_KEEP_MS = 8000;
 
 export function installKnockBrace(bot: BraceBot, fallOf?: (bot: BraceBot, takeOffY: number) => number): void {
   if (bot.knockBrace || typeof bot.on !== 'function') return;
@@ -77,6 +85,7 @@ export function installKnockBrace(bot: BraceBot, fallOf?: (bot: BraceBot, takeOf
         const speed = Math.hypot(entity.velocity.x, entity.velocity.z);
         thrown = { fromY: lastY, leaning: false, push: speed > 0.01 ? { x: entity.velocity.x / speed, z: entity.velocity.z / speed } : null };
         state.launches++;
+        if (thrown.push) { const now = Date.now(); state.pushes = [...(state.pushes ?? []).filter(push => now - push.at <= PUSH_KEEP_MS), { at: now, x: thrown.push.x, z: thrown.push.z }].slice(-4); }
       }
       wasOnGround = entity.onGround;
       jumpHeld = jumping;

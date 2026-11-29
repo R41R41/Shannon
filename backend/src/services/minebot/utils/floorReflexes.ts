@@ -3,6 +3,8 @@ import { createLogger } from '../../../utils/logger.js';
 import { actionLeaseStatus, actionSignal, activeActionCapabilities, cancelCapability, createMotorPort, delegateShield, executeAction, hasActiveSafetyLease, inheritedIdleShield, physicalActionBusy, physicalRoots, preemptLowerPriorityActions, reservationOf, safetyLeaseCapabilities } from '../execution/ActionExecution.js';
 import { armourWorn, closeInAdvised, isHeadCombatActive, isHeadCombatRunning, isSkeletonKind } from './combatOwner.js';
 import { creeperLit } from './creeperFuse.js';
+import { dynamicFleeHealth } from './healthTrail.js';
+import { fightOdds } from '../combat/fightOdds.js';
 import { FALLBACK_FOOD_POINTS, RAW_FOOD } from '../constantSkills/autoEat.js';
 import { edgeRisk, fallIsDangerous } from './edgeGuard.js';
 import { escapeHeading } from './escapeHeading.js';
@@ -112,7 +114,7 @@ export function spawnerRetreatZone(bot: FloorBody, at = Date.now()): Vec3 | null
   return read.position && read.position.distanceTo(feet) <= SPAWNER_NEAR_M ? read.position : null;
 }
 /** The health at or under which the flee runs now: FLEE_HEALTH, or SPAWNER_RETREAT_HEALTH in the room of a blaze spawner. */
-export const fleeHealthLimit = (bot: FloorBody): number => spawnerRetreatZone(bot) ? SPAWNER_RETREAT_HEALTH : FLEE_HEALTH;
+export const fleeHealthLimit = (bot: FloorBody): number => spawnerRetreatZone(bot) ? SPAWNER_RETREAT_HEALTH : dynamicFleeHealth(bot);
 const FLEE_RANGE = 8;
 const FLEE_RANGE_SHOOTER = 16;
 const FLEE_KEEP_RANGE = 12;
@@ -1139,7 +1141,7 @@ const outOfSightOfAShooter = (name: string, exposure: string, distance: number):
 export function fleeThreat(bot: FloorBody, keeping = false): FleeThreat | null {
   const health = bot.health ?? 20, at = bot.entity?.position;
   const spawner = at ? spawnerRetreatZone(bot) : null;
-  if (!at || !(health > 0 && health <= (spawner ? SPAWNER_RETREAT_HEALTH : FLEE_HEALTH)) || bot.entity?.isInLava) return null;
+  if (!at || !(health > 0 && health <= (spawner ? SPAWNER_RETREAT_HEALTH : dynamicFleeHealth(bot))) || bot.entity?.isInLava) return null;
   const found: Array<{ distance: number; position: Vec3 }> = [];
   let blade: boolean | undefined;
   for (const entity of others(bot)) {
@@ -1676,28 +1678,72 @@ export function reachingThreats(bot: FloorBody): Array<{ entity: FloorEntity; di
   return out.sort((a, b) => a.distance - b.distance);
 }
 
+/**
+ * One blow with the weapon the target needs, read again just before the swing (11/30: a piglin came from 2.2 m to 1.1 m in 0.55 s, and the first look at the start of a hand is old by then):
+ * the axe when a calm creature is near the target (in at SWEEP_GUARD_M, out only past SWEEP_RELEASE_M, so one on the edge does not swap the weapon back and forth), the sword
+ * otherwise; a sword that must be kept (no axe carried) strikes sprinting so that it does not sweep.
+ */
+async function strikeNoSweep(bot: FloorBody, motor: any, base: Item | null | undefined, live: FloorEntity): Promise<void> {
+  if (!base) { motor.attack(live); return; }
+  const holdingAxe = String(bot.heldItem?.name ?? '').endsWith('_axe');
+  const wanted = sweepFreeWeapon(bot, base, bot.inventory?.items() ?? [], live, holdingAxe ? SWEEP_RELEASE_M : SWEEP_GUARD_M) ?? base;
+  if (bot.heldItem?.name !== wanted.name) {
+    try { await motor.equip(wanted, 'hand'); } catch (error) { rethrowIfTaken(error); }
+  }
+  await sweepWithout(bot, sweepStillThreatens(bot, bot.heldItem ?? wanted, live, holdingAxe ? SWEEP_RELEASE_M : SWEEP_GUARD_M), () => motor.attack(live));
+}
 /** The order a blow at low health picks its target in: a blaze first (it is the one that shoots), the rest as they come (nearest first). A blow at a zombified piglin angers the pack. */
 const blowRank = (entity: FloorEntity): number => String(entity.name ?? '').toLowerCase() === 'blaze' ? 0 : 1;
 
 /**
- * 11/29: a sword's sweep (on the ground, not sprinting, a full swing) hits the creatures round the target too, and a zombified piglin it touches is angry with the body and the pack. The far side of that is
- * an axe, which does not sweep: with a calm zombified piglin within SWEEP_GUARD_M of the target, a sword is swapped for the best axe carried, or kept when there is
- * none (a pickaxe is a far weaker blow: the blow is worth more than the risk then). Any other weapon is returned as it is.
+ * A sword's sweep (on the ground, not sprinting, a full swing, standing or nearly so) hits the creatures round the target too, and one it touches that is calm
+ * (any piglin, a golem, a villager, a wolf ...) is angry with the body and its kin (the 11/29 End run: the sweep of a blow at an enderman angered the piglins round it, and the body died to them).
+ * The far side of that is an axe, which does not sweep. 11/30: an axe of stone or better is the base in the Nether (piglins live there), and anywhere else an axe is swapped in when
+ * such a creature is within SWEEP_GUARD_M of the TARGET (not of the body: the sweep is round the target). A sword is kept only when no axe is carried
+ * (a pickaxe is a far weaker blow); the blow is then struck sprinting (`sweepWithout`), which the game does not sweep. Any other weapon is returned as it is.
  */
-export const SWEEP_GUARD_M = 3;
-export const SWEEP_RELEASE_M = 4.5;
-export function calmPiglinNear(bot: FloorBody, target: FloorEntity, within = SWEEP_GUARD_M): boolean {
-  const around = target.position; if (!around) return false;
-  return others(bot).some(entity => entity !== target && (target.id === undefined || entity.id !== target.id)
-    && String(entity.name ?? '').toLowerCase() === 'zombified_piglin' && entity.position.distanceTo(around) <= within && !isThreat(bot, entity));
+export const SWEEP_GUARD_M = 4;
+export const SWEEP_RELEASE_M = 5.5;
+/** Creatures a sweep must not touch: every piglin, whether it is angry yet or not (an angry one is a threat anyway, and the axe costs little), and the neutral ones that turn on the body or call help when struck. */
+const SWEEP_SPARED = new Set(['piglin', 'piglin_brute', 'zombified_piglin', 'iron_golem', 'villager', 'wolf', 'bee', 'polar_bear', 'llama', 'trader_llama', 'panda', 'dolphin', 'goat']);
+/** The names of the calm creatures within `within` of the target (not the target itself). */
+export function calmNear(bot: FloorBody, target: FloorEntity, within = SWEEP_GUARD_M): string[] {
+  const around = target.position; if (!around) return [];
+  return others(bot).filter(entity => entity !== target && (target.id === undefined || entity.id !== target.id)
+    && SWEEP_SPARED.has(String(entity.name ?? '').toLowerCase()) && entity.position.distanceTo(around) <= within).map(entity => String(entity.name));
 }
+export function calmPiglinNear(bot: FloorBody, target: FloorEntity, within = SWEEP_GUARD_M): boolean { return calmNear(bot, target, within).length > 0; }
+const inNether = (bot: FloorBody): boolean => /nether/iu.test(String((bot as { game?: { dimension?: string } }).game?.dimension ?? ''));
 export function sweepFreeWeapon<T extends Item | null>(bot: FloorBody, weapon: T, items: Item[], target: FloorEntity | undefined, within = SWEEP_GUARD_M): T | Item {
   if (!weapon || !target || !weapon.name.endsWith('_sword')) return weapon;
   try {
+    const axes = items.filter(item => item.name.endsWith('_axe'));
+    if (!axes.length) return weapon;
+    // In the Nether an axe of stone or better is the weapon (a wooden or golden one is a weaker blow than the sword: kept for when a creature is near).
+    const base = inNether(bot) ? bestMeleeWeapon(axes.filter(item => !/^(wooden|golden)_/u.test(item.name))) : null;
+    if (base) return base;
     if (!calmPiglinNear(bot, target, within)) return weapon;
     // An axe only: a pickaxe or a shovel is a far weaker blow than the sword's, and is not worth the swap.
-    return bestMeleeWeapon(items.filter(item => item.name.endsWith('_axe'))) ?? weapon;
+    return bestMeleeWeapon(axes) ?? weapon;
   } catch { return weapon; }
+}
+/** Whether a sword's blow at the target would sweep a calm creature (a sword in hand, one near the target): the blow is then struck sprinting. */
+export function sweepStillThreatens(bot: FloorBody, weapon: Item | null | undefined, target: FloorEntity | undefined, within = SWEEP_GUARD_M): boolean {
+  if (!weapon || !target || !weapon.name.endsWith('_sword')) return false;
+  try { return calmPiglinNear(bot, target, within); } catch { return false; }
+}
+/**
+ * One blow with no sweep. The game sweeps only a full swing struck on the ground, not sprinting, with the body hardly moving (and not a falling critical): a
+ * sprinting blow is none of these. `strike` is run with the sprint on (the server hears it at once) and the sprint is let go after; with `needed` false it is just run.
+ */
+export async function sweepWithout(bot: FloorBody, needed: boolean, strike: () => void): Promise<void> {
+  if (!needed) { strike(); return; }
+  try { bot.setControlState('sprint', true); } catch { strike(); return; }
+  try {
+    await new Promise<void>(resolve => setTimeout(resolve, 60));
+    strike();
+    await new Promise<void>(resolve => setTimeout(resolve, 60));
+  } finally { try { bot.setControlState('sprint', false); } catch { /* the body is gone */ } }
 }
 
 export function lastStandChoice(bot: FloorBody, skip?: LastStand['kind'], cause: 'low-health' | 'creeper' = 'low-health'): LastStand | null {
@@ -1889,7 +1935,7 @@ export async function runLastStand(bot: FloorBody, port: FloorBody, stand: LastS
         const live = Object.values(bot.entities ?? {}).find(entity => entity === stand.target || (entity?.id !== undefined && entity.id === stand.target.id));
         if (!live || !bot.entity || live.position.distanceTo(bot.entity.position) > LAST_STAND_RANGE + 1) break;
         try { await motor.lookAt?.(live.position.offset(0, 1, 0), true); } catch (error) { if (/Action interrupted|Motor owner expired/u.test(String((error as Error)?.message))) throw error; }
-        motor.attack(live); blows++;
+        await strikeNoSweep(bot, motor, stand.weapon, live); blows++;
         if (blow < LAST_STAND_HITS - 1) await abortableDelay(port, LAST_STAND_HIT_GAP_MS);
         if (actionSignal(port as never)?.aborted) break;
       }
@@ -2730,6 +2776,42 @@ function wayWordsOf(from: { x: number; z: number }, to: { x: number; z: number }
 }
 
 /**
+ * 11/30 (the 11/29 death at a ring of lava: six bites in 5.6 s by silverfish, each a push of about half a block, east, and the reflex at a rim chose nothing): the pushes the body took
+ * toward the voids of its rim. The blocks between the body and the nearest void edge, and how many of the last throws (knockBrace's `pushes`) went toward the voids, newest first, without a
+ * throw that went the other way between.
+ */
+export const RIM_MARGIN_STEP = 1.0;
+export const RIM_PUSHES_STEP = 2;
+const RIM_PUSH_WINDOW_MS = 6000;
+function rimMargin(body: { x: number; z: number }, feet: { x: number; z: number }, footing: Footing): number {
+  let least = Infinity;
+  for (const side of footing.sides) {
+    const x0 = feet.x + side.dx, z0 = feet.z + side.dz;
+    const gapX = body.x < x0 ? x0 - body.x : body.x > x0 + 1 ? body.x - (x0 + 1) : 0;
+    const gapZ = body.z < z0 ? z0 - body.z : body.z > z0 + 1 ? body.z - (z0 + 1) : 0;
+    least = Math.min(least, Math.hypot(gapX, gapZ));
+  }
+  return least;
+}
+function outwardPushes(bot: FloorBody, body: { x: number; z: number }, feet: { x: number; z: number }, footing: Footing, now = Date.now()): number {
+  const pushes = ((bot as { knockBrace?: { pushes?: Array<{ at: number; x: number; z: number }> } }).knockBrace?.pushes ?? []).filter(push => now - push.at <= RIM_PUSH_WINDOW_MS);
+  if (!pushes.length || !footing.sides.length) return 0;
+  let n = 0;
+  for (let i = pushes.length - 1; i >= 0; i--) {
+    // Toward a void: the push has a positive part along the way from the body to the centre of one of the voids.
+    const toward = footing.sides.some(side => {
+      const dx = feet.x + side.dx + 0.5 - body.x, dz = feet.z + side.dz + 0.5 - body.z, length = Math.hypot(dx, dz) || 1;
+      return (pushes[i].x * dx + pushes[i].z * dz) / length > 0.3;
+    });
+    if (!toward) break;
+    n++;
+  }
+  return n;
+}
+/** The weak melee kinds a blade answers at a rim (a silverfish bite is a push, two blows kill it): a rim is not a reason to stand and be bitten. */
+const RIM_WEAK = new Set(['silverfish', 'endermite', 'zombie', 'husk', 'drowned', 'zombie_villager', 'cave_spider', 'spider']);
+
+/**
  * The melee hand now, or null with the facts of why none: `quiet` is true when no rim, recent hit, chase or heavy/group threat needs a hand.
  * `hands` is how many the episode has made (the second block goes over the first); `beingHit` is a body on a floor that was hurt just now;
  * `holdingBack` is a group still on the body whose last hand was a blow back during which the body took no damage (the blows are what is working:
@@ -2815,6 +2897,19 @@ export function meleeChoice(bot: FloorBody, threats: MeleeThreat[], options: { h
     }
   }
   if (rim) {
+    // 11/30 (1): less than a block to the edge and pushed toward it twice in a row: back inward on the ground, one step, before anything else (a blow or a block does not undo the pushes).
+    if (rimMargin(body, feet, here) < RIM_MARGIN_STEP && outwardPushes(bot, body, feet, here) >= RIM_PUSHES_STEP) {
+      const inward = steps.filter(step => step.cell.y === feet.y && step.footing.count <= here.count && rimMargin({ x: step.cell.x + 0.5, z: step.cell.z + 0.5 }, step.cell, step.footing) > rimMargin(body, feet, here) + 0.4)
+        .sort((a, b) => rimMargin({ x: b.cell.x + 0.5, z: b.cell.z + 0.5 }, b.cell, b.footing) - rimMargin({ x: a.cell.x + 0.5, z: a.cell.z + 0.5 }, a.cell, a.footing))[0];
+      if (inward) return { hand: stepHand(inward, '縁から外へ押され続けたので内側へ戻る'), why: '', footing: here, quiet: false };
+    }
+    // 11/30 (2): only weak melee enemies near (silverfish, zombies ...): a blow back with the blade, at a rim too, while the health holds and the blow is in reach.
+    const weakOnly = threats.every(({ entity }) => RIM_WEAK.has(String(entity.name ?? '').toLowerCase()));
+    const rimBlade = weakOnly ? bestBlade(items) : null;
+    if (rimBlade && (bot.health ?? 20) > MELEE_HIT_HEALTH) {
+      const reached = threats.find(({ entity }) => { try { return inReachOfBlow(bot, entity); } catch { return false; } });
+      if (reached) return { hand: { kind: 'hit', target: reached.entity, weapon: rimBlade, detail: `縁で ${reached.entity.name} に ${rimBlade.name} で打ち返す`, ...(hasMeleeShield(bot) ? {} : { bare: true }), crowd: true }, why: '', footing: here, quiet: false };
+    }
     // (a) away from the drop: a cell with fewer open-over-air cells round it.
     const fewer = steps.filter(step => step.footing.count < here.count && step.gain >= -0.5).sort(order)[0];
     if (fewer) return { hand: stepHand(fewer, '空所から離れる向きへ'), why: '', footing: here, quiet: false };
@@ -3117,7 +3212,7 @@ async function runHit(bot: FloorBody, port: FloorBody, hand: Extract<MeleeHand, 
       try { reachable = inReachOfBlow(bot, live); } catch { reachable = false; }
       if (!reachable) { stopped = '届かない所へ離れた'; break; }
       try { await motor.lookAt?.(live.position.offset(0, (live.height ?? 1.8) * 0.6, 0), true); } catch (error) { rethrowIfTaken(error); }
-      motor.attack(live); swung++; raw.meleeBlowAt = Date.now();
+      await strikeNoSweep(bot, motor, hand.weapon, live); swung++; raw.meleeBlowAt = Date.now();
       // A moment for the hurt that answers it (the wait for the weapon is at the next blow).
       await abortableDelay(motor, 120);
       if (actionSignal(motor)?.aborted) { stopped = '止められた'; break; }
@@ -3239,8 +3334,24 @@ export function engageRead(bot: FloorBody, state: FloorState | undefined, t = Da
   });
   const near = open.filter(threat => threat.distance <= ENGAGE_NEAR_M);
   const n4 = near.length, n8 = open.length;
-  const why = boss ? `${boss} が近い` : n4 === 0 ? '4m内に敵が居ない' : n4 > ENGAGE_MAX_NEAR ? `4m内の敵が${n4}体（${ENGAGE_MAX_NEAR}体まで）` : n8 > ENGAGE_MAX_WIDE ? `8m内の敵が${n8}体（${ENGAGE_MAX_WIDE}体まで）` : '';
+  const counted = boss || n4 === 0 || n4 > ENGAGE_MAX_NEAR || n8 > ENGAGE_MAX_WIDE;
+  const losing = counted ? '' : losingFight(bot, open);
+  const why = boss ? `${boss} が近い` : n4 === 0 ? '4m内に敵が居ない' : n4 > ENGAGE_MAX_NEAR ? `4m内の敵が${n4}体（${ENGAGE_MAX_NEAR}体まで）` : n8 > ENGAGE_MAX_WIDE ? `8m内の敵が${n8}体（${ENGAGE_MAX_WIDE}体まで）` : losing;
   return { near, n4, n8, inRule: why === '', why };
+}
+
+/**
+ * 11/30: the count rule says a fight may be taken on; this says whether it can be won (combat/fightOdds: the seconds to kill them all against the damage they deal meanwhile, from their
+ * health, the weapon, the armour, the difficulty and the body's health). The words of why not, or '' when it can (or when the enemies cannot be read).
+ */
+function losingFight(bot: FloorBody, enemies: MeleeThreat[]): string {
+  try {
+    const weapon = bestMeleeWeapon(bot.inventory?.items() ?? []);
+    const odds = fightOdds({ health: bot.health ?? 20, armourPoints: armourWorn(bot as never).points, weapon: weapon?.name, difficulty: (bot as { game?: { difficulty?: string | number } }).game?.difficulty,
+      enemies: enemies.map(({ entity }) => ({ name: String(entity.name ?? '').toLowerCase(), health: entityHealth(bot as never, entity as never) })) });
+    if (odds.winnable) return '';
+    return `勝てない見込み（全部倒すのに約${Math.round(odds.killSeconds)}秒かかり、その間に約${Math.round(odds.expectedLoss)}の体力を失う。今の体力は${Math.round(bot.health ?? 20)}）`;
+  } catch { return ''; }
 }
 
 /** How a creeper is fought: with the shield up for its blast, by a blow and away (the retreat takes the body when it swells), or not at all (low health, no shield). */
@@ -3358,7 +3469,7 @@ async function runEngage(bot: FloorBody, port: FloorBody, hand: Extract<MeleeHan
       try { reachable = inReachOfBlow(bot, live); } catch { reachable = false; }
       if (!reachable) continue;
       try { await motor.lookAt?.(live.position.offset(0, (live.height ?? 1.8) * 0.6, 0), true); } catch (error) { rethrowIfTaken(error); }
-      motor.attack(live); swung++; raw.meleeBlowAt = Date.now();
+      await strikeNoSweep(bot, motor, hand.weapon, live); swung++; raw.meleeBlowAt = Date.now();
       if (live.id !== undefined) struck.add(live.id);
       await abortableDelay(motor, 120);
       if (actionSignal(motor)?.aborted) { stopped = '止められた'; break; }

@@ -5,6 +5,7 @@ import { gotoSafe } from '../utils/gotoSafe.js';
 import { isSelfDropped } from '../utils/selfDropped.js';
 import { assertActionActive, reportActionProgress } from './ActionExecution.js';
 import { waitForObservation, type ObservationSource } from './observedWait.js';
+import { dropDangerWhy, rememberLeftDrops, roofedAt } from './dropDanger.js';
 
 const { goals } = pathfinder;
 export type CollectionPolicy = 'target' | 'all';
@@ -97,8 +98,20 @@ export async function collectDrops(bot: CustomBot, options: {
   // Inventory or visible loot can already be present: no unconditional wait.
   await waitForObservation(bot, () => received() || candidates().length > 0,
     Math.min(options.spawnWaitMs ?? 1200, Math.max(0, deadline - Date.now())), sources);
+  // 11/30: a pickup is let go of when the body is struck, is low with an enemy near, or has two enemies near (execution/dropDanger). The watch stops the walk at once;
+  // the reflexes then have the body, and the drops left are kept (leftDropsOf) for after.
+  const startHealth = Number(bot.health ?? 20), startAt = bot.entity.position.clone(), roofedStart = roofedAt(bot, startAt);
+  let danger = null as string | null;
+  const watch = setInterval(() => {
+    if (danger) return;
+    danger = dropDangerWhy(bot, startHealth);
+    if (danger) { try { (bot as any).pathfinder?.stop?.(); (bot as any).clearControlStates?.(); } catch { /* the walk ends by itself */ } }
+  }, 100);
+  try {
   for (let pass = 0; pass < passes && Date.now() < deadline; pass++) {
     assertActionActive(bot);
+    danger ??= dropDangerWhy(bot, startHealth);
+    if (danger) break;
     const item = candidates()[0];
     if (!item) break;
     const name = droppedItemName(bot, item);
@@ -141,7 +154,17 @@ export async function collectDrops(bot: CustomBot, options: {
       if (!result.success) break;
     }
   }
+  } finally { clearInterval(watch); }
   assertActionActive(bot);
+  if (danger) {
+    const leftOver = candidates().map(item => ({ x: Math.floor(item.position.x), y: Math.floor(item.position.y), z: Math.floor(item.position.z), name: droppedItemName(bot, item) }));
+    rememberLeftDrops(bot, danger, leftOver);
+    reportActionProgress(bot, 'pickup', { abandoned: danger, left: leftOver.length });
+    // A roof or a wall the pickup started under is where the body goes back to (a short walk: the reflexes take the body from it at once when they need it).
+    if (roofedStart && bot.entity.position.distanceTo(startAt) > 1.5) {
+      try { await gotoSafe(bot, new goals.GoalNear(startAt.x, startAt.y, startAt.z, 1), { timeoutMs: 3000, stuckAbortCount: 2 }); } catch { /* the reflexes have the body */ }
+    }
+  }
   const eligibleNames = expected.size > 0 ? expected : observedLoot;
   const diff = inventoryIncrease(bot, options.beforeInventory).filter(entry =>
     policy === 'all' || [...eligibleNames].some(name => entry.startsWith(`${name}x`)));

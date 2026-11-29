@@ -18,7 +18,7 @@ import { HOVERING_SHOOTERS, ShooterWatch, StrikeGate, chargeHold, strikeHold } f
 import { isDragonTarget, strikeDragon } from './dragonStrike.js';
 import { endDragonOf } from '../dragonState.js';
 import { isCrystalTarget, strikeCrystal } from './crystalStrike.js';
-import { takeUpMeleeWeapon } from './meleeWeapon.js';
+import { strikeSweepFree, takeUpMeleeWeapon } from './meleeWeapon.js';
 
 const { goals } = pathfinder;
 
@@ -217,7 +217,7 @@ export async function attack(ctx: StepContext, args: AttackArgs): Promise<StepOu
       }
       if (distance <= REACH && Date.now() - lastSwing >= cooldownMs(bot.heldItem?.name)) {
         try { await bot.lookAt(live.position.offset(0, (live.height ?? 1.8) * 0.6, 0), true); } catch { /* looked */ }
-        bot.attack(live);
+        await strikeSweepFree(ctx, live);
         blows++; lastSwing = Date.now();
       }
       const controls = chase && distance > REACH ? swimControls(bot, live.position) : null;
