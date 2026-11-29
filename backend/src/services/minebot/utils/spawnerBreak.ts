@@ -5,6 +5,7 @@ import { scanLoadedBlocks } from './loadedBlockScan.js';
 import { spawnerKind } from './mapMarks.js';
 import { digMsWithBestTool } from './bestToolDigTime.js';
 import { recentHitsOf } from './hitRecord.js';
+import { nativeActionHost } from '../execution/ActionExecution.js';
 import { isThreatEntity } from './hostileMobHints.js';
 
 /**
@@ -112,7 +113,7 @@ export function spawnerDigSeconds(bot: Body, cell: Cell): number {
 export function otherEnemyBreaking(bot: Body, now = Date.now()): string | null {
   const at = bot.entity?.position; if (!at) return null;
   try {
-    for (const hit of recentHitsOf(bot as object)) {
+    for (const hit of recentHitsOf(nativeActionHost(bot as object))) {
       if (hit.attackerId === null || ROOM_MOBS.has(hit.attackerType) || Math.abs(Date.now() - Date.parse(hit.at)) > OTHER_STRUCK_MS) continue;
       return `${hit.attackerType} に打たれた`;
     }

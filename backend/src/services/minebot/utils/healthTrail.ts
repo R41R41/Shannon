@@ -11,6 +11,7 @@ export const FLEE_FLOOR = 8;
 export const FLEE_CEILING = 12;
 import { isThreatEntity } from './hostileMobHints.js';
 import { recentHitsOf } from './hitRecord.js';
+import { nativeActionHost } from '../execution/ActionExecution.js';
 type Sample = { at: number; health: number };
 /** 11/30 (F3): health that fell for a reason that is not a fight is not read as one: a fall of 9 must not lift the flee's line to 12 for the next four seconds. */
 const NOT_A_FIGHT = /^(lava|in_fire|on_fire|hot_floor|wither|poison|starve|drown|suffocation|own_bed_explosion)/u;
@@ -30,7 +31,7 @@ interface TrailBody {
  */
 export function fallIsAFight(bot: TrailBody, now = Date.now()): boolean {
   let recent: Array<{ at: string; attackerId: number | null; attackerType: string }> = [];
-  try { recent = recentHitsOf(bot as object).filter(hit => Math.abs(Date.now() - Date.parse(hit.at)) <= BLOW_READ_MS); } catch { recent = []; }
+  try { recent = recentHitsOf(nativeActionHost(bot as object)).filter(hit => Math.abs(Date.now() - Date.parse(hit.at)) <= BLOW_READ_MS); } catch { recent = []; }
   if (recent.some(hit => hit.attackerId !== null)) return true;
   if (recent.length && recent.every(hit => NOT_A_FIGHT.test(hit.attackerType))) return false;
   const at = bot.entity?.position;
@@ -49,8 +50,10 @@ const trails = new WeakMap<object, Sample[]>();
 export function noteHealth(bot: TrailBody, now = Date.now()): void {
   const health = Number(bot.health);
   if (!Number.isFinite(health)) return;
-  let trail = trails.get(bot);
-  if (!trail) trails.set(bot, trail = []);
+  // The trail is the native body's, whichever view of it asks (a port made again for each hand has no trail of its own).
+  const key = nativeActionHost(bot as object);
+  let trail = trails.get(key);
+  if (!trail) trails.set(key, trail = []);
   // A fall that was not a fight is taken out of the trail: the samples before it come down by it, so that no fall is seen between them and now.
   if (trail.length && health < trail[trail.length - 1].health && !fallIsAFight(bot, now)) {
     const drop = trail[trail.length - 1].health - health;
@@ -80,5 +83,5 @@ export function fleeLimitFromLoss(samples: readonly Sample[], health: number, no
 
 export function dynamicFleeHealth(bot: TrailBody, now = Date.now()): number {
   noteHealth(bot, now);
-  return fleeLimitFromLoss(trails.get(bot) ?? [], Number(bot.health ?? 20), now);
+  return fleeLimitFromLoss(trails.get(nativeActionHost(bot as object)) ?? [], Number(bot.health ?? 20), now);
 }

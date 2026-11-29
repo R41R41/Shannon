@@ -1,7 +1,7 @@
 import { Vec3 } from 'vec3';
 import { createLogger } from '../../../utils/logger.js';
 import { actionLeaseStatus, actionSignal, activeActionCapabilities, cancelCapability, createMotorPort, delegateShield, executeAction, hasActiveSafetyLease, inheritedIdleShield, physicalActionBusy, physicalRoots, preemptLowerPriorityActions, reservationOf, safetyLeaseCapabilities } from '../execution/ActionExecution.js';
-import { armourWorn, closeInAdvised, isHeadCombatActive, isHeadCombatRunning, isSkeletonKind } from './combatOwner.js';
+import { armourWorn, closeInAdvised, headFightsKind, isHeadCombatActive, isHeadCombatRunning, isSkeletonKind } from './combatOwner.js';
 import { creeperLit } from './creeperFuse.js';
 import { dynamicFleeHealth } from './healthTrail.js';
 import { fightOdds } from '../combat/fightOdds.js';
@@ -1157,6 +1157,7 @@ export function fleeThreat(bot: FloorBody, keeping = false): FleeThreat | null {
   for (const entity of others(bot)) {
     if (!isThreat(bot, entity)) continue;
     const name = String(entity.name).toLowerCase(), shooter = SHOOTERS.has(name) || bot.shootsAtBody?.(name) === true;
+    if (headFightsKind(bot, name)) continue;
     const range = shooter ? (keeping ? FLEE_KEEP_RANGE_SHOOTER : FLEE_RANGE_SHOOTER) : (keeping ? FLEE_KEEP_RANGE : FLEE_RANGE);
     const distance = entity.position.distanceTo(at);
     if (distance > range) continue;
@@ -1699,6 +1700,8 @@ export function reachingThreats(bot: FloorBody): Array<{ entity: FloorEntity; di
   for (const entity of others(bot)) {
     if (!isThreat(bot, entity)) continue;
     const name = String(entity.name).toLowerCase(), shooter = SHOOTERS.has(name) || bot.shootsAtBody?.(name) === true;
+    // A kind the head's fight names is the head's (11/30: while another kind breaks in, the reflexes choose among the others only).
+    if (headFightsKind(bot, name)) continue;
     const distance = entity.position.distanceTo(at);
     if (distance > (shooter ? FLEE_RANGE_SHOOTER : FLEE_RANGE)) continue;
     let exposure: ReturnType<typeof threatExposure>;
@@ -3399,6 +3402,8 @@ export function engageRead(bot: FloorBody, state: FloorState | undefined, t = Da
     const distance = entity.position.distanceTo(at);
     if (distance > ENGAGE_WIDE_M || !engageHostile(bot, state, entity, t)) continue;
     const name = String(entity.name ?? '').toLowerCase();
+    // The kinds the head's fight names are the head's: not counted among the enemies the rule weighs (a hunted enderman is not a reason for the body to judge the fight lost).
+    if (headFightsKind(bot, name)) continue;
     if (NO_ENGAGE.has(name)) { boss ||= name; continue; }
     within.push({ entity, distance });
   }
@@ -3426,14 +3431,14 @@ export function engageRead(bot: FloorBody, state: FloorState | undefined, t = Da
  * 11/30: the count rule says a fight may be taken on; this says whether it can be won (combat/fightOdds: the seconds to kill them all against the damage they deal meanwhile, from their
  * health, the weapon, the armour, the difficulty and the body's health). The words of why not, or '' when it can (or when the enemies cannot be read).
  */
-function losingFight(bot: FloorBody, enemies: MeleeThreat[]): string {
+export function losingFight(bot: FloorBody, enemies: MeleeThreat[], bareHandsToo = false): string {
   try {
     const items = bot.inventory?.items() ?? [];
     const best = bestMeleeWeapon(items);
-    // No weapon carried: the rule's other answer (nothing to strike with) stands; the odds are for a body with a weapon.
-    if (!best) return '';
+    // No weapon carried: the rule's other answer (nothing to strike with) stands; the odds are for a body with a weapon (a pickup's walk asks with bare hands too).
+    if (!best && !bareHandsToo) return '';
     // F4: the weapon that is really swung (an axe in the Nether, or where a calm creature stands near the nearest enemy), with its own wait, not the best sword.
-    const weapon = enemies.length ? sweepFreeWeapon(bot, best, items, enemies[0].entity) ?? best : best;
+    const weapon = best && enemies.length ? sweepFreeWeapon(bot, best, items, enemies[0].entity) ?? best : best;
     const odds = fightOdds({ health: bot.health ?? 20, armourPoints: armourWorn(bot as never).points, weapon: weapon?.name, difficulty: (bot as { game?: { difficulty?: string | number } }).game?.difficulty,
       enemies: enemies.map(({ entity }) => ({ name: String(entity.name ?? '').toLowerCase(), health: entityHealth(bot as never, entity as never) })) });
     if (odds.winnable) return '';
@@ -3705,7 +3710,7 @@ export function installFloorReflexes(bot: FloorBody, config: FloorConfig = floor
     if (layingNow(bot)) return false;
     const body = bot.entity; if (!body) return false;
     // run62 #9: 頭の戦いの間も cover は動く。外すのは、頭が戦うと選んだ種類の射手だけ（体力が逃走の境より上か、戦いの印がある間：ブレイズ狩りの退きは fight の手が持つ）。
-    const fought = health > FLEE_HEALTH || isHeadCombatActive(bot) ? (name: string) => engagedWithAny(bot, [name], { exceptAccepted: true }) : undefined;
+    const fought = (name: string) => headFightsKind(bot, name) || ((health > FLEE_HEALTH || isHeadCombatActive(bot)) && engagedWithAny(bot, [name], { exceptAccepted: true }));
     let shot: { hits: number; shooters: CoverShooter[]; biggest: number } | null = null;
     if (mayBeShot) {
       try {
@@ -3829,7 +3834,7 @@ export function installFloorReflexes(bot: FloorBody, config: FloorConfig = floor
     state.meleeNextAt = t + MELEE_GAP_MS;
     const body = bot.entity; if (!body) return false;
     // The cheap looks first: an enemy within reach of a blow, then a rim or a hurt just now on a floor (the enemies' exposure is read after).
-    const fought = health > FLEE_HEALTH ? (name: string) => engagedWithAny(bot, [name], { exceptAccepted: true }) : undefined;
+    const fought = (name: string) => headFightsKind(bot, name) || (health > FLEE_HEALTH && engagedWithAny(bot, [name], { exceptAccepted: true }));
     let candidates: MeleeThreat[] = [];
     try { candidates = meleeCandidatesInRange(bot, MELEE_BARRIER_PREP_RANGE, fought); } catch { return false; }
     if (!candidates.length) return false;
@@ -3973,7 +3978,7 @@ export function installFloorReflexes(bot: FloorBody, config: FloorConfig = floor
       if (canRun) { outside(read.losing, true); return false; }
     }
     // A kind the planner is fighting by choice (a fight skill's engagement, not an act's accept) is left to that fight above the flee's health, as the melee hand does.
-    const planned = health > FLEE_HEALTH ? (name: string) => engagedWithAny(bot, [name], { exceptAccepted: true }) : () => false;
+    const planned = (name: string) => headFightsKind(bot, name) || (health > FLEE_HEALTH && engagedWithAny(bot, [name], { exceptAccepted: true }));
     // An enemy a hand just failed to get at (across a gap, in a pit, on a wall) is left alone until it comes in reach or closer: no lease, no cut of the act for it.
     const futile = state.engageFutile;
     if (futile?.size) for (const [id, seen] of futile) if (t - seen.at > ENGAGE_FUTILE_MS) futile.delete(id);

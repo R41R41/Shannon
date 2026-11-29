@@ -1,4 +1,6 @@
 import { isLikelyHostileMobName, isThreatEntity } from './hostileMobHints.js';
+import { recentHitsOf } from './hitRecord.js';
+import { nativeActionHost } from '../execution/ActionExecution.js';
 
 /**
  * Who owns a fight (run 21): the planner chose to fight a skeleton and a creeper in a cave three times (combat, combat-engage,
@@ -113,31 +115,102 @@ function targetNear(bot: CombatBody, kinds: string[], target?: number): boolean 
 }
 
 /**
+ * 11/30 (the hunt review, finding 1): a fight the head named a KIND for (`fight enderman`, `fight blaze`) held the body from every reflex against every other enemy too: the piglins, a brute or a hoglin
+ * that came in the middle of an enderman hunt were left alone until health 5. The hold is now over the named kinds only, and over everything for a fight with no kind (`*`, an `#id` attack), the dragon and
+ * the end crystals (the bed run's whole flow), as before. An enemy of another kind BREAKS IN when it is a threat to the body and within BREAK_IN_M metres, or has struck the body within BREAK_IN_STRUCK_MS (at any
+ * distance: an archer's arrows): then the hold is off (`isHeadCombatActive` / `isHeadCombatRunning` answer false) and the reflexes run; the creatures of the named kinds are still left out of what they
+ * choose among (`headFightsKind`, read by the flee, the melee hands, the engagement rule and the last stand). A calm piglin (a golden piece worn), a zombified piglin that has not struck, an enderman not
+ * angry, a spider by day and anything farther than BREAK_IN_M that has not struck do not break in.
+ *
+ * Why BREAK_IN_M = 8: a piglin or a brute runs about 7 m/s at worst (the hunt review took the body's own sprint, 5.6 m/s, as its floor), so 8 m is about 1.1 s before its first blow, which is the
+ * 0.3 s the reflex needs to choose and start a hand plus a blow's wait; the engagement rule's own wide ring is the same 8 m (ENGAGE_WIDE_M) and CLOSE_IN_MELEE_M is 8.
+ */
+export const BREAK_IN_M = 8;
+export const BREAK_IN_STRUCK_MS = 3000;
+/** Kinds whose fight holds the body from everything (the bed run, the crystals) and the no-kind fight. */
+const HOLDS_ALL_KINDS: ReadonlySet<string> = new Set(['*', 'ender_dragon', 'end_crystal']);
+const isWholeFight = (mark: Mark): boolean => mark.kinds.some(kind => HOLDS_ALL_KINDS.has(kind));
+
+/** The marks that hold the body now (`running`: only a fight hand that runs, not the grace after one ended). */
+function holdingMarks(body: CombatBody, now: number, running: boolean): Mark[] {
+  const marks = body.headCombat;
+  if (!marks?.length) return [];
+  prune(marks, now);
+  return marks.filter(mark => mark.endedAt === undefined || (!running && now - mark.startedAt <= HEAD_COMBAT_GRACE_MS && targetNear(body, mark.kinds, mark.target)));
+}
+const named = (kinds: string[], name: string): boolean => kinds.some(kind => name.includes(kind));
+
+/** The creature of another kind that breaks in on the named fight now (its words), or null. */
+export function breakInEnemy(bot: object, kinds: string[], now = Date.now()): string | null {
+  const body = bot as CombatBody, at = body.entity?.position;
+  if (!at) return null;
+  let struck: Array<{ attackerId: number | null; attackerType: string; at: string }> = [];
+  try { struck = recentHitsOf(nativeActionHost(bot)).filter(hit => hit.attackerId !== null && Math.abs(Date.now() - Date.parse(hit.at)) <= BREAK_IN_STRUCK_MS); } catch { struck = []; }
+  for (const hit of struck) {
+    const type = String(hit.attackerType ?? '').toLowerCase();
+    if (type && !named(kinds, type) && type !== 'entity_gone') return `${type} に打たれた`;
+  }
+  for (const entity of Object.values(body.entities ?? {})) {
+    if (!entity?.position || entity === body.entity || (entity.id !== undefined && entity.id === body.entity?.id) || entity.isValid === false) continue;
+    const name = String(entity.name ?? '').toLowerCase();
+    if (!name || named(kinds, name)) continue;
+    // A zombified piglin shows no anger: it counts only once it has struck (the record above names the one that did).
+    if (name === 'zombified_piglin') continue;
+    if (!isThreatEntity({ name, type: entity.type, metadata: entity.metadata }, body.registry?.entitiesByName?.[name]?.type, now, body as never)) continue;
+    let distance = Infinity;
+    try { distance = at.distanceTo(entity.position); } catch { continue; }
+    if (distance <= BREAK_IN_M) return `${name} が ${Math.round(distance * 10) / 10}m に来ている`;
+  }
+  return null;
+}
+const breakInCache = new WeakMap<object, { at: number; key: string; why: string | null }>();
+function breakIn(body: CombatBody, marks: Mark[], now: number): string | null {
+  const kinds = [...new Set(marks.flatMap(mark => mark.kinds))].sort();
+  const key = kinds.join(',');
+  const held = breakInCache.get(body);
+  if (held && held.key === key && Math.abs(now - held.at) < 40) return held.why;
+  const why = breakInEnemy(body, kinds, now);
+  breakInCache.set(body, { at: now, key, why });
+  return why;
+}
+/** Whether a fight the head is in names this kind (a creature of it is left to that fight, whatever else is running: the flee, the melee hands and the last stand pick among the others). */
+export function headFightsKind(bot: object, name: string, now = Date.now()): boolean {
+  if (!headCombatOwnerEnabled()) return false;
+  const body = bot as CombatBody;
+  if (typeof body.health === 'number' && body.health <= HEAD_COMBAT_YIELD_HEALTH) return false;
+  const lowered = String(name ?? '').toLowerCase();
+  return holdingMarks(body, now, false).some(mark => !isWholeFight(mark) && named(mark.kinds, lowered));
+}
+
+/**
  * Whether the planner's fight holds the body now: a fight skill running, or begun in the last HEAD_COMBAT_GRACE_MS with its target
- * still alive and near. False at HEAD_COMBAT_YIELD_HEALTH or less, and when the switch is off.
+ * still alive and near. False at HEAD_COMBAT_YIELD_HEALTH or less, when the switch is off, and when a fight with named kinds only has an
+ * enemy of another kind break in (see BREAK_IN_M).
  */
 export function isHeadCombatActive(bot: object, now = Date.now()): boolean {
   if (!headCombatOwnerEnabled()) return false;
-  const body = bot as CombatBody, marks = body.headCombat;
-  if (!marks?.length) return false;
+  const body = bot as CombatBody;
+  if (!body.headCombat?.length) return false;
   if (typeof body.health === 'number' && body.health <= HEAD_COMBAT_YIELD_HEALTH) return false;
-  prune(marks, now);
-  return marks.some(mark => mark.endedAt === undefined || (now - mark.startedAt <= HEAD_COMBAT_GRACE_MS && targetNear(body, mark.kinds, mark.target)));
+  const live = holdingMarks(body, now, false);
+  if (!live.length) return false;
+  return live.some(isWholeFight) || !breakIn(body, live, now);
 }
 
 /**
  * Run 43 (+2,100 to +2,117, 18:36:38 to 18:36:52): the fight hand at drowned #5502 ended at once (lost: out of sight), and its grace held the floor for any
  * drowned within 16 m. Drowned #5493 hit her nine times from health 12.7 to 4.4 while the melee reflex, which had struck back at #5471 and #5502 a minute before,
  * stood still (the floor gives way to the planner's fight), and nobody fought. A fight hand that is running holds the melee reflex; one that has ended does not:
- * a blow back is the fight's own aim (the flee and the wall still wait out the grace).
+ * a blow back is the fight's own aim (the flee and the wall still wait out the grace). The same break-in rule as `isHeadCombatActive`.
  */
 export function isHeadCombatRunning(bot: object, now = Date.now()): boolean {
   if (!headCombatOwnerEnabled()) return false;
-  const body = bot as CombatBody, marks = body.headCombat;
-  if (!marks?.length) return false;
+  const body = bot as CombatBody;
+  if (!body.headCombat?.length) return false;
   if (typeof body.health === 'number' && body.health <= HEAD_COMBAT_YIELD_HEALTH) return false;
-  prune(marks, now);
-  return marks.some(mark => mark.endedAt === undefined);
+  const live = holdingMarks(body, now, true);
+  if (!live.length) return false;
+  return live.some(isWholeFight) || !breakIn(body, live, now);
 }
 
 /**
