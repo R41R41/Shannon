@@ -1,6 +1,7 @@
-import { bestMeleeWeapon } from '../floorReflexes.js';
+import { bestMeleeWeapon, noteBlow, strikeReady } from '../floorReflexes.js';
+import { nativeActionHost } from '../../execution/ActionExecution.js';
 import { equipToHandVerified } from '../equipVerified.js';
-import { guard, StepStopped, type StepContext } from './common.js';
+import { guard, StepStopped, wait, type StepContext } from './common.js';
 
 /**
  * A blow struck with an empty hand (or a bow, a pickaxe) is one point of a blaze's twenty, swung every quarter second: when the hand holds
@@ -29,4 +30,24 @@ export function stoneOrBetterMelee(items: Array<{ name: string }>): string | nul
     if (rank > bestRank) { bestRank = rank; best = found[0]; }
   }
   return best;
+}
+
+/**
+ * One blow at a creature that does not sweep a calm one beside it (11/30; the 11/29 death: the sweep of a sword's blow at an enderman angered the piglins round it).
+ * The weapon is read again at every swing (floorReflexes strikeReady: an axe in the Nether and wherever a calm creature stands near the target, the sword otherwise; a swap waits the new weapon's own wait,
+ * the clock is the body's, shared with the floor's blows). A sword left in hand because no axe is carried strikes sprinting. With no sword carried it is just a blow.
+ */
+export async function strikeSweepFree(ctx: StepContext, target: { id?: number; name?: string; position: unknown }): Promise<void> {
+  const bot = ctx.bot;
+  const items: Array<{ name: string }> = bot.inventory?.items?.() ?? [];
+  const sword = bestMeleeWeapon(items.filter(item => item.name.endsWith('_sword')) as never[]);
+  if (!sword) { bot.attack(target); noteBlow(nativeActionHost(bot)); return; }
+  await strikeReady(bot as never, nativeActionHost(bot), sword as never, target as never, {
+    equip: async item => {
+      if (!/_(sword|axe)$/u.test(String(bot.heldItem?.name ?? sword.name))) return;
+      try { await guard(ctx, equipToHandVerified(bot, item as { name: string; type: number; slot?: number }), 5000); }
+      catch (error) { if (error instanceof StepStopped || /Action interrupted/u.test(String((error as Error)?.message))) throw error; }
+    },
+    delay: ms => wait(ctx, ms), attack: () => bot.attack(target),
+  });
 }

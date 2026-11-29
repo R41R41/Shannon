@@ -1,8 +1,11 @@
 import { Vec3 } from 'vec3';
 import { createLogger } from '../../../utils/logger.js';
 import { actionLeaseStatus, actionSignal, activeActionCapabilities, cancelCapability, createMotorPort, delegateShield, executeAction, hasActiveSafetyLease, inheritedIdleShield, physicalActionBusy, physicalRoots, preemptLowerPriorityActions, reservationOf, safetyLeaseCapabilities } from '../execution/ActionExecution.js';
-import { armourWorn, closeInAdvised, isHeadCombatActive, isHeadCombatRunning, isSkeletonKind } from './combatOwner.js';
+import { armourWorn, closeInAdvised, headFightsKind, isHeadCombatActive, isHeadCombatRunning, isSkeletonKind } from './combatOwner.js';
 import { creeperLit } from './creeperFuse.js';
+import { dynamicFleeHealth } from './healthTrail.js';
+import { fightOdds } from '../combat/fightOdds.js';
+import { BREAK_WALK_MS, breakWanted, inOverworld, otherEnemyBreaking, silverfishSpawnerNear } from './spawnerBreak.js';
 import { FALLBACK_FOOD_POINTS, RAW_FOOD } from '../constantSkills/autoEat.js';
 import { edgeRisk, fallIsDangerous } from './edgeGuard.js';
 import { escapeHeading } from './escapeHeading.js';
@@ -61,6 +64,13 @@ const SCOOP_TIMEOUT_MS = 3000;
 const CARRY_TIMEOUT_MS = 3000;
 /** The water fort (11/29): over the planner's acts and the taking-up of water, under the meal, the flee, the retreat, the clutch and every dragon reflex (each of them cuts it and the water is taken up later). */
 export const FLOOR_FORT_PRIORITY = 150;
+/** 11/30: the break of a silverfish spawner: under the fort, the flee, the retreat and the clutch (they cut it), over the meal's top-up and the carry. */
+export const FLOOR_SPAWNER_PRIORITY = 140;
+const SPAWNER_QUICK_MS = 500;
+const SPAWNER_QUICK_CUTS = 3;
+const SPAWNER_TRIES = 3;
+const SPAWNER_GIVE_UP_MS = 30_000;
+const SPAWNER_GIVE_UP_LONG_MS = 600_000;
 const FORT_TIMEOUT_MS = 75_000;
 const FORT_GAP_MS = 20_000;
 const FORT_AFTER_MS = 3_000;
@@ -112,7 +122,7 @@ export function spawnerRetreatZone(bot: FloorBody, at = Date.now()): Vec3 | null
   return read.position && read.position.distanceTo(feet) <= SPAWNER_NEAR_M ? read.position : null;
 }
 /** The health at or under which the flee runs now: FLEE_HEALTH, or SPAWNER_RETREAT_HEALTH in the room of a blaze spawner. */
-export const fleeHealthLimit = (bot: FloorBody): number => spawnerRetreatZone(bot) ? SPAWNER_RETREAT_HEALTH : FLEE_HEALTH;
+export const fleeHealthLimit = (bot: FloorBody): number => spawnerRetreatZone(bot) ? SPAWNER_RETREAT_HEALTH : dynamicFleeHealth(bot);
 const FLEE_RANGE = 8;
 const FLEE_RANGE_SHOOTER = 16;
 const FLEE_KEEP_RANGE = 12;
@@ -261,6 +271,8 @@ export interface FloorState {
   lastStandAt?: number;
   /** r10: the clock the floor runs on (a test's), for `reflexHeld`. */
   clock?: () => number;
+  /** 11/30: the body's own break of a silverfish spawner: running now, when it began, the next look, cuts within its first half second, tries at this spawner. */
+  spawner?: { running: boolean; since: number; nextAt: number; checkAt: number; quickCuts: number; tries: number; giveUps?: number; yielded?: boolean };
   /** The kind of the last stand that failed: the next one tries another way. */
   lastStandFailed?: LastStand['kind'];
   /** When the floor's own digs down (the cover's and the last stand's) were begun, for ESCAPE_DIGS_MAX in ESCAPE_DIG_WINDOW_MS. */
@@ -1139,12 +1151,13 @@ const outOfSightOfAShooter = (name: string, exposure: string, distance: number):
 export function fleeThreat(bot: FloorBody, keeping = false): FleeThreat | null {
   const health = bot.health ?? 20, at = bot.entity?.position;
   const spawner = at ? spawnerRetreatZone(bot) : null;
-  if (!at || !(health > 0 && health <= (spawner ? SPAWNER_RETREAT_HEALTH : FLEE_HEALTH)) || bot.entity?.isInLava) return null;
+  if (!at || !(health > 0 && health <= (spawner ? SPAWNER_RETREAT_HEALTH : dynamicFleeHealth(bot))) || bot.entity?.isInLava) return null;
   const found: Array<{ distance: number; position: Vec3 }> = [];
   let blade: boolean | undefined;
   for (const entity of others(bot)) {
     if (!isThreat(bot, entity)) continue;
     const name = String(entity.name).toLowerCase(), shooter = SHOOTERS.has(name) || bot.shootsAtBody?.(name) === true;
+    if (headFightsKind(bot, name)) continue;
     const range = shooter ? (keeping ? FLEE_KEEP_RANGE_SHOOTER : FLEE_RANGE_SHOOTER) : (keeping ? FLEE_KEEP_RANGE : FLEE_RANGE);
     const distance = entity.position.distanceTo(at);
     if (distance > range) continue;
@@ -1204,7 +1217,7 @@ export function fleeStart(bot: FloorBody, state: FloorState, now: number): FleeS
     if (now - episode.startedAt >= FLEE_EPISODE_MS || (at && at.distanceTo(episode.origin) >= FLEE_EPISODE_BLOCKS) || episode.stalls >= 2) {
       // Two segments in a row without headway is a way out that is not there (a heading the look-ahead took, a body that does not move):
       // the last stand follows, as for a refused flee.
-      if (episode.stalls >= 2 && (bot.health ?? 20) <= FLEE_HEALTH) state.lastStandWanted = true;
+      if (episode.stalls >= 2 && (bot.health ?? 20) <= dynamicFleeHealth(bot)) state.lastStandWanted = true;
       endEpisode(); state.fleeRestUntil = now + FLEE_REST_MS; return null;
     }
   } else {
@@ -1222,7 +1235,7 @@ export function fleeStart(bot: FloorBody, state: FloorState, now: number): FleeS
     endEpisode();
     // The body builds no shelter (the walls are the planner's); its last resort at low health is a blow, a step down or one block up
     // (`lastStandChoice`), at the flee's own health (not in the spawner room's earlier retreat).
-    if ((bot.health ?? 20) <= FLEE_HEALTH) state.lastStandWanted = true;
+    if ((bot.health ?? 20) <= dynamicFleeHealth(bot)) state.lastStandWanted = true;
     if (now - (state.fleeRefusedNotedAt ?? -Infinity) >= FLEE_REFUSAL_NOTE_GAP_MS) {
       state.fleeRefusedNotedAt = now;
       try { bot.reflexLedger?.note('flee', '低体力だが安全な逃げ道が無く走れなかった', 'failed'); } catch { /* a report must not change what the reflex did */ }
@@ -1619,6 +1632,26 @@ const LAST_STAND_DETAIL_MAX = 160;
 const LAST_STAND_TIMEOUT_MS: Record<LastStand['kind'], number> = { hit: 3000, dig: 7000, pillar: 5000, melee: 3000 };
 /** The act's hands that lay blocks (the act sets `actHandNow` on the body while a hand runs). */
 export const LAYING_HANDS = new Set(['place', 'pillarUp', 'vertical-place']);
+/**
+ * 11/30: the hands that break a silverfish spawner (the hand `break_spawner` and the body's own start of it: `break-spawner`; a `dig` whose cell is a spawner: `dig-spawner`). The melee hands start
+ * no new hand while one runs (a blow back, a block laid, a step: the 11/29 run laid a cobblestone over the spawner and cut the dig six times in 0.2 s each), for at most SPAWNER_HOLD_MS, and not
+ * at or under the flee's own line (F2: `fleeHealthLimit`, which rises to 12 with a fall of health; the hold used to end at 8, below it, and the body stood and dug while the flee waited), when another kind of enemy
+ * is near or has struck (the reflexes against it first), in lava, in smoke or burning: then the reflexes have the body as ever.
+ */
+export const SPAWNER_HANDS = new Set(['break-spawner', 'dig-spawner', 'break_spawner']);
+export const SPAWNER_HOLD_MS = 6000;
+export const SPAWNER_HOLD_HEALTH = 8;
+export function layingNow(bot: object, now = Date.now()): boolean {
+  const body = bot as { actHandNow?: string; spawnerHandAt?: number; health?: number; entity?: { isInLava?: boolean; isInWater?: boolean }; floorReflexes?: FloorState; breathingReflex?: { engaged?: boolean }; lavaReflex?: { engaged?: boolean } };
+  const hand = String(body.actHandNow ?? '');
+  if (LAYING_HANDS.has(hand)) return true;
+  if (!SPAWNER_HANDS.has(hand)) return false;
+  if (Number(body.health ?? 20) < SPAWNER_HOLD_HEALTH || Number(body.health ?? 20) <= fleeHealthLimit(bot as FloorBody) || body.entity?.isInLava || body.lavaReflex?.engaged === true || body.breathingReflex?.engaged === true) return false;
+  try { if (isBurning(bot as never)) return false; } catch { /* unknown: not burning */ }
+  try { if (otherEnemyBreaking(bot as never, now)) return false; } catch { /* unknown: the room's own */ }
+  const since = body.spawnerHandAt;
+  return !(typeof since === 'number' && now - since > SPAWNER_HOLD_MS);
+}
 const TOOL_TIERS = ['netherite', 'diamond', 'iron', 'stone', 'golden', 'wooden'];
 /** A sword before an axe before any other tool; within a kind the better material first. 0: not a melee tool. */
 function meleeRank(name: string): number {
@@ -1667,6 +1700,8 @@ export function reachingThreats(bot: FloorBody): Array<{ entity: FloorEntity; di
   for (const entity of others(bot)) {
     if (!isThreat(bot, entity)) continue;
     const name = String(entity.name).toLowerCase(), shooter = SHOOTERS.has(name) || bot.shootsAtBody?.(name) === true;
+    // A kind the head's fight names is the head's (11/30: while another kind breaks in, the reflexes choose among the others only).
+    if (headFightsKind(bot, name)) continue;
     const distance = entity.position.distanceTo(at);
     if (distance > (shooter ? FLEE_RANGE_SHOOTER : FLEE_RANGE)) continue;
     let exposure: ReturnType<typeof threatExposure>;
@@ -1676,29 +1711,126 @@ export function reachingThreats(bot: FloorBody): Array<{ entity: FloorEntity; di
   return out.sort((a, b) => a.distance - b.distance);
 }
 
+/**
+ * One blow with the weapon the target needs, read again just before the swing (11/30: a piglin came from 2.2 m to 1.1 m in 0.55 s, and the first look at the start of a hand is old by then):
+ * the axe when a calm creature is near the target (in at SWEEP_GUARD_M, out only past SWEEP_RELEASE_M, so one on the edge does not swap the weapon back and forth), the sword
+ * otherwise; a sword that must be kept (no axe carried) strikes sprinting so that it does not sweep.
+ */
+/**
+ * The game's attack ticker: it starts again from zero at a swing and at a change of the held item, and a blow is full only after the HELD weapon's own wait (a sword 0.65 s, a stone axe 1.25 s). It is kept on
+ * the body that holds the weapon (`holder`: the native body, so that a port made again for the next hand reads the same clock). 11/30 (the fight review, F4): the wait used to be taken from the weapon a hand began
+ * with, and a swap to the axe in the middle of it struck at once, at a fifth of the damage.
+ */
+const blowClocks = new WeakMap<object, { at: number; swapAt: number }>();
+const clockOf = (holder: object) => { let clock = blowClocks.get(holder); if (!clock) blowClocks.set(holder, clock = { at: 0, swapAt: -Infinity }); return clock; };
+/** After a swap to another weapon, the body does not swap back for this long (a creature on the edge of SWEEP_GUARD_M and a moving body must not turn the hand into swapping and waiting). */
+export const SWAP_HOLD_MS = 2_500;
+/** The longest wait for a weapon before a blow (the slowest axe is 1.25 s). */
+export const SWING_WAIT_CAP_MS = 1_400;
+export const noteBlow = (holder: object, now = Date.now()): void => { clockOf(holder).at = now; };
+export const noteSwap = (holder: object, now = Date.now()): void => { const clock = clockOf(holder); clock.at = now; clock.swapAt = now; };
+/** When a blow with this weapon in the hand is full: the last swing or swap, and the weapon's own wait. */
+export const blowReadyAt = (holder: object, weaponName: string | null | undefined): number => clockOf(holder).at + bladeWaitMs(String(weaponName ?? ''));
+/** The weapon the next blow at `live` is struck with: the sweep-free choice (an axe in the Nether, or where a calm creature stands near the target), kept for SWAP_HOLD_MS after a swap. */
+export function strikeWeaponFor(bot: FloorBody, base: Item, live: FloorEntity | undefined, holder: object = bot, now = Date.now()): Item {
+  const held = bot.heldItem as Item | null | undefined;
+  const holdingAxe = String(held?.name ?? '').endsWith('_axe');
+  const wanted = sweepFreeWeapon(bot, base, bot.inventory?.items() ?? [], live, holdingAxe ? SWEEP_RELEASE_M : SWEEP_GUARD_M) ?? base;
+  if (held && wanted.name !== held.name && /_(sword|axe)$/u.test(held.name) && now - clockOf(holder).swapAt < SWAP_HOLD_MS) return held;
+  return wanted;
+}
+/** What a blow needs of the world: the swap (`equip`), the wait (`delay`, which may end early when the hand is stopped, then `stopped` says so) and the swing itself. */
+export interface StrikeIO { equip(item: Item): Promise<unknown>; delay(ms: number): Promise<void>; stopped?(): boolean; attack(): void }
+/**
+ * One blow with the weapon the target needs, read again just before the swing (11/30: a piglin came from 2.2 m to 1.1 m in 0.55 s, and the first look at the start of a hand is old by then). The weapon is the
+ * sweep-free choice (`strikeWeaponFor`); a swap starts the ticker again, so the blow waits the new weapon's own wait; a sword that must be kept (no axe carried) strikes sprinting so that it does not sweep.
+ * Returns the name of the weapon that struck, or '' when the hand was stopped in the wait.
+ */
+export async function strikeReady(bot: FloorBody, holder: object, base: Item | null | undefined, live: FloorEntity, io: StrikeIO): Promise<string> {
+  if (!base) { io.attack(); noteBlow(holder); return ''; }
+  const wanted = strikeWeaponFor(bot, base, live, holder);
+  if (bot.heldItem?.name !== wanted.name) { await io.equip(wanted); noteSwap(holder); }
+  const held = (bot.heldItem as Item | null | undefined) ?? wanted;
+  const wait = Math.min(SWING_WAIT_CAP_MS, blowReadyAt(holder, held.name) - Date.now());
+  if (wait > 0) { await io.delay(wait); if (io.stopped?.()) return ''; }
+  const within = String(held.name).endsWith('_axe') ? SWEEP_RELEASE_M : SWEEP_GUARD_M;
+  await sweepWithout(bot, sweepStillThreatens(bot, held, live, within), () => io.attack());
+  noteBlow(holder);
+  return held.name;
+}
+async function strikeNoSweep(bot: FloorBody, motor: any, base: Item | null | undefined, live: FloorEntity): Promise<void> {
+  await strikeReady(bot, bot, base, live, {
+    equip: async item => { try { await motor.equip(item, 'hand'); } catch (error) { rethrowIfTaken(error); } },
+    delay: ms => abortableDelay(motor, ms), stopped: () => !!actionSignal(motor)?.aborted, attack: () => motor.attack(live),
+  });
+}
 /** The order a blow at low health picks its target in: a blaze first (it is the one that shoots), the rest as they come (nearest first). A blow at a zombified piglin angers the pack. */
 const blowRank = (entity: FloorEntity): number => String(entity.name ?? '').toLowerCase() === 'blaze' ? 0 : 1;
 
 /**
- * 11/29: a sword's sweep (on the ground, not sprinting, a full swing) hits the creatures round the target too, and a zombified piglin it touches is angry with the body and the pack. The far side of that is
- * an axe, which does not sweep: with a calm zombified piglin within SWEEP_GUARD_M of the target, a sword is swapped for the best axe carried, or kept when there is
- * none (a pickaxe is a far weaker blow: the blow is worth more than the risk then). Any other weapon is returned as it is.
+ * A sword's sweep (on the ground, not sprinting, a full swing, standing or nearly so) hits the creatures round the target too, and one it touches that is calm
+ * (any piglin, a golem, a villager, a wolf ...) is angry with the body and its kin (the 11/29 End run: the sweep of a blow at an enderman angered the piglins round it, and the body died to them).
+ * The far side of that is an axe, which does not sweep. 11/30: an axe of stone or better is the base in the Nether (piglins live there), and anywhere else an axe is swapped in when
+ * such a creature is within SWEEP_GUARD_M of the TARGET (not of the body: the sweep is round the target). A sword is kept only when no axe is carried
+ * (a pickaxe is a far weaker blow); the blow is then struck sprinting (`sweepWithout`), which the game does not sweep. Any other weapon is returned as it is.
  */
-export const SWEEP_GUARD_M = 3;
-export const SWEEP_RELEASE_M = 4.5;
-export function calmPiglinNear(bot: FloorBody, target: FloorEntity, within = SWEEP_GUARD_M): boolean {
-  const around = target.position; if (!around) return false;
-  return others(bot).some(entity => entity !== target && (target.id === undefined || entity.id !== target.id)
-    && String(entity.name ?? '').toLowerCase() === 'zombified_piglin' && entity.position.distanceTo(around) <= within && !isThreat(bot, entity));
+export const SWEEP_GUARD_M = 4;
+export const SWEEP_RELEASE_M = 5.5;
+/** Creatures a sweep must not touch: every piglin, whether it is angry yet or not (an angry one is a threat anyway, and the axe costs little), and the neutral ones that turn on the body or call help when struck. */
+const SWEEP_SPARED = new Set(['piglin', 'piglin_brute', 'zombified_piglin', 'iron_golem', 'villager', 'wolf', 'bee', 'polar_bear', 'llama', 'trader_llama', 'panda', 'dolphin', 'goat']);
+/** The names of the calm creatures within `within` of the target (not the target itself). */
+export function calmNear(bot: FloorBody, target: FloorEntity, within = SWEEP_GUARD_M): string[] {
+  const around = target.position; if (!around) return [];
+  const world = bot as unknown as { time?: { isDay?: boolean }; game?: { dimension?: string } };
+  // L5: an enderman that is not angry (a look or a blow angers it) and a spider in daylight in the overworld (neutral until struck) are spared too. They are spared as BYSTANDERS: the target itself is never counted,
+  // so the blow at a hunted enderman is the same blow as ever.
+  const calmKind = (entity: FloorEntity): boolean => {
+    const name = String(entity.name ?? '').toLowerCase();
+    if (SWEEP_SPARED.has(name)) return true;
+    if (name === 'enderman') return !isAngry(entity as never, bot.registry);
+    return name === 'spider' && world.time?.isDay === true && String(world.game?.dimension ?? 'overworld').includes('overworld');
+  };
+  return others(bot).filter(entity => entity !== target && (target.id === undefined || entity.id !== target.id)
+    && calmKind(entity) && entity.position.distanceTo(around) <= within).map(entity => String(entity.name));
 }
+export function calmPiglinNear(bot: FloorBody, target: FloorEntity, within = SWEEP_GUARD_M): boolean { return calmNear(bot, target, within).length > 0; }
+const inNether = (bot: FloorBody): boolean => /nether/iu.test(String((bot as { game?: { dimension?: string } }).game?.dimension ?? ''));
 export function sweepFreeWeapon<T extends Item | null>(bot: FloorBody, weapon: T, items: Item[], target: FloorEntity | undefined, within = SWEEP_GUARD_M): T | Item {
   if (!weapon || !target || !weapon.name.endsWith('_sword')) return weapon;
   try {
+    const axes = items.filter(item => item.name.endsWith('_axe'));
+    if (!axes.length) return weapon;
+    // In the Nether an axe of stone or better is the weapon (a wooden or golden one is a weaker blow than the sword: kept for when a creature is near).
+    const base = inNether(bot) ? bestMeleeWeapon(axes.filter(item => !/^(wooden|golden)_/u.test(item.name))) : null;
+    if (base) return base;
     if (!calmPiglinNear(bot, target, within)) return weapon;
     // An axe only: a pickaxe or a shovel is a far weaker blow than the sword's, and is not worth the swap.
-    return bestMeleeWeapon(items.filter(item => item.name.endsWith('_axe'))) ?? weapon;
+    return bestMeleeWeapon(axes) ?? weapon;
   } catch { return weapon; }
 }
+/** Whether a sword's blow at the target would sweep a calm creature (a sword in hand, one near the target): the blow is then struck sprinting. */
+export function sweepStillThreatens(bot: FloorBody, weapon: Item | null | undefined, target: FloorEntity | undefined, within = SWEEP_GUARD_M): boolean {
+  if (!weapon || !target || !weapon.name.endsWith('_sword')) return false;
+  try { return calmPiglinNear(bot, target, within); } catch { return false; }
+}
+/**
+ * One blow with no sweep. The game sweeps only a full swing struck on the ground, not sprinting, with the body hardly moving (and not a falling critical): a
+ * sprinting blow is none of these. `strike` is run with the sprint on (the server hears it at once) and the sprint is let go after; with `needed` false it is just run.
+ */
+export async function sweepWithout(bot: FloorBody, needed: boolean, strike: () => void): Promise<void> {
+  if (!needed) { strike(); return; }
+  // L5: food 6 or less: the body cannot sprint (the game stops a sprint at food 6), so the blow is struck in the air instead: the sweep needs the feet on the ground as well.
+  const hungry = typeof bot.food === 'number' && bot.food <= SPRINT_FOOD;
+  const key = hungry ? 'jump' : 'sprint';
+  try { bot.setControlState(key, true); } catch { strike(); return; }
+  try {
+    await new Promise<void>(resolve => setTimeout(resolve, hungry ? 140 : 60));
+    strike();
+    await new Promise<void>(resolve => setTimeout(resolve, 60));
+  } finally { try { bot.setControlState(key, false); } catch { /* the body is gone */ } }
+}
+/** At this food or less the game does not let the body sprint. */
+const SPRINT_FOOD = 6;
 
 export function lastStandChoice(bot: FloorBody, skip?: LastStand['kind'], cause: 'low-health' | 'creeper' = 'low-health'): LastStand | null {
   const body = bot.entity; if (!body) return null;
@@ -1874,7 +2006,7 @@ export async function runLastStand(bot: FloorBody, port: FloorBody, stand: LastS
   if (stand.kind === 'hit') {
     const weapon = sweepFreeWeapon(bot, stand.weapon, bot.inventory?.items() ?? [], stand.target);
     if (weapon && bot.heldItem?.name !== weapon.name) {
-      try { await motor.equip(weapon, 'hand'); } catch (error) { if (/Action interrupted|Motor owner expired/u.test(String((error as Error)?.message))) throw error; }
+      try { await motor.equip(weapon, 'hand'); noteSwap(bot); } catch (error) { if (/Action interrupted|Motor owner expired/u.test(String((error as Error)?.message))) throw error; }
     }
     const guarded = stand.target.name !== 'creeper';
     const endGuard = guarded ? beginEngagement(bot, [String(stand.target.name ?? '')]) : () => {};
@@ -1889,7 +2021,7 @@ export async function runLastStand(bot: FloorBody, port: FloorBody, stand: LastS
         const live = Object.values(bot.entities ?? {}).find(entity => entity === stand.target || (entity?.id !== undefined && entity.id === stand.target.id));
         if (!live || !bot.entity || live.position.distanceTo(bot.entity.position) > LAST_STAND_RANGE + 1) break;
         try { await motor.lookAt?.(live.position.offset(0, 1, 0), true); } catch (error) { if (/Action interrupted|Motor owner expired/u.test(String((error as Error)?.message))) throw error; }
-        motor.attack(live); blows++;
+        await strikeNoSweep(bot, motor, stand.weapon, live); blows++;
         if (blow < LAST_STAND_HITS - 1) await abortableDelay(port, LAST_STAND_HIT_GAP_MS);
         if (actionSignal(port as never)?.aborted) break;
       }
@@ -2730,6 +2862,42 @@ function wayWordsOf(from: { x: number; z: number }, to: { x: number; z: number }
 }
 
 /**
+ * 11/30 (the 11/29 death at a ring of lava: six bites in 5.6 s by silverfish, each a push of about half a block, east, and the reflex at a rim chose nothing): the pushes the body took
+ * toward the voids of its rim. The blocks between the body and the nearest void edge, and how many of the last throws (knockBrace's `pushes`) went toward the voids, newest first, without a
+ * throw that went the other way between.
+ */
+export const RIM_MARGIN_STEP = 1.0;
+export const RIM_PUSHES_STEP = 2;
+const RIM_PUSH_WINDOW_MS = 6000;
+function rimMargin(body: { x: number; z: number }, feet: { x: number; z: number }, footing: Footing): number {
+  let least = Infinity;
+  for (const side of footing.sides) {
+    const x0 = feet.x + side.dx, z0 = feet.z + side.dz;
+    const gapX = body.x < x0 ? x0 - body.x : body.x > x0 + 1 ? body.x - (x0 + 1) : 0;
+    const gapZ = body.z < z0 ? z0 - body.z : body.z > z0 + 1 ? body.z - (z0 + 1) : 0;
+    least = Math.min(least, Math.hypot(gapX, gapZ));
+  }
+  return least;
+}
+function outwardPushes(bot: FloorBody, body: { x: number; z: number }, feet: { x: number; z: number }, footing: Footing, now = Date.now()): number {
+  const pushes = ((bot as { knockBrace?: { pushes?: Array<{ at: number; x: number; z: number }> } }).knockBrace?.pushes ?? []).filter(push => now - push.at <= RIM_PUSH_WINDOW_MS);
+  if (!pushes.length || !footing.sides.length) return 0;
+  let n = 0;
+  for (let i = pushes.length - 1; i >= 0; i--) {
+    // Toward a void: the push has a positive part along the way from the body to the centre of one of the voids.
+    const toward = footing.sides.some(side => {
+      const dx = feet.x + side.dx + 0.5 - body.x, dz = feet.z + side.dz + 0.5 - body.z, length = Math.hypot(dx, dz) || 1;
+      return (pushes[i].x * dx + pushes[i].z * dz) / length > 0.3;
+    });
+    if (!toward) break;
+    n++;
+  }
+  return n;
+}
+/** The weak melee kinds a blade answers at a rim (a silverfish bite is a push, two blows kill it): a rim is not a reason to stand and be bitten. */
+const RIM_WEAK = new Set(['silverfish', 'endermite', 'zombie', 'husk', 'drowned', 'zombie_villager', 'cave_spider', 'spider']);
+
+/**
  * The melee hand now, or null with the facts of why none: `quiet` is true when no rim, recent hit, chase or heavy/group threat needs a hand.
  * `hands` is how many the episode has made (the second block goes over the first); `beingHit` is a body on a floor that was hurt just now;
  * `holdingBack` is a group still on the body whose last hand was a blow back during which the body took no damage (the blows are what is working:
@@ -2766,7 +2934,7 @@ export function meleeChoice(bot: FloorBody, threats: MeleeThreat[], options: { h
   const why: string[] = [];
   const items = bot.inventory?.items() ?? [];
   /** A block in the cell toward the enemy (over the first one when it is in): the hand, or null with the why pushed. */
-  const blockBetween = (sealBoth = false): MeleeHand | null => {
+  const blockBetweenRaw = (sealBoth = false): MeleeHand | null => {
     const block = items.filter(item => isPillarBlock(item.name)).sort((a, b) => ((b as { count?: number }).count ?? 1) - ((a as { count?: number }).count ?? 1))[0];
     if (!block) { why.push('置くブロックを持っていない'); return null; }
     const ex = threats[0].entity.position.x - (feet.x + 0.5), ez = threats[0].entity.position.z - (feet.z + 0.5);
@@ -2802,6 +2970,15 @@ export function meleeChoice(bot: FloorBody, threats: MeleeThreat[], options: { h
     why.push(lowSolid ? '敵との間は既に塞がっている' : `敵との間の ${cellWords({ x, y: low, z })} に置けない`);
     return null;
   };
+  // 11/30: no block in the column of a silverfish spawner, over it too (the 11/29 run: the block between was laid on the spawner and the dig then struck that block instead).
+  const blockBetween = (sealBoth = false): MeleeHand | null => {
+    const hand = blockBetweenRaw(sealBoth);
+    if (!hand || hand.kind !== 'block') return hand;
+    let spawner: ReturnType<typeof silverfishSpawnerNear> = null;
+    try { spawner = inOverworld(bot as never) ? silverfishSpawnerNear(bot as never, 16) : null; } catch { spawner = null; }
+    if (spawner && [hand.cell, hand.upper, ...(hand.cells ?? [])].some(cell => !!cell && cell.x === spawner!.x && cell.z === spawner!.z)) { why.push('銀魚のスポナーと同じ列（真上も）には置かない'); return null; }
+    return hand;
+  };
   // end1108h21: a blaze at contact flies: a step does not leave it and a block at the feet does not stop it. Two blows with the blade (it has
   // 20 health) are the hand, at a rim too, while the health holds over MELEE_HIT_HEALTH and the shield can be raised (as every counter).
   const contactShooter = threats.find(({ entity }) => CONTACT_SHOOTERS[String(entity.name ?? '').toLowerCase()] !== undefined);
@@ -2815,12 +2992,25 @@ export function meleeChoice(bot: FloorBody, threats: MeleeThreat[], options: { h
     }
   }
   if (rim) {
+    // 11/30 (1): less than a block to the edge and pushed toward it twice in a row: back inward on the ground, one step, before anything else (a blow or a block does not undo the pushes).
+    if (rimMargin(body, feet, here) < RIM_MARGIN_STEP && outwardPushes(bot, body, feet, here) >= RIM_PUSHES_STEP) {
+      const inward = steps.filter(step => step.cell.y === feet.y && step.footing.count <= here.count && rimMargin({ x: step.cell.x + 0.5, z: step.cell.z + 0.5 }, step.cell, step.footing) > rimMargin(body, feet, here) + 0.4)
+        .sort((a, b) => rimMargin({ x: b.cell.x + 0.5, z: b.cell.z + 0.5 }, b.cell, b.footing) - rimMargin({ x: a.cell.x + 0.5, z: a.cell.z + 0.5 }, a.cell, a.footing))[0];
+      if (inward) return { hand: stepHand(inward, '縁から外へ押され続けたので内側へ戻る'), why: '', footing: here, quiet: false };
+    }
     // (a) away from the drop: a cell with fewer open-over-air cells round it.
     const fewer = steps.filter(step => step.footing.count < here.count && step.gain >= -0.5).sort(order)[0];
     if (fewer) return { hand: stepHand(fewer, '空所から離れる向きへ'), why: '', footing: here, quiet: false };
     // (b) a block in the cell toward the enemy (over the first one when it is in).
     const placed = blockBetween();
     if (placed) return { hand: placed, why: '', footing: here, quiet: false };
+    // 11/30 (2): no step off the rim and no block between (a silverfish at the feet leaves neither): with only weak melee enemies near (silverfish, zombies ...), a blow back with the blade, while the health holds and the blow is in reach.
+    const weakOnly = threats.every(({ entity }) => RIM_WEAK.has(String(entity.name ?? '').toLowerCase()));
+    const rimBlade = weakOnly ? bestBlade(items) : null;
+    if (rimBlade && (bot.health ?? 20) > MELEE_HIT_HEALTH) {
+      const reached = threats.find(({ entity }) => { try { return inReachOfBlow(bot, entity); } catch { return false; } });
+      if (reached) return { hand: { kind: 'hit', target: reached.entity, weapon: rimBlade, detail: `縁で ${reached.entity.name} に ${rimBlade.name} で打ち返す`, ...(hasMeleeShield(bot) ? {} : { bare: true }), crowd: true }, why: '', footing: here, quiet: false };
+    }
   } else {
     // run62 #5: only one ordinary melee enemy can be countered, and only behind a shield. A group or heavy enemy gets a two-high barrier,
     // then one shielded step back, then a three-block pillar; these are bounded safety hands, not a fight chosen by the body.
@@ -3079,8 +3269,10 @@ function abortableDelay(port: unknown, ms: number): Promise<void> {
 }
 async function runHit(bot: FloorBody, port: FloorBody, hand: Extract<MeleeHand, { kind: 'hit' }>): Promise<{ success: boolean; result: string }> {
   const motor = port as any, raw = bot as any, target = hand.target, weapon = sweepFreeWeapon(bot, hand.weapon, bot.inventory?.items() ?? [], hand.target);
+  // The weapon the next blow is struck with, and so whose wait it is (a swap starts the wait again inside the blow).
+  const nextBlowWeapon = (live: FloorEntity | undefined): string => (live ? strikeWeaponFor(bot, hand.weapon, live, bot).name : String(bot.heldItem?.name ?? weapon.name));
   if (bot.heldItem?.name !== weapon.name) {
-    try { await motor.equip(weapon, 'hand'); } catch (error) { rethrowIfTaken(error); }
+    try { await motor.equip(weapon, 'hand'); noteSwap(bot); } catch (error) { rethrowIfTaken(error); }
   }
   let swung = 0, landed = 0, dead = false, stopped = '';
   const onHurt = (entity: any) => { if (entity?.id === target.id) landed++; };
@@ -3098,7 +3290,7 @@ async function runHit(bot: FloorBody, port: FloorBody, hand: Extract<MeleeHand, 
     for (let blow = 0; !stopped && blow < MELEE_BLOWS_PER_HAND && !dead; blow++) {
       // Run 45 (+929: seven blows at a zombie, every other one 0.14 to 0.2 s after the one before, the first of the next hand; a blow before the
       // weapon is ready deals a fifth of its damage): the weapon's own wait is kept from the last blow, whichever hand struck it.
-      const readyUntil = Math.min(Date.now() + 1_000, (raw.meleeBlowAt ?? 0) + bladeWaitMs(weapon.name));
+      const readyUntil = Math.min(Date.now() + 1_000, blowReadyAt(bot, nextBlowWeapon(find())));
       while (Date.now() < readyUntil && !actionSignal(motor)?.aborted) {
         const refusal = refusedNow();
         if (refusal) { stopped = refusal; break; }
@@ -3117,7 +3309,7 @@ async function runHit(bot: FloorBody, port: FloorBody, hand: Extract<MeleeHand, 
       try { reachable = inReachOfBlow(bot, live); } catch { reachable = false; }
       if (!reachable) { stopped = '届かない所へ離れた'; break; }
       try { await motor.lookAt?.(live.position.offset(0, (live.height ?? 1.8) * 0.6, 0), true); } catch (error) { rethrowIfTaken(error); }
-      motor.attack(live); swung++; raw.meleeBlowAt = Date.now();
+      await strikeNoSweep(bot, motor, hand.weapon, live); swung++;
       // A moment for the hurt that answers it (the wait for the weapon is at the next blow).
       await abortableDelay(motor, 120);
       if (actionSignal(motor)?.aborted) { stopped = '止められた'; break; }
@@ -3193,6 +3385,8 @@ export interface EngageRead {
   inRule: boolean;
   /** Why it does not hold (empty when it does). */
   why: string;
+  /** 11/30: set when the counts allow the fight but it cannot be won (combat/fightOdds): the rule does not hold (`why` says it), told after the rim checks. */
+  losing?: string;
 }
 
 /** Whether this entity is hostile to the body now (after it): by kind, or for a neutral kind by a blow it struck or the anger it shows. */
@@ -3222,6 +3416,8 @@ export function engageRead(bot: FloorBody, state: FloorState | undefined, t = Da
     const distance = entity.position.distanceTo(at);
     if (distance > ENGAGE_WIDE_M || !engageHostile(bot, state, entity, t)) continue;
     const name = String(entity.name ?? '').toLowerCase();
+    // The kinds the head's fight names are the head's: not counted among the enemies the rule weighs (a hunted enderman is not a reason for the body to judge the fight lost).
+    if (headFightsKind(bot, name)) continue;
     if (NO_ENGAGE.has(name)) { boss ||= name; continue; }
     within.push({ entity, distance });
   }
@@ -3239,8 +3435,29 @@ export function engageRead(bot: FloorBody, state: FloorState | undefined, t = Da
   });
   const near = open.filter(threat => threat.distance <= ENGAGE_NEAR_M);
   const n4 = near.length, n8 = open.length;
-  const why = boss ? `${boss} が近い` : n4 === 0 ? '4m内に敵が居ない' : n4 > ENGAGE_MAX_NEAR ? `4m内の敵が${n4}体（${ENGAGE_MAX_NEAR}体まで）` : n8 > ENGAGE_MAX_WIDE ? `8m内の敵が${n8}体（${ENGAGE_MAX_WIDE}体まで）` : '';
-  return { near, n4, n8, inRule: why === '', why };
+  const counted = boss || n4 === 0 || n4 > ENGAGE_MAX_NEAR || n8 > ENGAGE_MAX_WIDE;
+  const losing = counted ? '' : losingFight(bot, near);
+  const why = boss ? `${boss} が近い` : n4 === 0 ? '4m内に敵が居ない' : n4 > ENGAGE_MAX_NEAR ? `4m内の敵が${n4}体（${ENGAGE_MAX_NEAR}体まで）` : n8 > ENGAGE_MAX_WIDE ? `8m内の敵が${n8}体（${ENGAGE_MAX_WIDE}体まで）` : losing;
+  return { near, n4, n8, inRule: why === '', why, ...(losing && why === losing ? { losing } : {}) };
+}
+
+/**
+ * 11/30: the count rule says a fight may be taken on; this says whether it can be won (combat/fightOdds: the seconds to kill them all against the damage they deal meanwhile, from their
+ * health, the weapon, the armour, the difficulty and the body's health). The words of why not, or '' when it can (or when the enemies cannot be read).
+ */
+export function losingFight(bot: FloorBody, enemies: MeleeThreat[], bareHandsToo = false): string {
+  try {
+    const items = bot.inventory?.items() ?? [];
+    const best = bestMeleeWeapon(items);
+    // No weapon carried: the rule's other answer (nothing to strike with) stands; the odds are for a body with a weapon (a pickup's walk asks with bare hands too).
+    if (!best && !bareHandsToo) return '';
+    // F4: the weapon that is really swung (an axe in the Nether, or where a calm creature stands near the nearest enemy), with its own wait, not the best sword.
+    const weapon = best && enemies.length ? sweepFreeWeapon(bot, best, items, enemies[0].entity) ?? best : best;
+    const odds = fightOdds({ health: bot.health ?? 20, armourPoints: armourWorn(bot as never).points, weapon: weapon?.name, difficulty: (bot as { game?: { difficulty?: string | number } }).game?.difficulty,
+      enemies: enemies.map(({ entity }) => ({ name: String(entity.name ?? '').toLowerCase(), health: entityHealth(bot as never, entity as never) })) });
+    if (odds.winnable) return '';
+    return `勝てない見込み（全部倒すのに約${Math.round(odds.killSeconds)}秒かかり、その間に約${Math.round(odds.expectedLoss)}の体力を失う。今の体力は${Math.round(bot.health ?? 20)}）`;
+  } catch { return ''; }
 }
 
 /** How a creeper is fought: with the shield up for its blast, by a blow and away (the retreat takes the body when it swells), or not at all (low health, no shield). */
@@ -3281,8 +3498,10 @@ export function engageChoice(bot: FloorBody, read: EngageRead, recheck?: () => E
  */
 async function runEngage(bot: FloorBody, port: FloorBody, hand: Extract<MeleeHand, { kind: 'engage' }>): Promise<{ success: boolean; result: string }> {
   const motor = port as any, raw = bot as any, weapon = sweepFreeWeapon(bot, hand.weapon, bot.inventory?.items() ?? [], hand.target);
+  // The weapon the next blow is struck with, and so whose wait it is (a swap starts the wait again inside the blow).
+  const nextBlowWeapon = (live: FloorEntity | undefined): string => (live ? strikeWeaponFor(bot, hand.weapon, live, bot).name : String(bot.heldItem?.name ?? weapon.name));
   if (bot.heldItem?.name !== weapon.name) {
-    try { await motor.equip(weapon, 'hand'); } catch (error) { rethrowIfTaken(error); }
+    try { await motor.equip(weapon, 'hand'); noteSwap(bot); } catch (error) { rethrowIfTaken(error); }
   }
   let target = hand.target;
   const liveOf = (entity: FloorEntity) => Object.values(bot.entities ?? {}).find(other => other === entity || (other?.id !== undefined && other.id === entity.id));
@@ -3350,7 +3569,7 @@ async function runEngage(bot: FloorBody, port: FloorBody, hand: Extract<MeleeHan
         continue;
       }
       try { releaseKeys(motor); } catch { /* a stronger owner holds the keys */ }
-      const readyUntil = Math.min(Date.now() + 1_000, (raw.meleeBlowAt ?? 0) + bladeWaitMs(weapon.name));
+      const readyUntil = Math.min(Date.now() + 1_000, blowReadyAt(bot, nextBlowWeapon(liveOf(target))));
       while (Date.now() < readyUntil && !actionSignal(motor)?.aborted) await abortableDelay(motor, Math.min(50, readyUntil - Date.now()));
       if (actionSignal(motor)?.aborted) { stopped = '止められた'; break; }
       live = liveOf(target);
@@ -3358,7 +3577,7 @@ async function runEngage(bot: FloorBody, port: FloorBody, hand: Extract<MeleeHan
       try { reachable = inReachOfBlow(bot, live); } catch { reachable = false; }
       if (!reachable) continue;
       try { await motor.lookAt?.(live.position.offset(0, (live.height ?? 1.8) * 0.6, 0), true); } catch (error) { rethrowIfTaken(error); }
-      motor.attack(live); swung++; raw.meleeBlowAt = Date.now();
+      await strikeNoSweep(bot, motor, hand.weapon, live); swung++;
       if (live.id !== undefined) struck.add(live.id);
       await abortableDelay(motor, 120);
       if (actionSignal(motor)?.aborted) { stopped = '止められた'; break; }
@@ -3463,7 +3682,7 @@ export function installFloorReflexes(bot: FloorBody, config: FloorConfig = floor
   const lastStand = (cause: 'low-health' | 'creeper'): boolean => {
     // r6 (run 29): the planner's act is laying blocks (place, pillarUp): the low-health stand does not cut it. Three hands that closed the
     // shaft over the head were cut by steps down; the facts are read again when the hand is over (the next refused flee).
-    if (cause === 'low-health' && LAYING_HANDS.has(String((bot as { actHandNow?: string }).actHandNow ?? ''))) return false;
+    if (cause === 'low-health' && layingNow(bot)) return false;
     let stand: LastStand | null = null;
     try {
       stand = !hasActiveSafetyLease(bot) && !escapeRunning(bot) && (bot.health ?? 20) > 0 && now() - (state.lastStandAt ?? -Infinity) >= LAST_STAND_GAP_MS
@@ -3502,10 +3721,10 @@ export function installFloorReflexes(bot: FloorBody, config: FloorConfig = floor
     if (!burning && !(episode && falling) && !mayBeShot) return false;
     if (t < (state.coverNextAt ?? 0)) return false;
     if (hasActiveSafetyLease(bot) || escapeRunning(bot) || bot.lavaReflex?.engaged === true || bot.breathingReflex?.engaged === true) return false;
-    if (LAYING_HANDS.has(String((bot as { actHandNow?: string }).actHandNow ?? ''))) return false;
+    if (layingNow(bot)) return false;
     const body = bot.entity; if (!body) return false;
     // run62 #9: 頭の戦いの間も cover は動く。外すのは、頭が戦うと選んだ種類の射手だけ（体力が逃走の境より上か、戦いの印がある間：ブレイズ狩りの退きは fight の手が持つ）。
-    const fought = health > FLEE_HEALTH || isHeadCombatActive(bot) ? (name: string) => engagedWithAny(bot, [name], { exceptAccepted: true }) : undefined;
+    const fought = (name: string) => headFightsKind(bot, name) || ((health > FLEE_HEALTH || isHeadCombatActive(bot)) && engagedWithAny(bot, [name], { exceptAccepted: true }));
     let shot: { hits: number; shooters: CoverShooter[]; biggest: number } | null = null;
     if (mayBeShot) {
       try {
@@ -3625,11 +3844,11 @@ export function installFloorReflexes(bot: FloorBody, config: FloorConfig = floor
     if (health <= 0) return false;
     if (t < (state.meleeNextAt ?? 0)) return false;
     if (hasActiveSafetyLease(bot) || escapeRunning(bot) || bot.lavaReflex?.engaged === true || bot.breathingReflex?.engaged === true) return false;
-    if (LAYING_HANDS.has(String((bot as { actHandNow?: string }).actHandNow ?? ''))) return false;
+    if (layingNow(bot)) return false;
     state.meleeNextAt = t + MELEE_GAP_MS;
     const body = bot.entity; if (!body) return false;
     // The cheap looks first: an enemy within reach of a blow, then a rim or a hurt just now on a floor (the enemies' exposure is read after).
-    const fought = health > FLEE_HEALTH ? (name: string) => engagedWithAny(bot, [name], { exceptAccepted: true }) : undefined;
+    const fought = (name: string) => headFightsKind(bot, name) || (health > FLEE_HEALTH && engagedWithAny(bot, [name], { exceptAccepted: true }));
     let candidates: MeleeThreat[] = [];
     try { candidates = meleeCandidatesInRange(bot, MELEE_BARRIER_PREP_RANGE, fought); } catch { return false; }
     if (!candidates.length) return false;
@@ -3735,7 +3954,7 @@ export function installFloorReflexes(bot: FloorBody, config: FloorConfig = floor
     const t = now(), health = bot.health ?? 20;
     if (health <= 0 || t < (state.engageNextAt ?? 0)) return false;
     if (hasActiveSafetyLease(bot) || escapeRunning(bot) || bot.lavaReflex?.engaged === true || bot.breathingReflex?.engaged === true) return false;
-    if (LAYING_HANDS.has(String((bot as { actHandNow?: string }).actHandNow ?? ''))) return false;
+    if (layingNow(bot)) return false;
     if (isHeadCombatRunning(bot)) return false;
     const body = bot.entity; if (!body) return false;
     state.engageNextAt = t + ENGAGE_GAP_MS;
@@ -3755,16 +3974,26 @@ export function installFloorReflexes(bot: FloorBody, config: FloorConfig = floor
       if (ledgered) { try { ledger.end(Object.assign(ledger.begin('melee_none', '', ENGAGE_DETAIL_MAX), { detail: text }), 'failed'); } catch { /* a report */ } }
     };
     // Outside the rule the old logic decides: at the flee's health it runs (the flee's own entry carries the counts), above it the guarded hands (or nothing) as before.
-    const outside = (why: string, byCounts = false) => told(health <= FLEE_HEALTH ? 'flee' : 'skip', why, byCounts && health > FLEE_HEALTH);
-    if (!read.inRule) { outside(read.why, true); return false; }
+    // L6: the line the flee itself starts at (it rose with the fall of health), not the fixed 8: at 9 to 12 the flee runs and the ledger must not say 'skip'.
+    const fleeLine = fleeHealthLimit(bot);
+    const outside = (why: string, byCounts = false) => told(health <= fleeLine ? 'flee' : 'skip', why, byCounts && health > fleeLine);
+    if (!read.inRule && !read.losing) { outside(read.why, true); return false; }
     // At the rim of a drop a blow's knock (or a blow taken) puts the body over it: the rim hands (a step off it, a block between) come first, as before. Run 8 (E8, design-skeleton B3):
     // two skeletons 0.8 to 1.5 m off shot the body five times on a rim and nothing struck back. On a rim (not a bridge, a pillar or beside lava) an enemy already in reach is struck
     // when the push of its blow (from it toward the body, and 45° either side) has no drop; no step toward one is made there.
     let rim: Footing | null = null;
     try { const feetNow = feetCell(bot as never); const footing = feetNow ? footingAt(bodyReader(bot as never), feetNow) : null; if (footing && footing.count > 0) rim = footing; } catch { /* unknown footing: the rule goes on */ }
     if (rim && (rim.bridge || rim.pillar || rim.lava)) { outside('空所の縁に立っている（縁の手が先）'); return false; }
+    // 11/30: the counts allow it but the fight cannot be won: no strike first; the guarded hands (a block between, a step, a pillar) decide, and the ledger says why. After the rim checks, which come first as before.
+    // F5: it is only 'no strike' when the body can actually run (a heading the flee would take). With no way out the enemy is struck first, as before (the 11/29 hoglins did not let the body walk away).
+    if (read.losing) {
+      let canRun = false;
+      // A refusal the flee made a moment ago (no safe way to run) is the same answer: no new look at the ground.
+      if (t >= (state.fleeRefusedUntil ?? 0)) { try { canRun = fleeHeading(bot, read.near.map(({ entity }) => entity.position)) !== null; } catch { canRun = false; } }
+      if (canRun) { outside(read.losing, true); return false; }
+    }
     // A kind the planner is fighting by choice (a fight skill's engagement, not an act's accept) is left to that fight above the flee's health, as the melee hand does.
-    const planned = health > FLEE_HEALTH ? (name: string) => engagedWithAny(bot, [name], { exceptAccepted: true }) : () => false;
+    const planned = (name: string) => headFightsKind(bot, name) || (health > FLEE_HEALTH && engagedWithAny(bot, [name], { exceptAccepted: true }));
     // An enemy a hand just failed to get at (across a gap, in a pit, on a wall) is left alone until it comes in reach or closer: no lease, no cut of the act for it.
     const futile = state.engageFutile;
     if (futile?.size) for (const [id, seen] of futile) if (t - seen.at > ENGAGE_FUTILE_MS) futile.delete(id);
@@ -3836,7 +4065,7 @@ export function installFloorReflexes(bot: FloorBody, config: FloorConfig = floor
   const riseFromCloud = (said: string, t: number): boolean => {
     const { rises, open } = riseBudget(t);
     if (!open) return false;
-    if (LAYING_HANDS.has(String((bot as { actHandNow?: string }).actHandNow ?? ''))) return false;
+    if (layingNow(bot)) return false;
     const way = riseWay();
     if (!way.block) return false;
     const block = way.block;
@@ -4139,6 +4368,79 @@ export function installFloorReflexes(bot: FloorBody, config: FloorConfig = floor
       .finally(() => { fort.running = false; });
     return true;
   };
+  // L3: a give-up is of one life in one world: a death, a new login or a respawn (a dimension change) clears the tries and the waits.
+  try { for (const event of ['death', 'login', 'respawn']) (bot as { on?(event: string, listener: () => void): unknown }).on?.(event, () => { state.spawner = undefined; }); } catch { /* a body without events */ }
+  /** 11/30: the body's break of a silverfish spawner (below) holds: it runs, within its seconds, with health and air as the hold needs (the same rule as `layingNow`). */
+  const spawnerHolds = (t: number): boolean => {
+    const mem = state.spawner;
+    return !!mem?.running && t - mem.since <= BREAK_WALK_MS + SPAWNER_HOLD_MS + 1000 && (bot.health ?? 20) >= SPAWNER_HOLD_HEALTH && (bot.health ?? 20) > fleeHealthLimit(bot) && !bot.entity?.isInLava && !otherEnemyBreaking(bot as never, t);
+  };
+  /**
+   * 11/30, the silverfish spawner of the portal room (the 11/29 End run: the head's hand never reached its block in six tries, and it was minutes after the room was entered): in the overworld, a portal frame
+   * within 16 m, a silverfish spawner within 12 m, health 8 or more and the body on the ground, the body breaks the spawner itself, with no word from the head. The head's act that is running is cut as
+   * by any reflex (and a go is gone on with after, `goResume`). The stand and the walk are chosen by `planStand` (never over the ring of frames, never beside lava). It ends when the spawner is gone,
+   * at 6 s, at under 8 health, or when it was cut three times within the first half second (the reasons then go to the head in the ledger).
+   */
+  const spawnerTick = (): boolean => {
+    if (!config.flee) return false;
+    const mem = state.spawner ??= { running: false, since: 0, nextAt: 0, checkAt: 0, quickCuts: 0, tries: 0 };
+    const t = now(), body = bot.entity;
+    if (mem.running || t < mem.nextAt || t < mem.checkAt || state.busy || !body || (bot.health ?? 0) < SPAWNER_HOLD_HEALTH) return false;
+    mem.checkAt = t + 400;
+    if (hasActiveSafetyLease(bot) || escapeRunning(bot) || bot.lavaReflex?.engaged === true || bot.breathingReflex?.engaged === true || isHeadCombatRunning(bot)) return false;
+    if (SPAWNER_HANDS.has(String((bot as { actHandNow?: string }).actHandNow ?? '')) || fortHolds(t)) return false;
+    let wanted: ReturnType<typeof breakWanted> = null;
+    try { wanted = breakWanted(bot as never, fleeHealthLimit(bot)); } catch { wanted = null; }
+    if (!wanted) return false;
+    const where = `(${wanted.spawner.x},${wanted.spawner.y},${wanted.spawner.z})`;
+    mem.running = true; mem.since = t; mem.tries++;
+    const port = createMotorPort(bot);
+    log.warn(`🕳 ポータル部屋の銀魚のスポナー ${where} を、体が自分で壊しに入る`);
+    const handle = ledger.begin('spawner', `ポータル部屋の銀魚のスポナー ${where} を、頭の返事を待たずに壊しに入った`, 200);
+    const control = new AbortController();
+    const signal = actionSignal(port as never);
+    const relay = () => control.abort(signal?.reason);
+    signal?.addEventListener('abort', relay, { once: true });
+    const limitMs = BREAK_WALK_MS + SPAWNER_HOLD_MS + 500;
+    // F2: the flee's line rose, or another kind of enemy came: the break gives way (it is not counted as given up).
+    const guard = setInterval(() => {
+      if ((bot.health ?? 20) < SPAWNER_HOLD_HEALTH || (bot.health ?? 20) <= fleeHealthLimit(bot) || otherEnemyBreaking(bot as never, now())) { mem.yielded = true; control.abort('yield'); }
+      else if (now() - mem.since > limitMs) control.abort('limit');
+    }, 100);
+    mem.yielded = false;
+    void take('floor-spawner', FLOOR_SPAWNER_PRIORITY, limitMs + 3500, async () => {
+      const { breakSpawner } = await import('./primitives/breakSpawner.js');
+      const here = feetCell(bot as never) ?? { x: 0, y: 0, z: 0 };
+      const outcome = await breakSpawner({ bot: port, stop: control.signal, deadline: Date.now() + limitMs, facing: 'north', base: here } as never, { at: wanted!.spawner, seconds: 6 });
+      return { success: outcome.ok, result: outcome.text };
+    }).then(result => {
+      const done = result as { success?: boolean; failureType?: string; result?: string } | undefined;
+      const cut = done?.failureType === 'interrupted' || control.signal.aborted;
+      const lived = now() - mem.since;
+      if (done?.success) { mem.quickCuts = 0; mem.tries = 0; mem.giveUps = 0; mem.nextAt = now() + 1000; }
+      else if (mem.yielded || (cut && ((bot.health ?? 20) <= fleeHealthLimit(bot) || otherEnemyBreaking(bot as never, now())))) {
+        // Gave way to the flee or to another enemy: not a try that failed, not a cut by the room's own bites. It starts again when the body is calm.
+        mem.tries = Math.max(0, mem.tries - 1); mem.nextAt = now() + 1500;
+      } else {
+        if (cut && lived <= SPAWNER_QUICK_MS) mem.quickCuts++;
+        mem.nextAt = now() + (cut ? 1500 : 3000);
+        if (mem.quickCuts >= SPAWNER_QUICK_CUTS || mem.tries >= SPAWNER_TRIES) {
+          const why = mem.quickCuts >= SPAWNER_QUICK_CUTS
+            ? `銀魚のスポナーを壊しに入ったが、始めてすぐ ${SPAWNER_QUICK_CUTS} 回止められた（近づいた銀魚への反射・体力の低下・別の反射が先に動いた）。体は自分では続けない。先に近くの銀魚を片づけるか体力を戻してから、break_spawner の手でもう一度`
+            : `銀魚のスポナーを ${SPAWNER_TRIES} 回掘ろうとしたが壊れなかった（最後: ${String(done?.result ?? '').slice(0, 80)}）。体は自分では続けない。別の立ち位置か道具を頭が考える`;
+          try { ledger.end(ledger.begin('spawner', why, 200), 'failed'); } catch { /* a report must not change what the reflex did */ }
+          // The second give-up is the last for ten minutes: a break that cannot be made must not cut the head's acts every half minute.
+          mem.giveUps = (mem.giveUps ?? 0) + 1;
+          mem.quickCuts = 0; mem.tries = 0; mem.nextAt = now() + (mem.giveUps >= 2 ? SPAWNER_GIVE_UP_LONG_MS : SPAWNER_GIVE_UP_MS);
+        }
+      }
+      handle.detail = String(done?.result ?? (cut ? 'スポナーを壊す途中で止められた' : 'スポナーを壊せなかった')).slice(0, 200);
+      ledger.end(handle, done?.success ? 'done' : cut ? 'cut' : 'failed');
+    }, () => { ledger.end(handle, 'failed'); mem.nextAt = now() + 3000; })
+      .catch(() => undefined)
+      .finally(() => { clearInterval(guard); signal?.removeEventListener('abort', relay); mem.running = false; });
+    return true;
+  };
   /** Why an enderman became angry, told once in the ledger (plain words) and kept in the black box: its flag turning on, and what the body had done a moment before (looked into its eyes, struck it) or nothing known. */
   const angerWatch = (): void => {
     const body = bot.entity;
@@ -4314,6 +4616,8 @@ export function installFloorReflexes(bot: FloorBody, config: FloorConfig = floor
     if (dragonTick()) return;
     // The pond is the body's: what comes below keeps to it (a hand that walks toward an enemy would take the body out of the water). After the dragon's reflex, which stays over the pond.
     if (fortHolds(now())) return;
+    // 11/30: the body's break of the portal room's silverfish spawner holds the body from the hands below (until it ends, 6 s, or the health is low).
+    if (spawnerHolds(now())) return;
     // 11/29: hurt among enemies, with food to gain: eat now, backing away (`underFireMeal`), before the flee, the melee hand and the last stand each get their turn.
     if (config.eat && mealTick(true)) return;
     // The planner's own fight (combat, combat-engage, attack-nearest, attack-continuously) holds the body: the floor neither runs from it
@@ -4339,6 +4643,8 @@ export function installFloorReflexes(bot: FloorBody, config: FloorConfig = floor
     if (coverTick()) return;
     // The water fort: an angry enderman is near or coming and a bucket of water is carried (owner, 11/29).
     if (fortTick()) return;
+    // 11/30: the portal room's silverfish spawner, by the body itself (no word from the head).
+    if (spawnerTick()) return;
     // Owner decision 11/10: inside the engagement rule the body strikes first, at any health, before the flee and the guarded hands below.
     // 11/29: in a blaze spawner's room from SPAWNER_RETREAT_HEALTH the flee comes first (the strike follows below when the flee does not run).
     if (!spawnerRoom && engageTick()) return;

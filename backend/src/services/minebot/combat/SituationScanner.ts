@@ -132,7 +132,7 @@ export class SituationScanner {
             const distance = this.bot.entity.position.distanceTo(entity.position);
             if (distance > this.config.scanRadius) continue;
 
-            const profile = getMobProfile(name);
+            const profile = getMobProfile(name, (this.bot as { game?: { difficulty?: string | number } }).game?.difficulty);
             const threat = this.calcThreat(profile, distance);
 
             hostiles.push({ entity, name, distance, profile, threat });

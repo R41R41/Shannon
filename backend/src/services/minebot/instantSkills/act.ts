@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { CustomBot, InstantSkill } from '../types.js';
 import { actionSignal, delegateShield, handoverOf, motorOpsOf, nativeActionHost } from '../execution/ActionExecution.js';
-import { isThreat, LAYING_HANDS, reflexHeld, shooterWords, shootersInReach, shootersSeeing } from '../utils/floorReflexes.js';
+import { isThreat, layingNow, reflexHeld, shooterWords, shootersInReach, shootersSeeing } from '../utils/floorReflexes.js';
 import { takeOwnBedBlastDamage } from '../utils/hitRecord.js';
 import { threatExposure } from '../utils/threatExposure.js';
 import { hideoutsFrom } from '../utils/huntCamp.js';
@@ -49,6 +49,8 @@ import { fireSleepDue, sleep } from '../utils/primitives/sleep.js';
 import { bedBurst } from '../utils/primitives/bedBurst.js';
 import { BED_RESERVE_DEFAULTS } from '../utils/bedBurst.js';
 import { bedReserve, cancelBedReserve } from '../utils/primitives/bedReserve.js';
+import { breakSpawner } from '../utils/primitives/breakSpawner.js';
+import { mayBreakSpawner, silverfishSpawnerNear } from '../utils/spawnerBreak.js';
 import { steadyBeforeHand } from '../utils/primitives/footing.js';
 import { furnacesDueByNow } from '../utils/furnaceDone.js';
 import { handProblem } from '../utils/actHandRules.js';
@@ -78,7 +80,7 @@ const Pos = z.object({ x: z.number().optional(), y: z.number().optional(), z: z.
   front: z.number().optional(), right: z.number().optional(), up: z.number().optional() }).strict();
 const ItemCount = z.object({ item: z.string(), count: z.number().optional() }).strict();
 export const HAND_KINDS = ['walk', 'go', 'dig', 'place', 'pillarUp', 'use', 'look', 'jump', 'sneak', 'equip', 'craft', 'furnace', 'chest',
-  'attack', 'shoot', 'eat', 'drop', 'pickup', 'wait', 'obsidian', 'portal', 'fight', 'mine', 'make', 'smelt', 'vertical', 'fill', 'bed_burst', 'bed_reserve', 'sleep', 'hunt', 'tidy'] as const;
+  'attack', 'shoot', 'eat', 'drop', 'pickup', 'wait', 'obsidian', 'portal', 'fight', 'mine', 'make', 'smelt', 'vertical', 'fill', 'bed_burst', 'bed_reserve', 'break_spawner', 'sleep', 'hunt', 'tidy'] as const;
 const Face = z.enum(['up', 'down', 'north', 'south', 'east', 'west']);
 /** One hand: every field of the head's ActHand (the body takes whatever the head's schema takes), and a few more it can read. */
 const Hand = z.object({
@@ -186,13 +188,14 @@ export function handContinuesOnFail(hand: Pick<ActHand, 'do' | 'onFail'>): boole
 /** Reflex kinds in the ledger that do not stop an act: the shield and the fireball struck back are part of a fight (the contract's 1.4); the budget is a notice. */
 const LEDGER_QUIET = new Set(['shield', 'fireball', 'budget', 'magma', 'pickup', 'armor', 'cover_none', 'melee_none', 'anger']);
 const REFLEX_NAMES: Record<string, string> = { 'floor-eat': '食事（飢え・瀕死）', 'floor-retreat': '退避（点火したクリーパー・矢）', 'floor-dragon': '竜の息・火の玉・止まり木の体から離れる（エンド）', 'floor-flee': '低体力の逃走', 'floor-last-stand': '逃げ道が無い時の最後の手', 'floor-cover': '燃えて射手から見えている時に射線を切る', 'floor-melee': '近接の敵が近い時の最小の 1 手（打ち返す・間にブロック・2 段上がる・空所の縁から離れる）',
-  'floor-shelter': '逃げ道が無い時の囲い', 'auto-swim': '泳ぎ（呼吸）', 'constant:auto-swim': '泳ぎ（呼吸）', 'lava-escape': '溶岩からの脱出', 'floor-armor': '防具' };
+  'floor-spawner': '近くの銀魚のスポナーを体が先に壊しに入った（部屋に着いたので、頭の返事を待たず自動で。壊し終わると、止められた手は続きから走る）', 'floor-shelter': '逃げ道が無い時の囲い', 'auto-swim': '泳ぎ（呼吸）', 'constant:auto-swim': '泳ぎ（呼吸）', 'lava-escape': '溶岩からの脱出', 'floor-armor': '防具' };
 const reflexName = (reason: unknown) => { const text = String(reason ?? ''); return REFLEX_NAMES[text] ?? REFLEX_NAMES[text.replace(/^constant:/u, '')] ?? text; };
 
 /** The body's own words for the tool (the head shows its own definition: minecraftActContract.ts ACT_DESCRIPTION). */
 const DESCRIPTION = '体に小さな手を最大12個まとめて頼む。体は順に動かし、手ごとに思ったとおりか確かめ、外れたら（失敗・反射・stopIf・満杯）そこで止めて、'
   + '手ごとの1行（止まりは閉じた語・場所・そのマスの今の中身）と新しい地図を JSON で返す。体は回り道・置き場所・道具作り・片づけ・夜の睡眠・戦うかどうかを決めない。'
-  + '手: walk / go / dig / place / pillarUp / use / look / jump / sneak / equip / craft / furnace / chest / attack / shoot / eat / drop / pickup / wait / obsidian / portal / fight / mine / make / smelt / vertical / sleep / hunt / tidy。'
+  + '手: walk / go / dig / place / pillarUp / use / look / jump / sneak / equip / craft / furnace / chest / attack / shoot / eat / drop / pickup / wait / obsidian / portal / fight / mine / make / smelt / vertical / sleep / hunt / tidy / break_spawner。'
+  + 'break_spawner(at:[スポナーのマス] 省略すると12ブロック以内の一番近い銀魚のスポナー,seconds:1〜6 省略6、掘る秒。歩く分は別で、素手だと約7.5秒かかるのでピッケルを持つ) はポータル部屋の銀魚のスポナーを体が壊す。種類が銀魚と読めたスポナーだけ（ブレイズなどのスポナーは、壊すとブレイズロッドが取れなくなるので壊さない）。体が立ち位置（枠の輪の上や溶岩の隣を避けた、スポナーから3.5ブロック以内で見える所）を選んで歩き、足が地面についてから掘り、壊れたか確かめる。壊す間は近接の反射が新しい動きを始めない（体力が逃げ始める線8〜12以下・溶岩・窒息・火・銀魚以外の敵が近い時を除く）。すでに壊れていれば、すぐ済む。体は部屋に着くと、頭の返事を待たず自分でも壊しに入る。壊した後も石レンガから銀魚は出る。'
   + 'bed_burst(at:[foot,head],target:#id,count:1〜5,seconds:1〜60) は頭が施工し選んだ配置で、今のphase2→3進入またはphase3内に短く設置起爆し、竜が座った直後（phase5〜7、頭が向きを変え終えるまでの数秒）も同じ立場から続ける。次の着地は待たず、配置・移動・退避・剣切替は別の手。rel:true・repeat併用不可。爆発確認数を返し、使用だけで討伐としない。'
   + 'bed_reserve(count:1〜10 省略5,seconds:10〜150 省略120) はベッド爆破の予約。頭は座標を渡さず、使うと決めて任せる。体は予約の間ずっと竜の降りる進入（phase2）を見張り、降り始めたら自分で配置を読み、立ち位置まで間に合うか・着地した竜の翼や首が届く所を通らないかを数え、行けるなら歩いて黒曜石の遮蔽を置きベッドを撃ち、待っていた所へ戻る。間に合わない降下は見送って次を待つ。撃った回数・見送った理由・竜の体力の減りを返す。on:false で予約を取り消す。repeat併用不可。'
   + 'vertical: 縦に長く下る・上る。dir(down/up)・shape(stairs=階段 toward 必須 / shaft=真下の縦穴 down だけ / pillar=足の下に置いて真上 up だけ)・toY(足の y)・canDig(必須)・maxDig・canPlace・maxPlace・liquid(stop/seal/seal_water)・range・seconds。体は道探しをせず一段ずつ掘る・置く・歩くだけで、止まる時は「vertical 止まった <code>」の行と進んだ段数を返す。'
@@ -379,6 +382,7 @@ async function runHand(ctx: StepContext, hand: ActHand, earlier: readonly ActHan
     case 'use': return use(ctx, { item: hand.item, at: one, against: hand.face, entity: target !== undefined ? String(target) : undefined, count: hand.count });
     case 'bed_burst': return bedBurst(ctx, { at: cells, target: String(hand.target), count: hand.count!, seconds: hand.seconds! });
     case 'bed_reserve': return hand.on === false ? cancelBedReserve(bot) : bedReserve(ctx, { count: hand.count ?? BED_RESERVE_DEFAULTS.count, seconds: hand.seconds ?? BED_RESERVE_DEFAULTS.seconds });
+    case 'break_spawner': return breakSpawner(ctx, { at: cells?.[0], seconds: hand.seconds });
     case 'look': {
       const to = hand.to ? cellOf(ctx, hand, hand.to) : null;
       // The contract's pitch is the game's (-90 up, 90 down); look takes it up positive.
@@ -673,7 +677,7 @@ export async function runAct(bot: any, hands: ActHand[], stopIf?: ActStopIf, fac
       // r6 (run 29): a reflex's note does not stop a hand that is laying blocks (it may be what walls the threat off); the act stops when
       // that hand is over. A reflex that takes the body still cuts it at once (its lease aborts the action: onCut).
       // bed_reserve (11/28): a reflex's note alone does not end the booking (a reflex that takes the body cuts the act through its lease, and the booking waits for it: bedReserve, NativeCommonFcaBody).
-      if (entries.length && handNow?.do !== 'fill' && handNow?.do !== 'bed_reserve' && !LAYING_HANDS.has(String(host.actHandNow ?? ''))) return stopWith(entries.map(entry => entry.detail).join('、'), 'reflex');
+      if (entries.length && handNow?.do !== 'fill' && handNow?.do !== 'bed_reserve' && !layingNow(bot)) return stopWith(entries.map(entry => entry.detail).join('、'), 'reflex');
       // An accepted kind is not counted (the contract's 1.4): the act is there to fight it.
       const near = typeof stopIf?.hostileWithin === 'number' ? (Object.values(bot.entities ?? {}) as any[]).filter(entity => entity?.position && entity !== bot.entity
         && !accepted.has(String(entity.name ?? '').toLowerCase()) && entity.position.distanceTo(bot.entity.position) <= stopIf.hostileWithin! && isThreat(bot, entity) && !sealed(entity)) : [];
@@ -805,6 +809,15 @@ export async function runAct(bot: any, hands: ActHand[], stopIf?: ActStopIf, fac
       let opsBefore = motorOpsOf(bot);
       let outcome: StepOutcome;
       host.actHandNow = hand.do; handNow = hand;
+      // 11/30: a dig of a spawner's cell, or of a cell within 4 m of a silverfish spawner (the blocks in front of it are dug first), is a spawner hand: a reflex starts no new hand while it runs (floorReflexes layingNow).
+      if (hand.do === 'break_spawner') (host as { spawnerHandAt?: number }).spawnerHandAt = Date.now();
+      if (hand.do === 'dig') {
+        try {
+          const dug = cellsOf(ctx, hand, hand.at) ?? [];
+          const near = silverfishSpawnerNear(bot as never, 10);
+          if (dug.some(cell => (blockAt(bot, cell)?.name === 'spawner' && mayBreakSpawner(bot as never, cell)) || (near && Math.hypot(cell.x - near.x, cell.y - near.y, cell.z - near.z) <= 4))) { host.actHandNow = 'dig-spawner'; (host as { spawnerHandAt?: number }).spawnerHandAt = Date.now(); }
+        } catch { /* the cells are read again by the dig */ }
+      }
       fallStops = hand.do === 'go' ? Math.max(4, (hand.maxDrop ?? 3) + 1) : 4;
       const dugBefore = hand.do === 'dig' ? (cellsOf(ctx, hand, hand.at) ?? []).map(cell => ({ cell, name: String(blockAt(bot, cell)?.name ?? '') })) : [];
       // A fight hand is a fight the planner chose against its target's kind, in either stance: for the length of the hand the kind counts as accepted

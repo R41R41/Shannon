@@ -8,6 +8,7 @@ import { PROTECTED_UTILITY_BLOCKS } from '../constants.js';
 import { ensureLineOfSight } from '../utils/blockLineOfSight.js';
 import { assertActionActive, currentAction, reportActionProgress } from '../execution/ActionExecution.js';
 import { eyeCell } from '../utils/bodyPose.js';
+import { leftDropsOf, leftDropsWords } from '../execution/dropDanger.js';
 import { collectDrops, expectedBlockDrops, inventoryCounts, type CollectionPolicy } from '../execution/collectDrops.js';
 import { waitForObservation, type ObservationSource } from '../execution/observedWait.js';
 import { canDigFromHere } from '../utils/blockInteractionReach.js';
@@ -395,13 +396,13 @@ class DigBlockAt extends InstantSkill {
       if (collected.length > 0) {
         return {
           success: true,
-          result: `${blockName}を掘りました。${collected.join(', ')}を回収${warnings}`,
+          result: `${blockName}を掘りました。${collected.join(', ')}を回収${warnings}${leftNote(this.bot)}`,
         };
       }
 
       return {
         success: true,
-        result: `${blockName}を掘りました（ドロップ未回収 — 壁越しまたは消失の可能性）${warnings}`,
+        result: `${blockName}を掘りました（ドロップ未回収 — 壁越しまたは消失の可能性）${warnings}${leftNote(this.bot)}`,
       };
     } catch (error: any) {
       // エラーメッセージを詳細化
@@ -689,3 +690,9 @@ class DigBlockAt extends InstantSkill {
 }
 
 export default DigBlockAt;
+
+/** 11/30: what a pickup that was let go of for danger left on the ground (the places), for the dig's result; empty when nothing was left. */
+function leftNote(bot: object): string {
+  const held = leftDropsOf(bot, 5000);
+  return held && held.drops.length ? `。${leftDropsWords(held)}` : '';
+}

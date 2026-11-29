@@ -169,10 +169,14 @@ describe('the body strikes first', () => {
     laying.bot.emit('physicsTick');
     await idle(50);
     expect(laying.bot.attack).not.toHaveBeenCalled();
+    // 11/30: the rule itself still yields at a rim; with no step off the rim and no block to put between, the melee reflex's own rim hand is a blow back at a weak enemy (it used to stand and be struck).
     const rim = fixture([mob(7, 'zombie')], { rim: true });
     rim.bot.emit('physicsTick');
     await idle(50);
-    expect(rim.bot.attack).not.toHaveBeenCalled();
+    expect(rim.bot.attack).toHaveBeenCalled();
+    await idle(1200);
+    expect(entries(rim.bot).some(entry => entry.kind === 'melee' && /打ち返した/u.test(entry.detail))).toBe(true);
+    expect(entries(rim.bot).some(entry => /decision=fight/u.test(entry.detail))).toBe(false);
   });
 
   it('yields to a fight the planner has chosen above the flee\'s health (an engagement that is not an accept)', async () => {

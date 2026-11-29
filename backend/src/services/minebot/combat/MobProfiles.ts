@@ -62,14 +62,36 @@ export const MOB_PROFILES: Record<string, MobProfile> = {
     ender_dragon:      { damage: 10, speed: 0.5,  isRanged: false },
 };
 
+/** Full health of the kinds a melee fight is counted for (the fight odds, combat/fightOdds). Unlisted kinds are read from the entity, or taken as 20. */
+export const MOB_HEALTH: Record<string, number> = {
+    zombie: 20, husk: 20, drowned: 20, zombie_villager: 20, skeleton: 20, stray: 20, wither_skeleton: 20, creeper: 20, spider: 16, cave_spider: 12,
+    blaze: 20, magma_cube: 16, hoglin: 40, zoglin: 40, piglin_brute: 50, piglin: 16, zombified_piglin: 20, enderman: 40, endermite: 8, silverfish: 8,
+    pillager: 24, vindicator: 24, vex: 14, ravager: 100, witch: 26, slime: 16, phantom: 20,
+};
+
+/**
+ * The damage of one blow at a difficulty (the game's own rule for a mob's attack: easy takes half and one more, to at most the full damage; hard takes half as much again).
+ * The table's `damage` is the normal difficulty's. The 11/29 record on easy: a hoglin's blow was 2.5 to 5 (mean 3.9) against the table's 6.
+ */
+export function damageAtDifficulty(damage: number, difficulty?: string | number | null): number {
+    const level = typeof difficulty === 'number' ? ['peaceful', 'easy', 'normal', 'hard'][difficulty] : String(difficulty ?? 'normal').toLowerCase();
+    if (level === 'peaceful') return 0;
+    if (level === 'easy') return Math.min(damage / 2 + 1, damage);
+    if (level === 'hard') return damage * 1.5;
+    return damage;
+}
+
 export const DEFAULT_PROFILE: MobProfile = {
     damage: 3,
     speed: 0.25,
     isRanged: false,
 };
 
-export function getMobProfile(name: string): MobProfile {
-    return MOB_PROFILES[name.toLowerCase()] ?? DEFAULT_PROFILE;
+export function getMobProfile(name: string, difficulty?: string | number | null): MobProfile {
+    const profile = MOB_PROFILES[name.toLowerCase()] ?? DEFAULT_PROFILE;
+    // Creepers and bosses do not follow the mob-attack rule (an explosion, a one-shot): left as they are.
+    if (difficulty === undefined || difficulty === null || profile.explodeRadius || profile.oneShot) return profile;
+    return { ...profile, damage: damageAtDifficulty(profile.damage, difficulty) };
 }
 
 /** 敵対的モブかどうか */
