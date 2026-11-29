@@ -68,6 +68,7 @@ const NO_INCIDENTS: HoldRelease = { done: true, hold: null, unfreeze: null };
 const delay = (milliseconds: number) => new Promise(resolve => setTimeout(resolve, milliseconds));
 /** The floor's action names, as the planner reads them in a receipt. */
 const REFLEX_LABELS: Record<string, string> = { 'floor-eat': '食事', 'floor-armor': '防具の装着', 'floor-retreat': '退避', 'floor-flee': '低体力の逃走', 'floor-last-stand': '逃げ道が無い時の最後の手', 'floor-cover': '燃えて射手から見えている時に射線を切る', 'floor-melee': '近接の敵が近い時の最小の 1 手（打ち返す・間にブロック・2 段上がる・空所の縁から離れる）',
+  'floor-dragon': '竜の息・火の玉・止まり木の体から離れる（エンド）', 'floor-fort': '怒ったエンダーマンに襲われて、水を置いて池の中で戦う', 'floor-spawner': '近くの銀魚のスポナーを体が先に壊しに入った', 'floor-water-hole': '水の穴にはまって動けない時の、体の出方（丸石を 1 個置く・壁を掘る）',
   'auto-swim': '泳ぎ（呼吸の確保）' };
 /** A reflex's action name as the planner reads it: the table, else the name without its `floor-` / `constant:` / `auto-` prefix. */
 function reflexLabel(by: string): string {

@@ -20,6 +20,7 @@ import { dimensionOf, dimensionWords, portalWalks, walk } from '../utils/primiti
 import { dig } from '../utils/primitives/dig.js';
 import { place } from '../utils/primitives/place.js';
 import { carryAway } from '../utils/primitives/stations.js';
+import { makeRoomFor } from '../utils/primitives/packRoom.js';
 import { findEntity, use } from '../utils/primitives/use.js';
 import { craft, nearestTable, tableInReach } from '../utils/primitives/craft.js';
 import { furnace } from '../utils/primitives/furnace.js';
@@ -191,7 +192,7 @@ export function handContinuesOnFail(hand: Pick<ActHand, 'do' | 'onFail'>): boole
 /** Reflex kinds in the ledger that do not stop an act: the shield and the fireball struck back are part of a fight (the contract's 1.4); the budget is a notice. */
 const LEDGER_QUIET = new Set(['shield', 'fireball', 'budget', 'magma', 'pickup', 'armor', 'cover_none', 'melee_none', 'anger']);
 const REFLEX_NAMES: Record<string, string> = { 'floor-eat': '食事（飢え・瀕死）', 'floor-retreat': '退避（点火したクリーパー・矢）', 'floor-dragon': '竜の息・火の玉・止まり木の体から離れる（エンド）', 'floor-flee': '低体力の逃走', 'floor-last-stand': '逃げ道が無い時の最後の手', 'floor-cover': '燃えて射手から見えている時に射線を切る', 'floor-melee': '近接の敵が近い時の最小の 1 手（打ち返す・間にブロック・2 段上がる・空所の縁から離れる）',
-  'floor-spawner': '近くの銀魚のスポナーを体が先に壊しに入った（部屋に着いたので、頭の返事を待たず自動で。壊し終わると、止められた手は続きから走る）', 'floor-shelter': '逃げ道が無い時の囲い', 'auto-swim': '泳ぎ（呼吸）', 'constant:auto-swim': '泳ぎ（呼吸）', 'lava-escape': '溶岩からの脱出', 'floor-armor': '防具' };
+  'floor-spawner': '近くの銀魚のスポナーを体が先に壊しに入った（部屋に着いたので、頭の返事を待たず自動で。壊し終わると、止められた手は続きから走る）', 'floor-shelter': '逃げ道が無い時の囲い', 'auto-swim': '泳ぎ（呼吸）', 'constant:auto-swim': '泳ぎ（呼吸）', 'lava-escape': '溶岩からの脱出', 'floor-armor': '防具', 'floor-water-hole': '水の穴にはまって動けない時の、体の出方（丸石を 1 個置く・壁を掘る）' };
 const reflexName = (reason: unknown) => { const text = String(reason ?? ''); return REFLEX_NAMES[text] ?? REFLEX_NAMES[text.replace(/^constant:/u, '')] ?? text; };
 
 /** The body's own words for the tool (the head shows its own definition: minecraftActContract.ts ACT_DESCRIPTION). */
@@ -202,7 +203,7 @@ const DESCRIPTION = '体に小さな手を最大12個まとめて頼む。体は
   + 'bed_burst(at:[foot,head],target:#id,count:1〜5,seconds:1〜60) は頭が施工し選んだ配置で、今のphase2→3進入またはphase3内に短く設置起爆し、竜が座った直後（phase5〜7、頭が向きを変え終えるまでの数秒）も同じ立場から続ける。次の着地は待たず、配置・移動・退避・剣切替は別の手。rel:true・repeat併用不可。爆発確認数を返し、使用だけで討伐としない。'
   + 'bed_reserve(count:1〜10 省略5,seconds:10〜150 省略120) はベッド爆破の予約。頭は座標を渡さず、使うと決めて任せる。体は予約の間ずっと竜の降りる進入（phase2）を見張り、降り始めたら自分で配置を読み、立ち位置まで間に合うか・着地した竜の翼や首が届く所を通らないかを数え、行けるなら歩いて黒曜石の遮蔽を置きベッドを撃ち、待っていた所へ戻る。間に合わない降下は見送って次を待つ。撃った回数・見送った理由・竜の体力の減りを返す。on:false で予約を取り消す。repeat併用不可。'
   + 'vertical: 縦に長く下る・上る。dir(down/up)・shape(stairs=階段 toward 必須 / shaft=真下の縦穴 down だけ / pillar=足の下に置いて真上 up だけ)・toY(足の y)・canDig(必須)・maxDig・canPlace・maxPlace・liquid(stop/seal/seal_water)・range・seconds。体は道探しをせず一段ずつ掘る・置く・歩くだけで、止まる時は「vertical 止まった <code>」の行と進んだ段数を返す。'
-  + 'go: 行き先（to か goals）へ体が道を引いて着くまで行く。行き先の高さが分からない・決めなくてよい時は y を省いて x と z だけ書くと、体がその場所で今の高さに一番近い立てる高さに合わせる。canDig の物だけ掘り・canPlace の物（持っている物）だけ置き、溶岩・火・マグマ・サボテンは避ける。canDig で石を掘るとツルハシがすり減る（木 59・石 131 回で壊れる）ので、行き先の無い go に canDig stone を付けない。掘った go の行はツルハシの残りを返す。止まる時は「go 止まった <code>」の行で理由を返す。'
+  + 'go: 行き先（to か goals）へ体が道を引いて着くまで行く。行き先の高さが分からない・決めなくてよい時は y を省いて x と z だけ書くと、体がその場所で今の高さに一番近い立てる高さに合わせる。地上で 150m 以上先の行き先（to の 1 か所）へは、体が地図で長い道を引き、64m ごとに引き直し、水の上はボートか泳ぎで渡る（この go のある act は 300 秒まで。時間が尽きると行に「進んだところ・残り・同じ go をもう一度出すと続きから進む」と返すので、そのまま同じ go を出す）。canDig の物だけ掘り・canPlace の物（持っている物）だけ置き、溶岩・火・マグマ・サボテンは避ける。canDig で石を掘るとツルハシがすり減る（木 59・石 131 回で壊れる）ので、行き先の無い go に canDig stone を付けない。掘った go の行はツルハシの残りを返す。掘る数・置く数が上限を大きく超える道は、上限の範囲の足場（元からある床。溶岩の隣・崖の縁・水中は避ける）まで進んで止まり、行に止まった所と次に要る数を返す。上限を少し（8 か上限の 4 分の 1）超えるだけなら体が上限を自動で延ばして行く。立てない行き先（宙・水中）は近くの立てる所へ寄せて、言葉に出す。止まる時は「go 止まった <code>」の行で理由を返す。'
   + 'obsidian: 挙げた溶岩の源（at、1〜24）を水で固めて掘り、水を汲み戻す。同じ高さでつながった溜まりは一括注水し、固まった面から続けて掘る。下が溶岩なら水で覆う（count 省略は重複を除いた at の数、seconds 5〜300・既定90、canPlace・maxPlace）。'
   + 'portal: at（枠の内側の左下）と axis（x か z）の枠 10 個を組み、火打ち金で点け、enter なら入る（足場は canPlace の物）。止まる時は「<手> 止まった <code>」の行で理由を返す。'
   + 'fight: 挙げた相手 target を戦い（stance=flee なら range m 離れるまで逃げ）、狙い・間合い・盾・クリティカル・低体力で食べる/退くは体がこなす。反射が優先。'
@@ -282,6 +283,8 @@ function travelCells(ctx: StepContext, hand: ActHand): Cell[] {
       case 'walk': return some([cell(hand.path?.length ? hand.path[hand.path.length - 1] : hand.to)]);
       case 'vertical': return typeof hand.toY === 'number' ? [{ x: ctx.base.x, y: hand.toY, z: ctx.base.z }] : [];
       case 'portal': case 'mine': return cellsOf(ctx, hand, hand.at) ?? [];
+      // 11/30: a dig that goes to its cell is a hand that moves the body too: the station left behind is judged before it.
+      case 'dig': return cellsOf(ctx, hand, hand.at) ?? [];
       // A hunt has no cell to go to: the first animal it will go for is its target (the herd lies where it lies; a table within 10 m of that animal is left standing).
       case 'hunt': { const first = firstHuntCell(ctx.bot, { kinds: typeof hand.target === 'string' ? hand.target : undefined, range: hand.range }); return first ? [first] : []; }
       default: return [];
@@ -602,6 +605,9 @@ export async function runAct(bot: any, hands: ActHand[], stopIf?: ActStopIf, fac
   const mark = ledger?.mark() ?? 0;
   const startFree = freeSlots(bot);
   let handNow: ActHand | null = null;
+  /** 11/30 (stock): the running hand's context, for the room made when the pack fills (below), and the state of that try ('trying' while it runs, 'failed' when it freed nothing). */
+  let handCtx: StepContext | null = null;
+  let roomTry: 'trying' | 'failed' | null = null;
   const watched = new Map<string, string>();
   const base0 = feetCell(bot);
   if (stopIf?.blockChanged && base0) {
@@ -703,7 +709,16 @@ export async function runAct(bot: any, hands: ActHand[], stopIf?: ActStopIf, fac
       }
       hurtOrFall();
       // Run 47 (hold 5): only a hand whose aim is to take things stops for a full pack; a go or a vertical arrives without room (what it digs falls, and its line says so).
-      if (startFree > 0 && freeSlots(bot) === 0 && packStops(handNow)) return stopWith('持ち物が満杯になった', 'inventory_full');
+      if (startFree > 0 && freeSlots(bot) === 0 && packStops(handNow)) {
+        // 11/30 (stock): before the act stops for a full pack, one slot is made (the lowest-value things are thrown, utils/primitives/packRoom); with a slot free the hand goes on. It stops when nothing could be freed.
+        if (roomTry === null && handCtx) {
+          roomTry = 'trying';
+          void makeRoomFor(handCtx, undefined, 1).then(room => { roomTry = room.ok && freeSlots(bot) > 0 ? null : 'failed'; }, () => { roomTry = 'failed'; });
+          return;
+        }
+        if (roomTry === 'trying') return;
+        return stopWith('持ち物が満杯になった', 'inventory_full');
+      }
     } catch { /* a watch must not stop the body */ }
   };
   const timer = setInterval(watch, options.tickMs ?? 100);
@@ -810,6 +825,7 @@ export async function runAct(bot: any, hands: ActHand[], stopIf?: ActStopIf, fac
       if (!base) { stopWith('体が無い（接続が切れた）', 'disconnected'); skip(index); return false; }
       const made: Array<Omit<InventoryEvent, 'id' | 'obsSeq' | 'deliverySeq'>> = [];
       const ctx: StepContext = { bot, stop: control.signal, deadline, facing, base, progress: detail => emit(index, 'in_progress', detail), record: event => { made.push(event); } };
+      handCtx = ctx; roomTry = null;
       emit(index, 'in_progress');
       try { actContext?.onHandStart?.({ hand: index + 1, pass }); } catch { /* the record never stops a hand */ }
       const began = Date.now();
@@ -849,7 +865,7 @@ export async function runAct(bot: any, hands: ActHand[], stopIf?: ActStopIf, fac
       const travel = travelCells(ctx, hand);
       if (travel.length) {
         const named = hands.slice(index + 1).flatMap(later => { try { return cellsOf(ctx, later, later.at) ?? []; } catch { return []; } });
-        const carry = await carryAway(ctx, travel, named);
+        const carry = await carryAway(ctx, travel, named, { laterUsesTable: hands.slice(index + 1).some(later => later.do === 'make' || later.do === 'craft') });
         stationTrace = carry.trace;
         carried = [sleptLine, carry.words].filter(Boolean).join('。');
         opsBefore = motorOpsOf(bot);
