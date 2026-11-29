@@ -53,6 +53,7 @@ import { feetCell } from '../../utils/localMap.js';
 import { installPackTap, setReflexEventPrefix } from '../../utils/packEvents.js';
 import { utilitiesOf } from '../../utils/utilitiesScan.js';
 import { installHitRecord, recentHitsOf } from '../../utils/hitRecord.js';
+import { installKillRecord, ownKillsOf } from '../../utils/killRecord.js';
 import { harmCause } from '../../utils/harm.js';
 import { endObservation } from '../../utils/dragonState.js';
 
@@ -205,6 +206,7 @@ export class NativeCommonFcaBody implements CommonFcaActuator {
     // The block updates and pushbacks that corrected a vertical hand's counts go into the continuous record (the boundary-2 check reads them with the operations).
     bot.on('minebotVerticalEvidence', this.onVerticalEvidence);
     installHitRecord(bot, () => this.now());
+    installKillRecord(bot, () => this.now());
     deathLedgerOf(bot);   // the deaths this connection sees, from the start (an attack on a creature seen to die a moment ago is "already")
     setReflexEventPrefix(bot, () => `reflex:${this.connectionId}`);
     this.tickTimer = setInterval(() => { void this.askTick(); }, TICK_EVERY_MS);
@@ -352,7 +354,8 @@ export class NativeCommonFcaBody implements CommonFcaActuator {
         primitives: primitives.state, activeCapabilities: activeActionCapabilities(this.bot), localSafety: this.lastSafety,
         incidentHold: incidentsOf(this.bot)?.held() ?? null,
         // Continue contracts: the life (5), the start-up and connection ids (5), who holds the body (4).
-        combat: { recentHits: recentHitsOf(this.bot) },
+        // ownKills: the creatures the body hit and the server showed dying, 30 s (utils/killRecord). An empty list is "none"; a body without the field is an older one.
+        combat: { recentHits: recentHitsOf(this.bot), ownKills: ownKillsOf(this.bot) },
         life: this.life.view(), bodyRun: { bodyBoot: BODY_BOOT, connectionId: this.connectionId }, control: this.controlView() })), facts };
   }
   candidates(observation: BodyObservation): BodyCandidateDraft[] {
