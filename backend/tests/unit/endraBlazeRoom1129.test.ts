@@ -25,11 +25,11 @@ const BEEF = { name: 'cooked_beef', type: 10, count: 2 }, BREAD = { name: 'bread
 const SWORD = { name: 'iron_sword', type: 20, count: 1 }, AXE = { name: 'stone_axe', type: 21, count: 1 }, PICK = { name: 'iron_pickaxe', type: 22, count: 1 };
 
 /** A body on a flat floor (stone at and under y 64) with the given creatures; the off-hand holds a shield, so the last stand's blow is the (a) hand. */
-function room(options: { health?: number; food?: number; items?: any[]; mobs?: any[]; noShield?: boolean } = {}): any {
+function room(options: { health?: number; food?: number; items?: any[]; mobs?: any[]; noShield?: boolean; dimension?: string } = {}): any {
   const entities: Record<string, any> = {};
   for (const entity of options.mobs ?? []) entities[entity.id] = entity;
   return {
-    health: options.health ?? 20, food: options.food ?? 20, game: { dimension: 'the_nether' }, heldItem: null,
+    health: options.health ?? 20, food: options.food ?? 20, game: { dimension: options.dimension ?? 'the_nether' }, heldItem: null,
     entity: { id: 1, name: 'player', position: new Vec3(0.5, 65, 0.5), onGround: true, yaw: 0, pitch: 0 }, entities,
     registry: { entitiesByName: { blaze: { type: 'hostile' }, zombie: { type: 'hostile' }, zombified_piglin: { type: 'hostile' } } },
     inventory: { items: () => options.items ?? [], slots: Object.assign(new Array(46).fill(null), { 45: { name: 'shield' } }) },
@@ -149,22 +149,22 @@ describe('C: the last stand strikes a blaze in reach before the nearest', () => 
 describe('D: no sword\'s sweep near a calm zombified piglin', () => {
   const target = mob(2, 'blaze', new Vec3(2.5, 65, 0.5));
   const piglin = (at: Vec3) => mob(3, 'zombified_piglin', at);
-  it('a calm piglin within 3 m of the target: the axe instead of the sword; the sword when no axe is carried (a pickaxe is a weaker blow, not a swap)', () => {
-    const bot = room({ mobs: [target, piglin(new Vec3(3.5, 65, 1.5))] });
+  it('a calm piglin within 4 m of the target: the axe instead of the sword; the sword when no axe is carried (a pickaxe is a weaker blow, not a swap)', () => {
+    const bot = room({ dimension: 'overworld', mobs: [target, piglin(new Vec3(3.5, 65, 1.5))] });
     expect(calmPiglinNear(bot, target as never)).toBe(true);
     expect(sweepFreeWeapon(bot, SWORD, [SWORD, PICK, AXE], target as never)?.name).toBe('stone_axe');
     expect(sweepFreeWeapon(bot, SWORD, [SWORD, PICK], target as never)?.name).toBe('iron_sword');
     expect(sweepFreeWeapon(bot, SWORD, [SWORD], target as never)?.name).toBe('iron_sword');
   });
   it('no piglin near the target (or only one far from it): the sword stays; an axe in hand stays; the target itself does not count', () => {
-    expect(sweepFreeWeapon(room({ mobs: [target] }), SWORD, [SWORD, AXE], target as never)?.name).toBe('iron_sword');
-    expect(sweepFreeWeapon(room({ mobs: [target, piglin(new Vec3(8.5, 65, 0.5))] }), SWORD, [SWORD, AXE], target as never)?.name).toBe('iron_sword');
-    expect(sweepFreeWeapon(room({ mobs: [target, piglin(new Vec3(3.5, 65, 1.5))] }), AXE, [SWORD, AXE], target as never)?.name).toBe('stone_axe');
-    // The widths: a piglin 4 m off the target is outside the way in (3 m) and inside the way out (4.5 m).
-    const edge = room({ mobs: [target, piglin(new Vec3(6.5, 65, 0.5))] });
+    expect(sweepFreeWeapon(room({ dimension: 'overworld', mobs: [target] }), SWORD, [SWORD, AXE], target as never)?.name).toBe('iron_sword');
+    expect(sweepFreeWeapon(room({ dimension: 'overworld', mobs: [target, piglin(new Vec3(8.5, 65, 0.5))] }), SWORD, [SWORD, AXE], target as never)?.name).toBe('iron_sword');
+    expect(sweepFreeWeapon(room({ dimension: 'overworld', mobs: [target, piglin(new Vec3(3.5, 65, 1.5))] }), AXE, [SWORD, AXE], target as never)?.name).toBe('stone_axe');
+    // The widths (11/30: 4 m in, 5.5 m out): a piglin 5 m off the target is outside the way in and inside the way out.
+    const edge = room({ dimension: 'overworld', mobs: [target, piglin(new Vec3(7.5, 65, 0.5))] });
     expect(sweepFreeWeapon(edge, SWORD, [SWORD, AXE], target as never)?.name).toBe('iron_sword');
     expect(sweepFreeWeapon(edge, SWORD, [SWORD, AXE], target as never, SWEEP_RELEASE_M)?.name).toBe('stone_axe');
     const piglinTarget = piglin(new Vec3(2.5, 65, 0.5));
-    expect(calmPiglinNear(room({ mobs: [piglinTarget] }), piglinTarget as never)).toBe(false);
+    expect(calmPiglinNear(room({ dimension: 'overworld', mobs: [piglinTarget] }), piglinTarget as never)).toBe(false);
   });
 });
