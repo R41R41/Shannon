@@ -26,8 +26,10 @@ import { HOVERING_SHOOTERS, SHOT_HOLD_TICKS, ShooterWatch, StrikeGate, hoversAbo
 import { itemIds, itemsSince } from '../huntBarter.js';
 import { itemFacts } from './pickup.js';
 import { clearRoofToReturn, EndermanCamp, endermanRoofSites, hiddenFromRoof, hiddenFromRoofWords, moveToRoofSite, resetSightTrips, roofHereSight, sightStandFor,
-  walkBackToOwnRoof } from '../huntEndermanCamp.js';
+  walkBackToOwnRoof, pickUpRemembered } from '../huntEndermanCamp.js';
 import { huntCandidates } from '../huntEndermanProbe.js';
+import { ANGRY_STUCK_MS, BLIND_WATCH_MS, HuntTally, PICK_DY_MAX, STARE_RANGE_MAX, STARE_RANGE_MIN } from '../huntEndermanStare.js';
+import { accountFight, moveTarget, moveToGroup, moveToSightOf, pearlsHeld, piglinNear } from '../huntEndermanMove.js';
 import { ENDERMAN_EYE, endermanAngry, endermanLine } from '../huntEnderman.js';
 import { hideoutsFrom } from '../huntCamp.js';
 import { scanLoadedBlocks } from '../loadedBlockScan.js';
@@ -77,11 +79,11 @@ const log = createLogger('Minebot:Fight');
  *    keys and its look (it takes both for the turn to the shot) and only waits;
  *  - leaves the creature's kind to the act's `accept` rules: the act counts the target's kind as accepted for the length of this hand (hurt, stopIf).
  */
-export interface FightArgs { target: string | number; den?: EndermanDenSpec; stance?: 'fight' | 'flee'; item?: string; retreatHp?: number; range?: number; seconds?: number;
+export interface FightArgs { target: string | number; /** The kind enderman: go on (search, stare, fight, pick up, next) until the pearls held reach this many (1-64). */ pearls?: number; den?: EndermanDenSpec; stance?: 'fight' | 'flee'; item?: string; retreatHp?: number; range?: number; seconds?: number;
   /** Internal: the watch's next fight on a chosen enderman keeps the kind's longer seconds (a number target would otherwise be cut to 60). */
   longSeconds?: boolean }
-/** The most seconds a fight hand may run: the kind enderman (pearl hunting, round 9: 120〜150 s in one hand) 150, every other target 60. */
-export const FIGHT_SECONDS_MAX = 60, ENDERMAN_FIGHT_SECONDS_MAX = 150;
+/** The most seconds a fight hand may run: the kind enderman (pearl hunting: 120〜150 s in one hand in round 9, up to 300 s for a hunt with a pearl goal) 300, every other target 60. */
+export const FIGHT_SECONDS_MAX = 60, ENDERMAN_FIGHT_SECONDS_MAX = 300;
 export function fightSecondsMax(args: { target: string | number; longSeconds?: boolean }): number {
   const kind = typeof args.target === 'string' && /^(minecraft:)?enderman$/u.test(args.target.trim().toLowerCase());
   return kind || args.longSeconds ? ENDERMAN_FIGHT_SECONDS_MAX : FIGHT_SECONDS_MAX;
@@ -110,6 +112,8 @@ export function defaultFightRange(bot: any, target: FightArgs['target']): number
 const OUT_OF_RANGE_MS = 2500;
 /** No nearer by this much for this long, while out of reach: it cannot be reached. */
 const NO_GAIN_MS = 5000, NO_GAIN_M = 0.3;
+/** Another stand for a blaze behind a wall that is not hurt (11/29: about 90 s of blows through nether bricks), this many times a hand. */
+const WALL_MOVES = 2;
 /** Within reach but never in sight (a wall or a pane between) for this long: it cannot be struck. */
 const BLIND_MS = 5000;
 /** How long an angry enderman's body stays behind a block (within reach) before the block is dug (it shifts about; a moment's cover is not dug). */
@@ -169,8 +173,7 @@ export class HandCut extends StepStopped {
   constructor(why: string, readonly summary: string) { super(why); }
 }
 
-/** An angry enderman that gains no metre on the roof for this long is not coming (the roof hunts: angry to in reach took 4.8 s on average). */
-const ANGRY_STUCK_MS = 15_000;
+/** An angry enderman that gains no metre on the roof for this long is not coming (ANGRY_STUCK_MS, 8 s: 15 of 17 level ones came within 8.1 s; 15 s before). */
 /**
  * An angry enderman that did not come (enderman_did_not_arrive) is left out of the pick while it stays within STUCK_NEAR_M of where it stuck, for
  * STUCK_FORGET_MS: end1108h29 (11/8) called fight on #1376, angry and held 38-46 m off at one cell, eight times in a row (about four minutes, no
@@ -288,7 +291,8 @@ function endermenToPick(bot: any): { near: any[]; stuck: Array<{ entity: any; at
   const at = bot.entity?.position;
   if (!at) return { near: [], stuck: [] };
   const all = (Object.values(bot.entities ?? {}) as any[]).filter(entity => entity && entity !== bot.entity && entity.position && entity.isValid !== false
-    && String(entity.name ?? '').toLowerCase() === 'enderman' && entity.position.distanceTo(at) <= ENDERMAN_PICK_RANGE && !isDying(bot, entity))
+    && String(entity.name ?? '').toLowerCase() === 'enderman' && entity.position.distanceTo(at) <= pickRangeOf(bot) && !isDying(bot, entity)
+    && (Math.abs(entity.position.y - at.y) <= PICK_DY_MAX || endermanAngry(bot.registry, entity)))
     .sort((a, b) => a.position.distanceTo(at) - b.position.distanceTo(at));
   const near: any[] = [], stuck: Array<{ entity: any; at: Cell }> = [];
   for (const entity of all) { const where = stuckWhere(bot, entity); if (where) stuck.push({ entity, at: where }); else near.push(entity); }
@@ -405,7 +409,10 @@ const ANGRY_DOWN_WAY = '屋根は相手から離れた地面（木の上でな�
 /** How far across (cells, either way) a named way-down site keeps from an angry one: its 3x3 roof's edge and two more cells to lay it in. */
 const ANGRY_SITE_CLEAR = 3;
 /** How far an enderman named by its kind is looked for (its gaze reaches 64 m; the roof hunts of 11/4 killed 7 of 34 that began 33-48 m off). */
-const ENDERMAN_PICK_RANGE = 48;
+const ENDERMAN_PICK_RANGE = STARE_RANGE_MAX;
+/** The range the hand was asked for (12-64, 64 when none): the pick reads it. */
+const huntRanges = new WeakMap<object, number>();
+const pickRangeOf = (bot: any) => huntRanges.get(nativeActionHost(bot)) ?? ENDERMAN_PICK_RANGE;
 /**
  * `fight target=enderman` (the kind, not an id): which one. One already angry comes first (it is coming whatever is done). Else the nearest one whose
  * EYES the body sees, in the band the roof hunts were won in (8-48 m, those within 30 m first: utils/huntEndermanProbe's order, the same eye line the
@@ -497,10 +504,14 @@ const cutCode = (why: string) => /reflex|^floor-|^lava|^auto-/u.test(why) ? 'ref
  * same roof three times running. Only for the kind (not an id), and never past WATCH_ROUNDS fights or the fight's own seconds.
  */
 const WATCH_POLL_MS = 500, WATCH_LEFT_MS = 6_000, WATCH_ROUNDS = 4;
+/** The hunt with a pearl goal: its rounds (each kill adds one), the moves to a denser group, the health it leaves a roof at. */
+const HUNT_ROUNDS = 40, HUNT_MOVES = 3, HUNT_RETREAT_HP = 12;
+/** How long a roof hunt waits under its roof for the health to come back over its limit. */
+const RETREAT_ROOF_MS = 20_000;
 // end1109p03 (11/9, nether bridges): every fight ended so after its whole 60 s, the nearest enderman 32-40 m off behind netherrack and no roof site
 // seeing any; the planner got the same words a minute late, six times. With no kill yet, watch only while one is within WATCH_BLIND_NEAR_M, and
 // for WATCH_BLIND_MS at most; else say so at once with the way on.
-const WATCH_BLIND_NEAR_M = 24, WATCH_BLIND_MS = 25_000;
+const WATCH_BLIND_NEAR_M = 24, WATCH_BLIND_MS = BLIND_WATCH_MS;
 /** A stop after which the kind's fight watches the rest of its seconds for another enderman (the stuck one is passed over by the pick). */
 export function watchesOnAfter(out: StepOutcome): boolean {
   return !out.ok && ['enderman_not_visible', 'not_visible', 'enderman_did_not_arrive'].includes(String((out as { reason?: string }).reason));
@@ -513,36 +524,72 @@ export async function fight(ctx: StepContext, args: FightArgs): Promise<StepOutc
 }
 async function fightWatched(ctx: StepContext, args: FightArgs): Promise<StepOutcome> {
   const started = Date.now();
-  const first = await fightOnce(ctx, args);
+  const bot = ctx.bot;
   const byKind = typeof args.target === 'string' && /^(minecraft:)?enderman$/u.test(args.target.trim().toLowerCase());
+  const hunt = byKind && args.stance !== 'flee' && args.den === undefined;
+  // The hunt (11/30): the kind's fight is one hand that goes on (search, stare, fight, pick up, next) with the numbers told whole. It leaves a roof at 12 health
+  // (the planner may name another) and looks 12-64 m (64 when none is named).
+  const want = hunt && Number.isInteger(args.pearls) && (args.pearls as number) > 0 ? Math.min(64, args.pearls as number) : 0;
+  const range = Math.max(STARE_RANGE_MIN, Math.min(STARE_RANGE_MAX, args.range ?? STARE_RANGE_MAX));
+  if (hunt) {
+    huntRanges.set(nativeActionHost(bot), range);
+    args = { ...args, retreatHp: args.retreatHp ?? HUNT_RETREAT_HP };
+  }
+  const tally = new HuntTally();
+  const pearls0 = pearlsHeld(bot);
+  /** A hand cut by something above it (a reflex, the act's stop) still tells the numbers of the hunt so far. */
+  const once = async (next: FightArgs): Promise<StepOutcome> => {
+    try { return await fightOnce(ctx, next); }
+    catch (error) {
+      if (hunt && error instanceof HandCut) {
+        accountFight(tally, error.summary ?? '', false);
+        tally.pearls = Math.max(0, pearlsHeld(bot) - pearls0);
+        const cut = new HandCut(error.why, `${error.summary}・狩りのここまで: ${tally.words(want || undefined)}`);
+        (cut as { progress?: unknown }).progress = (error as { progress?: unknown }).progress;
+        throw cut;
+      }
+      throw error;
+    }
+  };
+  const first = await once(args);
   if (args.stance === 'flee' || args.den !== undefined) return first;
   if (!byKind) return typeof args.target === 'string' && !/^#?\d+$/u.test(args.target.trim()) ? fightKindOn(ctx, args, started, first) : first;
-  const bot = ctx.bot;
   const endAt = Math.min(started + Math.max(5, Math.min(fightSecondsMax(args), args.seconds ?? DEFAULT_SECONDS)) * 1000, ctx.deadline);
   const tried = new Set<number>();
   const notes: string[] = [];
-  let out = first;
+  let out = first, counted: StepOutcome | null = null;
   // A kill with seconds left watches on for the next one (end1108h30/h31: the head's turns were 18-22% of the 30 minutes, about one a kill, and
   // the kills came 112-120 s apart where the 12 pearls want about 75 s). Its drops stay told in the line, for one pickup after.
   const kills: StepOutcome[] = [];
   // Each kill adds a round (round 9: four rounds ended the watch with seconds still left): the watch goes on while seconds are left.
-  let rounds = WATCH_ROUNDS;
+  let rounds = want ? HUNT_ROUNDS : WATCH_ROUNDS;
+  let waitedMs = 0, relocations = 0, goal = '';
   for (let round = 0; round < rounds; round++) {
     const killedOne = out.ok && out.code === 'target_killed';
+    if (out !== counted) { counted = out; accountFight(tally, out.text ?? '', killedOne); }
     if (killedOne) { kills.push(out); rounds++; }
     // end1109p05: 15 of 28 stops were enderman_did_not_arrive (all #619, 6-9 below in a hollow), each one a head turn and most a roof moved;
     // the kind's pick already passes over the stuck one for 5 minutes, so the rest of the seconds watch for another as after not_visible.
-    else if (!watchesOnAfter(out)) break;
+    else if (!watchesOnAfter(out) && !(want && huntGoesOnAfter(out))) break;
+    if (want && pearlsHeld(bot) - pearls0 >= want) { goal = '目標のパールに届いた'; break; }
     const lost = /enderman #(\d+)/u.exec(out.text);
     if (out.reason === 'not_visible' && lost) tried.add(Number(lost[1]));
-    // end1108h31 (11/9): 43 such stops, 32 of them right after go to a roof site where no roof stood yet (fightOnce lays it only once it has a
-    // target), so this watch ran 4 times and the head spent about 12 s a round on the rest (514 s of 30 min). Watching needs no roof: fightOnce
-    // lays one before it strikes. The words say where it watched.
-    if (!bot.entity?.position) break;
+    if (!bot.entity?.position || ctx.stop?.aborted || Date.now() >= endAt - WATCH_LEFT_MS) break;
     // After a kill, watch only while another enderman is about (WATCH_NEAR_M, eyes seen or not): with none, the seconds go back to the head
-    // (the practice field: 24 s under the roof for nobody).
-    if (killedOne && !endermanAbout(bot, out)) break;
-    if (!killedOne && !endermanWithin(bot, WATCH_BLIND_NEAR_M)) {
+    // (the practice field: 24 s under the roof for nobody). A hunt with a pearl goal moves instead (below).
+    if (killedOne && !want && !endermanAbout(bot, out)) break;
+    // Drops left at a stop (the walk out was cut short): picked up now when it is quiet (health 15 or more, no angry one near), then back under the roof.
+    if (hunt) { try { const got = await pickUpRemembered(ctx); if (got) notes.push(got); } catch (error) { if (error instanceof StepStopped) throw error; } }
+    // Fewer than two fit endermen within 64 m: the hunt moves to the densest group within 128 m (at most HUNT_MOVES times) and builds its roof there.
+    if (want && relocations < HUNT_MOVES && !reflexHeld(bot) && !piglinNear(bot, 12)) {
+      const group = moveTarget(bot, range, e => !!stuckWhere(bot, e));
+      if (group) {
+        const moved = await moveToGroup(ctx, group);
+        notes.push(moved.words);
+        if (moved.moved) { relocations++; tally.moves++; rounds++; }
+      }
+    }
+    if (!killedOne && !want && !endermanWithin(bot, WATCH_BLIND_NEAR_M)) {
       notes.push(`${WATCH_BLIND_NEAR_M}m 内にエンダーマンが居ないので見張らずに返す`);
       break;
     }
@@ -556,16 +603,25 @@ async function fightWatched(ctx: StepContext, args: FightArgs): Promise<StepOutc
       if (pick && (!tried.has(pick.id) || eyesClear(bot, pick))) { next = pick; break; }
       await wait(ctx, WATCH_POLL_MS);
     }
+    waitedMs += Date.now() - from;
     const watched = ((Date.now() - from) / 1000).toFixed(1);
     const after = killedOne ? '倒した後、' : '';
     if (!next) {
       if (Date.now() - from >= WATCH_POLL_MS) notes.push(`${after}${place} ${watched} 秒見張ったが、目の見える個体は来なかった`);
+      // A hunt with a goal does not hand the hand back for want of one in sight: it moves on (above) until its moves are spent.
+      if (want && relocations < HUNT_MOVES && Date.now() < endAt - WATCH_LEFT_MS && !reflexHeld(bot) && moveTarget(bot, range, e => !!stuckWhere(bot, e))) { rounds++; continue; }
       break;
     }
     notes.push(`${after}${place} ${watched} 秒見張り、#${next.id}（${next.position.distanceTo(bot.entity.position).toFixed(1)}m）の目が見えた`);
-    out = await fightOnce(ctx, { ...args, target: next.id, longSeconds: true, seconds: Math.max(5, Math.ceil((endAt - Date.now()) / 1000)) });
+    out = await once({ ...args, target: next.id, longSeconds: true, seconds: Math.max(5, Math.ceil((endAt - Date.now()) / 1000)) });
   }
+  if (out !== counted) accountFight(tally, out.text ?? '', out.ok && out.code === 'target_killed');
   if (out.ok && out.code === 'target_killed' && !kills.includes(out)) kills.push(out);
+  tally.pearls = Math.max(0, pearlsHeld(bot) - pearls0);
+  tally.waitedMs = waitedMs;
+  if (goal) notes.push(goal);
+  // The numbers of the hunt, whole, at the end of the line a hunt ends with (kills, pearls, angered, blows, moves, seconds waited).
+  const numbers = hunt && (want || kills.length || tally.moves || tally.blows) ? `・${tally.words(want || undefined)}` : '';
   if (kills.length) {
     // Told as a kill (ok, target_killed: the streak and the head read it so), every kill's line with its drops first, then how the watch ended.
     // A line holds 160 characters (actReport): with more than one kill the line is the kills, their drops summed and the health lost first
@@ -573,16 +629,20 @@ async function fightWatched(ctx: StepContext, args: FightArgs): Promise<StepOutc
     const last = kills[kills.length - 1];
     const tail = out === last ? '' : `。その後: ${out.text.replace(/^fight /u, '').slice(0, 70)}`;
     const watch = notes.length ? `（${notes.join('→')}）` : '';
-    if (kills.length === 1) return { ...last, text: `${last.text}${tail}${watch}` };
-    return { ...last, text: `${chainedKills(kills)}${tail}${watch}` };
+    if (kills.length === 1) return { ...last, text: `${last.text}${tail}${watch}${numbers}` };
+    return { ...last, text: `${chainedKills(kills)}${tail}${watch}${numbers}` };
   }
-  if (!notes.length) return out;
+  if (!notes.length && !numbers) return out;
   // The watch's words come right after the stop's own start, ahead of the long way-on hint a line cut would take first; the first stop is not told
   // again when it is this one.
   const prefix = /^fight 止まった [a-z_]+: /u.exec(out.text)?.[0];
-  if (out === first && prefix) return { ...out, text: `${prefix}${notes.join('→')}。${out.text.slice(prefix.length)}` };
-  if (out === first) return { ...out, text: `${out.text}（${notes.join('→')}）` };
-  return { ...out, text: `${out.text}（${notes.join('→')}。最初の止まり: ${(first.cause ?? first.text).slice(0, 80)}）` };
+  if (out === first && prefix) return { ...out, text: `${prefix}${notes.length ? `${notes.join('→')}。` : ''}${out.text.slice(prefix.length)}${numbers}` };
+  if (out === first) return { ...out, text: `${out.text}${notes.length ? `（${notes.join('→')}）` : ''}${numbers}` };
+  return { ...out, text: `${out.text}（${notes.join('→')}。最初の止まり: ${(first.cause ?? first.text).slice(0, 80)}）${numbers}` };
+}
+/** The hunt (a pearl goal) goes on after these too: a stare that did not anger it, a roof moved or not laid here, a target gone. */
+function huntGoesOnAfter(out: StepOutcome): boolean {
+  return !out.ok && ['not_provoked', 'moved', 'roof_failed', 'no_site', 'lost', 'limit_time'].includes(String((out as { reason?: string }).reason));
 }
 /**
  * A hostile kind named (not an enderman, not an id): a kill with seconds left fights the next one of that kind within the range, as the head asked
@@ -1051,6 +1111,20 @@ async function fightOnce(ctx: StepContext, args: FightArgs): Promise<StepOutcome
 
   /** Below retreatHp: gets out of reach; eats what helps, with a gap, and goes back in when the health is back; else leaves for good. Null: fight on. */
   async function retreat(): Promise<StepOutcome | null> {
+    // 11/30: under its roof an enderman hunt does not run out from it (an angry one is faster, and the roof is what keeps it off): it eats there (a golden apple at
+    // any hunger, other food below 18) or waits for the body to mend, up to RETREAT_ROOF_MS, and goes on when the health is back over the line.
+    if (ender && endermanCamp && !endermanDen) {
+      const healBy = Date.now() + RETREAT_ROOF_MS;
+      for (;;) {
+        sample();
+        if (reflexHeld(bot)) return fail('reflex', `体力 ${r1(Number(bot.health ?? 0))} < retreatHp ${retreatHp}。屋根の下で回復する途中で反射が体を握った`);
+        if (Number(bot.health ?? 20) >= (retreatHp as number)) { await equipWeapon(); return null; }
+        if (Date.now() >= healBy || ctx.stop.aborted) return fail('retreat', `体力 ${r1(Number(bot.health ?? 0))} < retreatHp ${retreatHp} のまま。屋根の下で ${RETREAT_ROOF_MS / 1000} 秒回復を待ったが戻らなかった（満腹度 ${bot.food ?? '?'}）`);
+        const meal = mealFor();
+        if (meal) { const ate = await eat(ctx, { item: meal }); sample(); if (ate.ok) meals++; else await wait(ctx, 1000); }
+        else await wait(ctx, 1000);
+      }
+    }
     if (hovering) {
       const hidden = await toHideout();
       if (hidden) return hidden;
@@ -1099,6 +1173,7 @@ async function fightOnce(ctx: StepContext, args: FightArgs): Promise<StepOutcome
     const radius = Math.max(range, ZONE_IN + 0.5);
     let angryBest = Infinity, angryBestAt = Date.now(), angryByBelow = false;
     const roofCtx = { ...ctx };
+    let wallMoves = 0, wallLanded = landed;
     let prepared = false, lastSwing = 0, backUntil = 0, farSince = 0, blindSince = 0, everNear = false, bestBox = Infinity, bestAt = Date.now();
     // The jump of a critical blow: pressed on the ground, in the air once the feet leave it, spent when they come down.
     let jump: 'idle' | 'pressed' | 'air' = 'idle', jumpAt = 0, noJumpUntil = 0, spent = false, struckInAir = false;
@@ -1327,7 +1402,16 @@ async function fightOnce(ctx: StepContext, args: FightArgs): Promise<StepOutcome
           if (hovering && now - bestAt > NO_GAIN_MS && fromCamp(bot.entity.position) >= OUT_M) {
             backWhy = `${NO_GAIN_MS / 1000}秒近づけない`; sortieAfter = now + SORTIE_REST_MS; bestAt = now; goHome(now); await wait(fightingCtx, TICK_MS); continue;
           }
-          if (now - bestAt > NO_GAIN_MS) { unfollow(); return fail('unreachable', `に近づけない（${r1(box)}m、${NO_GAIN_MS / 1000}秒縮まらない）`, lastAt); }
+          if (now - bestAt > NO_GAIN_MS) {
+            unfollow();
+            // 11/30: a creature the blades do not reach and that stays unhurt (a blaze behind a wall) is met from another stand first (WALL_MOVES a hand), not given up on.
+            if (hovering && wallMoves < WALL_MOVES && landed === wallLanded && !reflexHeld(bot)) {
+              wallMoves++;
+              const spot = await moveToSightOf(fightingCtx, live.position);
+              if (spot) { siteNote = `${siteNote ? `${siteNote}・` : ''}壁越しなので別の立ち位置 ${spot} へ移った`; bestAt = Date.now(); wallLanded = landed; continue; }
+            }
+            return fail('unreachable', `に近づけない（${r1(box)}m、${NO_GAIN_MS / 1000}秒縮まらない）`, lastAt);
+          }
           const swimming = swimControls(bot, live.position);
           if (swimming) {
             unfollow();
@@ -1362,7 +1446,15 @@ async function fightOnce(ctx: StepContext, args: FightArgs): Promise<StepOutcome
         try { sees = probeSight(bodyReader(bot), eye, { creature: { id: live.id, name: String(live.name ?? 'entity'), position: live.position, height: live.height, width: live.width } }).visible; } catch { /* taken as seen */ }
         if (box <= REACH && !sees) {
           if (!blindSince) blindSince = now;
-          if (now - blindSince > BLIND_MS) { releaseKeys(); return fail('unreachable', `は ${r1(box)}m の所にいるが間に壁がある（${BLIND_MS / 1000}秒見えない）。別の個体か、足場を変える`, lastAt); }
+          if (now - blindSince > BLIND_MS) {
+            releaseKeys();
+            if (hovering && wallMoves < WALL_MOVES && landed === wallLanded && !reflexHeld(bot)) {
+              wallMoves++;
+              const spot = await moveToSightOf(fightingCtx, live.position);
+              if (spot) { siteNote = `${siteNote ? `${siteNote}・` : ''}壁越しなので別の立ち位置 ${spot} へ移った`; blindSince = 0; wallLanded = landed; continue; }
+            }
+            return fail('unreachable', `は ${r1(box)}m の所にいるが間に壁がある（${BLIND_MS / 1000}秒見えない）。別の個体か、足場を変える`, lastAt);
+          }
         } else blindSince = 0;
         let strike = false;
         // A blow is struck from behind the shield when it is up. With it down, and a shot about to land or a blaze that sees

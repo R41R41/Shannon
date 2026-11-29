@@ -118,13 +118,35 @@ export function gazeSuspendRefusal(bot: unknown): string | null {
   try { return isEnd(bot as any) && endDragonOf(bot as any) ? 'エンドで竜が生きている間は、エンダーマンの目を見ない' : null; } catch { return null; }
 }
 
-/** Let one named enderman be looked at for a short while (renew it each tick; it ends by itself). False: refused, keep the guard. */
-export function suspendGaze(bot: unknown, owner: string, id: number, ms = GAZE_LEASE_MS, now = Date.now()): boolean {
+/** Let one named enderman, or several, be looked at for a short while (renew it each tick; it ends by itself). False: refused, keep the guard. */
+export function suspendGaze(bot: unknown, owner: string, id: number | readonly number[], ms = GAZE_LEASE_MS, now = Date.now()): boolean {
   const state = (bot as GazeBody).gazeGuard;
   if (!state) return true;
   if (gazeSuspendRefusal(bot)) return false;
-  (state.leases ??= new Map()).set(owner, { until: now + ms, ids: [id] });
+  (state.leases ??= new Map()).set(owner, { until: now + ms, ids: typeof id === 'number' ? [id] : [...id] });
   return true;
+}
+/** Most endermen a stare lets go of at once (more than three angry at a roof is more than it holds). */
+export const GAZE_LEASE_MAX = 3;
+/**
+ * The ids to let go of while staring at `targetId`: the target, and any other enderman whose cone overlaps the line to it (the guard turns the look
+ * out of every cone it is not told to let go of: 17:01:29 #13993 was pushed off by #14030, 3.7-5.4 m from the body, whose cone lay across it).
+ * A cone's half angle is the guard's own (the game's, doubled margin, plus 0.02 rad); two cones overlap when their axes are closer than the two halves.
+ * At most GAZE_LEASE_MAX ids, the target first, the nearest cones next. The End with a living dragon is refused by `suspendGaze` as before.
+ */
+export function gazeLeaseIds(bot: GazeBody, targetId: number): number[] {
+  const me = bot.entity;
+  const target = bot.entities?.[targetId];
+  if (!me || !target?.position) return [targetId];
+  const eyes = gazeEyes(bot);
+  const axis = (e: any) => { const l = e.position.offset(0, 2.55, 0).minus(eyes); return { l, d: l.norm() }; };
+  const half = (d: number) => Math.acos(Math.max(-1, 1 - MARGIN * 0.025 / Math.max(d, 1e-6))) + CLEAR;
+  const t = axis(target);
+  if (t.d < 1e-6) return [targetId];
+  const others = Object.values(bot.entities ?? {}).filter(e => e?.name === 'enderman' && e.position && e !== me && e.id !== targetId)
+    .map(e => { const a = axis(e); return { id: e.id as number, d: a.d, angle: a.d < 1e-6 ? 0 : Math.acos(Math.max(-1, Math.min(1, a.l.dot(t.l) / (a.d * t.d)))), half: half(a.d) }; })
+    .filter(o => o.d <= RANGE && o.angle <= o.half + half(t.d)).sort((a, b) => a.angle - b.angle);
+  return [targetId, ...others.slice(0, GAZE_LEASE_MAX - 1).map(o => o.id)];
 }
 export function resumeGaze(bot: unknown, owner: string): void { (bot as GazeBody).gazeGuard?.leases?.delete(owner); }
 

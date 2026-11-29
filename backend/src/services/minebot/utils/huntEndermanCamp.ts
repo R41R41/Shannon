@@ -1,7 +1,8 @@
-import { gazeSuspendRefusal, resumeGaze, suspendGaze } from './gazeGuard.js';
+import { gazeLeaseIds, gazeSuspendRefusal, resumeGaze, suspendGaze } from './gazeGuard.js';
+import { inCone, PICK_DY_MAX, roofWalkable, sidestepCells, StareClock, STARE_CONE_MS, STARE_TRIES, BLIND_WATCH_MS } from './huntEndermanStare.js';
 import { Vec3 } from 'vec3';
 import pathfinder from 'mineflayer-pathfinder';
-import { ENDERMAN_ANGRY_STRIKE_HEIGHTS, ENDERMAN_EYE, ENDERMAN_LEGS, endermanLine, ENDERMAN_STARE_MS, atRoofCentre, endermanAngry, endermanStrikePoint, endermanView,
+import { ENDERMAN_ANGRY_STRIKE_HEIGHTS, ENDERMAN_EYE, ENDERMAN_LEGS, endermanLine, atRoofCentre, endermanAngry, endermanStrikePoint, endermanView,
   planRoof, noteRoofHunt, roofBlockFor, roofBlocksHeld, roofCellOccupied, roofExitForSight, roofExitStep, roofInterior, roofInteriorStep, roofSites,
   type EndermanLine, type EndermanView, type RoofPlan, type RoofWorld } from './huntEnderman.js';
 import { bodyReader, feetCell, type BlockReader, type Cell } from './localMap.js';
@@ -34,12 +35,11 @@ const { goals } = pathfinder;
 const BUILD_MS = 14_000;
 /** A cell that will not be laid in this many tries is the plan's to mend: once, and then the hand says why. */
 const CELL_TRIES = 2;
-/** Metadata may trail the short stare. Wait looking at legs, never extend the eye contact. */
-const ANGER_ACK_MS = 500;
 /**
- * The existing sight budget. Recovery spends this budget too; a step never restarts it.
+ * The existing sight budget (BLIND_WATCH_MS: 8 s, as the fight's own watch; 11/29 spent 143 s watching with nothing in sight). Recovery spends this
+ * budget too; a step never restarts it.
  */
-const SIGHT_MS = 8_000;
+const SIGHT_MS = BLIND_WATCH_MS;
 /**
  * end1109p05 (11/9): under one roof the camp's own cap hid #411's eyes and no step out from under it saw them (出られる 3 方向のどこからも目が見えない),
  * yet the head named #411 by its id six times, 8 s each, 0 blows: the 160-character line cut the reason off at 「出られる…」, and the live state's
@@ -85,7 +85,7 @@ const EXIT_MIN_GAP = 10, EXIT_CLEAR = 8, EXIT_ABORT = 7, HOME_WALK_MS = 3_000;
  * The walk out to a stand that sees the eyes (the owner's 11/29 trial, warped forest: 13 minutes, two pearls; about 255 s of it under one roof
  * waiting for eyes that never came into its sight, and the two-cell exit saw none either). The roof centre is kept; a stand within SIGHT_STAND_STEPS
  * walked cells (no dig, no block laid, no drop, nothing hot or wet near) whose line to the target's eyes is clear is walked to, the eyes are stared
- * at until it is angry or ENDERMAN_STARE_MS, and the body runs back to the centre and holds. The exit's distances keep it safe. SIGHT_TRIPS a target
+ * at until it is angry or STARE_CONE_MS in the cone, and the body runs back to the centre and holds. The exit's distances keep it safe. SIGHT_TRIPS a target
  * in one fight (resetSightTrips at the fight's start).
  */
 export const SIGHT_STAND_STEPS = 10;
@@ -103,6 +103,8 @@ function countSightTrip(bot: object, id: number): void {
   if (!trips) sightTrips.set(host, trips = new Map());
   trips.set(id, (trips.get(id) ?? 0) + 1);
 }
+/** The piglin family: calm ones too (a stare out in the open near one ends in a fight in the roof's absence; the sweep of 11/29 woke one). */
+const PIGLIN_KIND = /^(piglin|piglin_brute|hoglin|zombified_piglin|zoglin)$/u;
 const SIGHT_UNSAFE = /lava|fire|magma|water|powder_snow|cactus|sweet_berry|wither_rose|campfire|cobweb/u;
 const passable = (read: BlockReader, x: number, y: number, z: number) => {
   const b = read(x, y, z);
@@ -123,7 +125,7 @@ function sightCellSafe(read: BlockReader, c: Cell): boolean {
  * Walked cells are level or one up or down (a drop of one), never the roof's own 3x3 (the step inside it is the recovery's). Null when none.
  */
 export function sightStand(read: BlockReader, home: Cell, target: { x: number; y: number; z: number }, limit = SIGHT_STAND_STEPS,
-  accept: (cell: Cell) => boolean = () => true): { cell: Cell; steps: number } | null {
+  accept: (cell: Cell) => boolean = () => true, up = ENDERMAN_EYE): { cell: Cell; steps: number } | null {
   const key = (c: Cell) => `${c.x},${c.y},${c.z}`;
   const seen = new Set([key(home)]);
   let frontier: Cell[] = [home];
@@ -141,7 +143,7 @@ export function sightStand(read: BlockReader, home: Cell, target: { x: number; y
     }
     for (const c of next) {
       if (c.y === home.y && Math.abs(c.x - home.x) <= 1 && Math.abs(c.z - home.z) <= 1) continue;
-      if (accept(c) && endermanLine(read, { x: c.x + 0.5, y: c.y, z: c.z + 0.5 }, target, ENDERMAN_EYE).clear) return { cell: c, steps };
+      if (accept(c) && endermanLine(read, { x: c.x + 0.5, y: c.y, z: c.z + 0.5 }, target, up).clear) return { cell: c, steps };
     }
     frontier = next;
   }
@@ -152,7 +154,7 @@ function sightStandClear(bot: any, targetId: number, targetAt: Vec3, stand: Cell
   const at = new Vec3(stand.x + 0.5, stand.y, stand.z + 0.5);
   if (targetAt.distanceTo(at) < EXIT_MIN_GAP) return false;
   return !(Object.values(bot.entities ?? {}) as any[]).some(e => e && e.id !== targetId && e !== bot.entity && e.position && e.isValid !== false
-    && (e.name === 'enderman' || isHostileEntity(e, bot)) && e.position.distanceTo(at) < EXIT_CLEAR);
+    && (e.name === 'enderman' || isHostileEntity(e, bot) || PIGLIN_KIND.test(String(e.name ?? ''))) && e.position.distanceTo(at) < EXIT_CLEAR);
 }
 /** The stand a fight under the roof at `roof` would walk out to for `entity` (fight's pick, when no eyes are seen from the roof), or null. Cached 2 s. */
 const standCache = new WeakMap<object, Map<string, { at: number; stand: { cell: Cell; steps: number } | null }>>();
@@ -176,6 +178,43 @@ export function sightStandFor(bot: any, roof: Cell, entity: any, now = Date.now(
  * body walks back to the roof centre (the owner's 11/29 trial: a pearl lay 2 m off for 95 s, the line only told of it). PICKUP_MS for all of it.
  */
 const PICKUP_RADIUS = 8, PICKUP_CLEAR = 6, PICKUP_MS = 9_000, PICKUP_ITEM_MS = 3_500;
+/**
+ * 11/30 (A2): the walk out for drops stops when the body is struck, when its health is under PICKUP_HP, or when two or more angry creatures are within
+ * PICKUP_THREAT_M (the first death of 11/29 lost 11 health on the way to a drop, and no reflex began). The drop's place is kept in the result and for
+ * the hunt's next quiet moment (pickUpRemembered).
+ */
+const PICKUP_HP = 15, PICKUP_THREAT_M = 16;
+const rememberedDrops = new WeakMap<object, { at: Cell; roof: Cell; until: number }>();
+/** How many angry endermen and hostile creatures (not the one just killed) are within PICKUP_THREAT_M. */
+export function angryNear(bot: any, exceptId: number | null = null): number {
+  const me = bot.entity?.position;
+  if (!me) return 0;
+  return (Object.values(bot.entities ?? {}) as any[]).filter(e => e && e !== bot.entity && e.id !== exceptId && e.position && e.isValid !== false
+    && e.position.distanceTo(me) <= PICKUP_THREAT_M
+    && ((e.name === 'enderman' && endermanAngry(bot.registry, e)) || (e.name !== 'enderman' && e.type !== 'player' && isHostileEntity(e, bot) && e.type === 'hostile'))).length;
+}
+/** Whether the walk out for drops must stop now: health under PICKUP_HP, health lost since `hp0`, or two or more angry about. */
+export function pickupUnsafe(bot: any, hp0: number, exceptId: number | null = null): string | null {
+  const hp = Number(bot.health ?? 20);
+  if (hp < PICKUP_HP) return `体力 ${hp.toFixed(1)} が ${PICKUP_HP} 未満`;
+  if (hp < hp0 - 0.01) return `打たれた（体力 ${hp0.toFixed(1)}→${hp.toFixed(1)}）`;
+  if (angryNear(bot, exceptId) >= 2) return `${PICKUP_THREAT_M}m 内に怒った敵が 2 体以上`;
+  return null;
+}
+/** The drops left behind at a stop, walked to when it is quiet (health at PICKUP_HP or more, no angry one near); then back under the roof. Null: nothing to do. */
+export async function pickUpRemembered(ctx: StepContext): Promise<string | null> {
+  const bot = ctx.bot, host = nativeActionHost(bot), mark = rememberedDrops.get(host);
+  if (!mark) return null;
+  if (Date.now() > mark.until) { rememberedDrops.delete(host); return null; }
+  if (pickupUnsafe(bot, 0) || reflexHeld(bot)) return null;
+  rememberedDrops.delete(host);
+  const pearls0 = inventoryCount(bot, 'ender_pearl');
+  const reached = await walkTo(ctx, mark.at, PICKUP_ITEM_MS + 1_500, false, 1);
+  await wait(ctx, 300);
+  const home = await walkTo(ctx, mark.roof, HOME_WALK_MS + 2_000, true);
+  const got = Math.max(0, inventoryCount(bot, 'ender_pearl') - pearls0);
+  return `覚えていた落とし物の所 ${cellText(mark.at)} へ${reached ? '行き' : '行けず'}、パール ${got} 個${home ? '・屋根の下へ戻った' : '・屋根へ戻れなかった'}`;
+}
 /** A roof the hand left for drops and could not walk back to: the next fight of the same hand walks to it first instead of laying another. */
 const roofToReturn = new WeakMap<object, { cell: Cell; until: number }>();
 export function clearRoofToReturn(bot: object): void { roofToReturn.delete(nativeActionHost(bot)); }
@@ -344,6 +383,10 @@ export class EndermanCamp {
   private exitRefused: string | null = null;
   private sight: { to: Cell; steps: number; stage: 'out' | 'stare' | 'back'; at: number; centring: number; walked: boolean } | null = null;
   private sightRefused: string | null = null;
+  /** The stare is counted in ms in the cone (huntEndermanStare); only the anger flag says it worked. A missed one is followed by a step sideways, STARE_TRIES in all. */
+  private clock = new StareClock();
+  private stareTries = 0;
+  private sidesteps = 0;
   private dugCells = 0;
   private dugNames = new Map<string, number>();
   /** One sneaking step under the roof toward an angry enderman that stopped just out of a blow's reach (end1109p02: four fights of 20-40 s at 3.5-3.9 m, no swing). */
@@ -411,10 +454,18 @@ export class EndermanCamp {
   /** The look held off the target's eyes by the body's gaze guard is let go for that one enderman while the hand stares (a short lease that ends by itself), and put back.
    * False: refused (the End with a living dragon), so the hand must not stare. */
   private guard(on: boolean): boolean {
-    if (!on) return suspendGaze(this.ctx.bot, 'camp', this.targetId);
+    // The target and any other enderman whose cone lies across the line to it (one pushed the look off #13993 on 11/29), three at most.
+    if (!on) return suspendGaze(this.ctx.bot, 'camp', gazeLeaseIds(this.ctx.bot, this.targetId));
     resumeGaze(this.ctx.bot, 'camp');
     return true;
   }
+  /** Sample the clock: is the look in the cone now (the game's own test, the body's yaw and pitch, standing eyes), and is it angry. */
+  private stareSample(live: any, now: number): 'angry' | 'missed' | 'keep' {
+    const bot = this.ctx.bot, p = bot.entity.position;
+    const look = inCone(new Vec3(p.x, p.y + 1.62, p.z), bot.entity.yaw, bot.entity.pitch, live.position);
+    return this.clock.sample(now, look, this.angeredAt > 0 || endermanAngry(bot.registry, live));
+  }
+  private stareDone(): boolean { return this.clock.inConeMs >= STARE_CONE_MS; }
   /** Put everything back (the hand's end). */
   release(): void { this.stopShift(); this.stopReach(); this.stopExit(); this.stopSight(); this.guard(true); }
 
@@ -601,7 +652,7 @@ export class EndermanCamp {
     if (live.position.distanceTo(exitAt) < EXIT_MIN_GAP) return { why: `対象が出口から ${EXIT_MIN_GAP}m 内` };
     const bot = this.ctx.bot;
     if ((Object.values(bot.entities ?? {}) as any[]).some(e => e && e.id !== this.targetId && e !== bot.entity && e.position && e.isValid !== false
-      && (e.name === 'enderman' || isHostileEntity(e, bot)) && e.position.distanceTo(exitAt) < EXIT_CLEAR)) return { why: `出口の ${EXIT_CLEAR}m 内に別の敵` };
+      && (e.name === 'enderman' || isHostileEntity(e, bot) || PIGLIN_KIND.test(String(e.name ?? ''))) && e.position.distanceTo(exitAt) < EXIT_CLEAR)) return { why: `出口の ${EXIT_CLEAR}m 内に別の敵` };
     return { why: null, to };
   }
 
@@ -682,7 +733,7 @@ export class EndermanCamp {
       this.stopExit(); this.standing = this.cell;
       // Only an interrupted stare gets the already bounded retry. A completed stare is never repeated.
       if (!this.angeredAt && this.staredSince && this.observation.stareEndedAt !== null
-        && this.observation.stareEndedAt - this.staredSince < ENDERMAN_STARE_MS && this.restares < 1) {
+        && this.clock.inConeMs < STARE_CONE_MS && this.restares < 1) {
         this.restares++; this.staredSince = 0; this.observation.stareEndedAt = null;
       }
       this.observe(live, now);
@@ -695,12 +746,13 @@ export class EndermanCamp {
     if (exit.stage === 'stare') {
       const view = this.observe(live, now);
       if (!view.eyes.clear || now - this.blindSince > SIGHT_MS) await this.returnFromExit(live, now, 'not_visible');
-      else if (this.staredSince && now - this.staredSince >= ENDERMAN_STARE_MS) await this.returnFromExit(live, now, 'stared');
+      else if (this.staredSince && this.stareDone()) await this.returnFromExit(live, now, 'stared');
       else {
         if (!this.guard(false)) { await this.returnFromExit(live, now, 'not_visible'); return { kind: 'wait' }; }
         this.staredSince ||= now; this.observation.stareAt ??= now;
         try {
           const turned = await guard(this.ctx, Promise.resolve(bot.lookAt(live.position.offset(0, ENDERMAN_EYE, 0), true)), 300);
+          this.stareSample(live, now);
           if (!turned) await this.returnFromExit(live, now, 'not_visible');
         }
         catch { await this.returnFromExit(live, now, 'not_visible'); }
@@ -795,7 +847,7 @@ export class EndermanCamp {
     catch { return this.sightStuck('目の見える所から屋根の中央へ戻る操作を続けられなかった'); }
   }
 
-  /** Out to the stand, a stare until angry or ENDERMAN_STARE_MS, then a run back to the centre. Null: home again at the centre, the camp goes on. */
+  /** Out to the stand, a stare until angry or STARE_CONE_MS in the cone, then a run back to the centre. Null: home again at the centre, the camp goes on. */
   private async stepSight(live: any, now: number): Promise<CampStep | null> {
     const sight = this.sight;
     if (!sight) return null;
@@ -825,11 +877,12 @@ export class EndermanCamp {
     if (sight.stage === 'stare') {
       const view = this.observe(live, now);
       if (!view.eyes.clear) back('not_visible');
-      else if (this.staredSince && now - this.staredSince >= ENDERMAN_STARE_MS) back('stared');
+      else if (this.staredSince && this.stareDone()) back('stared');
       else if (now - sight.at > SIGHT_STARE_CAP_MS || !this.guard(false)) back('not_visible');
       else {
         this.staredSince ||= now; this.observation.stareAt ??= now;
         try { await guard(this.ctx, Promise.resolve(bot.lookAt(live.position.offset(0, ENDERMAN_EYE, 0), true)), 300); } catch { /* the next tick */ }
+        this.stareSample(live, now);
         return { kind: 'wait' };
       }
     }
@@ -858,9 +911,9 @@ export class EndermanCamp {
     const stared = last.reason === 'stared' && !!this.staredSince;
     this.stopSight(); this.standing = this.cell;
     if (!this.angeredAt) {
-      // A finished stare waits ANGER_ACK_MS for the anger from here (the walk back took its time); a cut one may be taken again.
-      if (stared) { this.staredSince = now - ENDERMAN_STARE_MS; this.observation.stareEndedAt = now; }
-      else { this.staredSince = 0; this.observation.stareEndedAt = null; }
+      // A stare that did not anger it counts as one try; the stares from here start their time again (a cut one is not a try).
+      if (stared) this.stareTries++;
+      this.clock.reset(); this.staredSince = 0; this.observation.stareEndedAt = null;
     }
     this.observe(live, now);
     return null;
@@ -961,7 +1014,7 @@ export class EndermanCamp {
     const fromRoof = (p: { x: number; y: number; z: number }) => p.y >= c.y - 0.5 && p.y <= c.y + 1.5
       && Math.max(Math.abs(Math.floor(p.x) - c.x), Math.abs(Math.floor(p.z) - c.z)) <= 2;
     const clamp = (v: number) => Math.max(-1, Math.min(1, v));
-    let skipped = '';
+    let skipped = '', hp0 = Number(bot.health ?? 20), cutWhy = '', cutAt: Cell | null = null;
     for (const drop of drops.slice(0, 3)) {
       if (!bot.entities?.[drop.id]) continue;
       if (Date.now() + 1_500 >= until) { why = '拾う時間が尽きた'; break; }
@@ -973,17 +1026,31 @@ export class EndermanCamp {
         const feet = feetCell(bot);
         if (!feet || feet.x !== step.x || feet.y !== step.y || feet.z !== step.z) await walkTo(this.ctx, step, Math.min(PICKUP_ITEM_MS, until - Date.now() - 1_000), false);
       } else {
+        const unsafe = pickupUnsafe(bot, hp0, this.targetId);
+        if (unsafe) { cutWhy = unsafe; cutAt = at; break; }
         const other = threat();
         if (other) {
           if (isPearl(drop)) skipped = `パールが屋根の外 ${cellText(at)}（${drop.position.distanceTo(bot.entity.position).toFixed(1)}m）にあり、${PICKUP_CLEAR}m 内に別の敵 ${other.name ?? '生き物'} #${other.id} がいる`;
           continue;
         }
-        await walkTo(this.ctx, at, Math.min(PICKUP_ITEM_MS, until - Date.now() - 1_000), false, 1);
+        // The walk is watched: struck, hurt past the line, or a second angry one near ends it at once (the goal is let go; the body then goes home).
+        let cut = '';
+        const watcher = setInterval(() => {
+          const why = pickupUnsafe(bot, hp0, this.targetId);
+          if (why && !cut) { cut = why; try { bot.pathfinder?.setGoal(null); } catch { /* stopped */ } }
+        }, 100);
+        try { await walkTo(this.ctx, at, Math.min(PICKUP_ITEM_MS, until - Date.now() - 1_000), false, 1); } finally { clearInterval(watcher); }
+        if (cut) { cutWhy = cut; cutAt = at; break; }
       }
       for (let i = 0; i < 4 && bot.entities?.[drop.id] && Date.now() < until; i++) await wait(this.ctx, 50);
       if (bot.entities?.[drop.id] && isPearl(drop)) why = `パールの所 ${cellText(at)} へ歩いて着けなかった`;
     }
     why ||= skipped;
+    if (cutWhy && cutAt) {
+      // Back under the roof, the place kept (told, and walked to when it is quiet).
+      why = `落とし物へ歩く途中で止めた（${cutWhy}）。落とし物の場所 ${cellText(cutAt)} を覚えた`;
+      rememberedDrops.set(nativeActionHost(bot), { at: cutAt, roof: { ...this.cell }, until: Date.now() + 120_000 });
+    }
     const n = picked();
     // Back under the roof for the next one (the next fight of this hand starts there, with no roof to lay).
     const feet = feetCell(bot);
@@ -997,7 +1064,7 @@ export class EndermanCamp {
 
   /** Starts only for a roof block on this target's eye ray and an already protected adjacent cell with a clear eye ray. */
   private recover(live: any, view: CampObservation, now: number): boolean {
-    if (this.recoveryEnded || this.observation.recovery.length >= RECOVERY_LIMIT
+    if (this.recoveryEnded || this.observation.recovery.length >= RECOVERY_LIMIT + this.sidesteps
       || (this.recoveryBegan && now - this.recoveryBegan >= RECOVERY_MS)) return false;
     const first = view.eyes.between[0];
     if (!first || Math.abs(first.at.x - this.cell.x) > 2 || Math.abs(first.at.z - this.cell.z) > 2
@@ -1186,18 +1253,15 @@ export class EndermanCamp {
     if (this.capsStanding() !== 9) return this.failure('roof_failed', 'roof_incomplete', '屋根9個の保護が失われた', this.cell);
 
     if (this.phase === 'provoke') {
-      // The roof can hide the eyes again after returning. A finished exterior stare still waits only for anger, looking at legs.
-      if (this.staredSince && this.observation.stareEndedAt !== null && this.observation.stareEndedAt - this.staredSince >= ENDERMAN_STARE_MS) {
-        await this.legs(live, now);
-        if (now - this.staredSince >= ENDERMAN_STARE_MS + ANGER_ACK_MS) return this.failure('enderman_not_angry', 'not_provoked', `約0.5秒目を見ても敵対を確認できない（${box.toFixed(1)}m）。同じ場所で目を見続けない`, this.cell);
-        return { kind: 'wait' };
-      }
+      // 11/30: a stare is counted in ms in the cone and succeeds only when the anger flag shows (advance() has moved to hold by then); STARE_CONE_MS in the
+      // cone with no anger is a miss, followed by one step sideways inside the roof and a new stare; STARE_TRIES misses and the hand gives this one up.
+      if (this.stareTries >= STARE_TRIES) return this.failure('enderman_not_angry', 'not_provoked', `${STARE_TRIES} 回目を見ても敵対を確認できない（${box.toFixed(1)}m・各 ${STARE_CONE_MS}ms）。この個体は諦める`, this.cell);
       if (!view.eyes.clear) {
         // Losing sight ends the stare, but must not consume the branch for the bounded recovery (including its return step).
         if (this.staredSince) {
           await this.legs(live, now);
           // A stare cut short by the line (not a finished one) may be taken once more after the bounded recovery; a finished stare is never repeated.
-          if (now - this.staredSince < ENDERMAN_STARE_MS && this.restares < 1 && this.observation.angryAt === null) {
+          if (!this.stareDone() && this.restares < 1 && this.observation.angryAt === null) {
             this.restares++; this.staredSince = 0; this.observation.stareEndedAt = null;
           }
         }
@@ -1209,16 +1273,24 @@ export class EndermanCamp {
         else if (now - this.blindSince <= SIGHT_MS && this.startSight(live, view, now)) return (await this.advanceSight(live, now)) ?? { kind: 'wait' };
         return this.notVisible(view, now, box);
       }
-      if (this.observation.stareEndedAt !== null || (this.staredSince && now - this.staredSince >= ENDERMAN_STARE_MS)) {
-        await this.legs(live, now);
-        if (now - this.staredSince >= ENDERMAN_STARE_MS + ANGER_ACK_MS) return this.failure('enderman_not_angry', 'not_provoked', `約0.5秒目を見ても敵対を確認できない（${box.toFixed(1)}m）。同じ場所で目を見続けない`, this.cell);
-        return { kind: 'wait' };
-      }
       if (!this.guard(false)) return this.failure('enderman_provoke_refused', 'refused', `${gazeSuspendRefusal(bot)}。怒らせる手は使わない`, this.cell);
       this.blindSince = 0;
       this.staredSince ||= now;
       this.observation.stareAt ??= now;
-      try { void Promise.resolve(bot.lookAt(live.position.offset(0, ENDERMAN_EYE, 0), true)).catch(() => undefined); } catch { /* the port is no longer ours */ }
+      try { await guard(this.ctx, Promise.resolve(bot.lookAt(live.position.offset(0, ENDERMAN_EYE, 0), true)), 300); } catch { /* the port is no longer ours */ }
+      if (this.stareSample(live, now) === 'missed') {
+        // In the cone for STARE_CONE_MS and still calm: one try spent. A step sideways to the roof cell that turns the look most, and again.
+        this.stareTries++; this.clock.reset(); this.staredSince = 0; this.observation.stareEndedAt = now;
+        if (this.stareTries >= STARE_TRIES) return this.failure('enderman_not_angry', 'not_provoked', `${STARE_TRIES} 回目を見ても敵対を確認できない（${box.toFixed(1)}m・各 ${STARE_CONE_MS}ms）。この個体は諦める`, this.cell);
+        const read = bodyReader(bot), side = sidestepCells(read, this.cell, this.standing, live.position, c => this.shiftOccupied(c))[0];
+        if (side) {
+          this.guard(true);
+          this.sidesteps++;
+          this.shift = { from: { ...this.standing }, to: side, at: now };
+          this.observation.recovery.push({ from: { ...this.standing }, to: side, at: now, result: 'moving' });
+          this.moveShift(now);
+        }
+      }
       return { kind: 'wait' };
     }
 
@@ -1429,5 +1501,14 @@ function readRoofSites(bot: any, radius: number, limit: number, seenCap: number,
   // A tree top loses TREE_TOP_PENALTY: its openness is height over the forest, not a clearing they walk into (run 10, see EndermanRoofSite).
   const worth = (s: EndermanRoofSite) => s.seen + s.open / 25 - 3 * Math.max(0, s.above - 2) - (s.treeTop ? TREE_TOP_PENALTY : 0);
   sites.sort((a, b) => worth(b) - worth(a) || a.blocks - b.blocks || a.distance - b.distance);
-  return { sites: sites.slice(0, limit), endermen: endermen.length };
+  // 11/30: a site more than PICK_DY_MAX above or below where they stand is never chosen (9-13 off took 25-128 s or never: the plateau hut of 11/29 sat about 27 above
+  // the forest), nor one whose ground does not walk out to the 10-16 m ring they jump to (a tree top, a plateau with a cliff all round). Only the best few are read for this.
+  const fit: EndermanRoofSite[] = [];
+  for (const site of sites) {
+    if (fit.length >= limit) break;
+    if (level !== null && Math.abs(site.above) > PICK_DY_MAX) continue;
+    if (!roofWalkable(read, site.cell)) continue;
+    fit.push(site);
+  }
+  return { sites: fit, endermen: endermen.length };
 }
