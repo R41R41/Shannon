@@ -93,10 +93,11 @@ export class HitRecord {
         .sort((a, b) => Math.abs(a.at - credit.at) - Math.abs(b.at - credit.at));
       for (const fall of near) {
         const used = Math.min(fall.left, credit.left);
-        if (used <= 0) continue;
+        if (used <= 1e-6) continue;
         fall.left -= used; credit.left -= used;
         this.feltBlast.push({ at: t, damage: used });
-        if (credit.left <= 0) break;
+        // A credit that has been met closes the fall it met (what is left of it is a blow of someone else's, and must not be paired with the next blast's credit).
+        if (credit.left <= 1e-6) { credit.left = 0; fall.left = 0; break; }
       }
     }
     this.blastCredits = this.blastCredits.filter(entry => entry.left > 0);
