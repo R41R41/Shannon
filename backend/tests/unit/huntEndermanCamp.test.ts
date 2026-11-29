@@ -65,10 +65,10 @@ describe('EndermanCamp terrain-only exit', () => {
       await camp.advance(f.live, now + 100, 12, false);
       expect(record.exits[0].result).toBe('staring');
       expect(f.bot.lookAt).toHaveBeenLastCalledWith(f.live.position.offset(0, 2.55, 0), true);
-      await camp.advance(f.live, now + 600, 12, false);
+      await camp.advance(f.live, now + 800, 12, false);
       expect(record.exits[0]).toMatchObject({ result: 'returning', reason: 'stared' });
       f.bot.entity.position = new Vec3(0.5, 0, 0.5);
-      expect((await camp.advance(f.live, now + 700, 12, true)).kind).toBe('fight');
+      expect((await camp.advance(f.live, now + 900, 12, true)).kind).toBe('fight');
       expect(record.exits[0].result).toBe('returned');
       expect(f.controls.forward).toBe(false);
     } finally { camp.release(); }

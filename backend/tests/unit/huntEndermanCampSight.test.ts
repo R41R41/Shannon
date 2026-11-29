@@ -105,12 +105,12 @@ describe('EndermanCamp: out to a stand that sees the eyes, a stare, back to the 
       expect(record.stareAt).not.toBeNull();
       // The roof centre is kept: the stand is outside it.
       expect(atRoofCentre(f.bot.entity.position, { x: 0, y: 0, z: 0 })).toBe(false);
-      // After ENDERMAN_STARE_MS it runs back to the centre (the goal is the roof's cell).
-      await camp.advance(f.live, t0 + 600, 14, false);
+      // After STARE_CONE_MS (700 ms in the cone) it runs back to the centre (the goal is the roof's cell).
+      await camp.advance(f.live, t0 + 800, 14, false);
       expect(record.sights[0]).toMatchObject({ result: 'returned', reason: 'stared' });
       expect(atRoofCentre(f.bot.entity.position, { x: 0, y: 0, z: 0 })).toBe(true);
       // Angry now: the hold, from the centre.
-      const held = await camp.advance(f.live, t0 + 700, 9, true);
+      const held = await camp.advance(f.live, t0 + 900, 9, true);
       expect(held.kind).toBe('fight');
       expect(camp.phase).toBe('hold');
       expect(camp.describe(true)).toContain('目の見える所へ歩いて睨む 1/2');

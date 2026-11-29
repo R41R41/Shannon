@@ -735,6 +735,9 @@ export class EndermanCamp {
       if (!this.angeredAt && this.staredSince && this.observation.stareEndedAt !== null
         && this.clock.inConeMs < STARE_CONE_MS && this.restares < 1) {
         this.restares++; this.staredSince = 0; this.observation.stareEndedAt = null;
+      } else if (!this.angeredAt && this.staredSince && this.stareDone()) {
+        // A finished stare from outside that did not anger it is one try spent; another go out is allowed (STARE_TRIES in all).
+        this.stareTries++; this.restares++; this.clock.reset(); this.staredSince = 0; this.observation.stareEndedAt = null;
       }
       this.observe(live, now);
       return null;
