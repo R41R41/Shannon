@@ -50,7 +50,7 @@ import { bedBurst } from '../utils/primitives/bedBurst.js';
 import { BED_RESERVE_DEFAULTS } from '../utils/bedBurst.js';
 import { bedReserve, cancelBedReserve } from '../utils/primitives/bedReserve.js';
 import { breakSpawner } from '../utils/primitives/breakSpawner.js';
-import { silverfishSpawnerNear } from '../utils/spawnerBreak.js';
+import { mayBreakSpawner, silverfishSpawnerNear } from '../utils/spawnerBreak.js';
 import { steadyBeforeHand } from '../utils/primitives/footing.js';
 import { furnacesDueByNow } from '../utils/furnaceDone.js';
 import { handProblem } from '../utils/actHandRules.js';
@@ -195,7 +195,7 @@ const reflexName = (reason: unknown) => { const text = String(reason ?? ''); ret
 const DESCRIPTION = '体に小さな手を最大12個まとめて頼む。体は順に動かし、手ごとに思ったとおりか確かめ、外れたら（失敗・反射・stopIf・満杯）そこで止めて、'
   + '手ごとの1行（止まりは閉じた語・場所・そのマスの今の中身）と新しい地図を JSON で返す。体は回り道・置き場所・道具作り・片づけ・夜の睡眠・戦うかどうかを決めない。'
   + '手: walk / go / dig / place / pillarUp / use / look / jump / sneak / equip / craft / furnace / chest / attack / shoot / eat / drop / pickup / wait / obsidian / portal / fight / mine / make / smelt / vertical / sleep / hunt / tidy / break_spawner。'
-  + 'break_spawner(at:[スポナーのマス] 省略すると12ブロック以内の一番近い銀魚のスポナー,seconds:1〜6 省略6) はポータル部屋の銀魚のスポナーを体が壊す。体が立ち位置（枠の輪の上や溶岩の隣を避けた、スポナーから3.5ブロック以内で見える所）を選んで歩き、足が地面についてから掘り、壊れたか確かめる。壊す間は近接の反射が新しい動きを始めない（体力8未満・溶岩・窒息・火の時を除く）。すでに壊れていれば、すぐ済む。体は部屋に着くと、頭の返事を待たず自分でも壊しに入る。壊した後も石レンガから銀魚は出る。'
+  + 'break_spawner(at:[スポナーのマス] 省略すると12ブロック以内の一番近い銀魚のスポナー,seconds:1〜6 省略6、掘る秒。歩く分は別で、素手だと約7.5秒かかるのでピッケルを持つ) はポータル部屋の銀魚のスポナーを体が壊す。種類が銀魚と読めたスポナーだけ（ブレイズなどのスポナーは、壊すとブレイズロッドが取れなくなるので壊さない）。体が立ち位置（枠の輪の上や溶岩の隣を避けた、スポナーから3.5ブロック以内で見える所）を選んで歩き、足が地面についてから掘り、壊れたか確かめる。壊す間は近接の反射が新しい動きを始めない（体力が逃げ始める線8〜12以下・溶岩・窒息・火・銀魚以外の敵が近い時を除く）。すでに壊れていれば、すぐ済む。体は部屋に着くと、頭の返事を待たず自分でも壊しに入る。壊した後も石レンガから銀魚は出る。'
   + 'bed_burst(at:[foot,head],target:#id,count:1〜5,seconds:1〜60) は頭が施工し選んだ配置で、今のphase2→3進入またはphase3内に短く設置起爆し、竜が座った直後（phase5〜7、頭が向きを変え終えるまでの数秒）も同じ立場から続ける。次の着地は待たず、配置・移動・退避・剣切替は別の手。rel:true・repeat併用不可。爆発確認数を返し、使用だけで討伐としない。'
   + 'bed_reserve(count:1〜10 省略5,seconds:10〜150 省略120) はベッド爆破の予約。頭は座標を渡さず、使うと決めて任せる。体は予約の間ずっと竜の降りる進入（phase2）を見張り、降り始めたら自分で配置を読み、立ち位置まで間に合うか・着地した竜の翼や首が届く所を通らないかを数え、行けるなら歩いて黒曜石の遮蔽を置きベッドを撃ち、待っていた所へ戻る。間に合わない降下は見送って次を待つ。撃った回数・見送った理由・竜の体力の減りを返す。on:false で予約を取り消す。repeat併用不可。'
   + 'vertical: 縦に長く下る・上る。dir(down/up)・shape(stairs=階段 toward 必須 / shaft=真下の縦穴 down だけ / pillar=足の下に置いて真上 up だけ)・toY(足の y)・canDig(必須)・maxDig・canPlace・maxPlace・liquid(stop/seal/seal_water)・range・seconds。体は道探しをせず一段ずつ掘る・置く・歩くだけで、止まる時は「vertical 止まった <code>」の行と進んだ段数を返す。'
@@ -815,7 +815,7 @@ export async function runAct(bot: any, hands: ActHand[], stopIf?: ActStopIf, fac
         try {
           const dug = cellsOf(ctx, hand, hand.at) ?? [];
           const near = silverfishSpawnerNear(bot as never, 10);
-          if (dug.some(cell => blockAt(bot, cell)?.name === 'spawner' || (near && Math.hypot(cell.x - near.x, cell.y - near.y, cell.z - near.z) <= 4))) { host.actHandNow = 'dig-spawner'; (host as { spawnerHandAt?: number }).spawnerHandAt = Date.now(); }
+          if (dug.some(cell => (blockAt(bot, cell)?.name === 'spawner' && mayBreakSpawner(bot as never, cell)) || (near && Math.hypot(cell.x - near.x, cell.y - near.y, cell.z - near.z) <= 4))) { host.actHandNow = 'dig-spawner'; (host as { spawnerHandAt?: number }).spawnerHandAt = Date.now(); }
         } catch { /* the cells are read again by the dig */ }
       }
       fallStops = hand.do === 'go' ? Math.max(4, (hand.maxDrop ?? 3) + 1) : 4;

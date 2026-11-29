@@ -52,9 +52,10 @@ export const HAND_RULES: Readonly<Record<string, HandRule>> = {
     check: hand => hand.on === false ? (hand.count !== undefined || hand.seconds !== undefined ? 'on=false（取り消し）に count・seconds は付けない' : null)
       : hand.on === true ? 'on は false（取り消し）だけ書く。予約するには on を書かない'
         : seconds(hand, BED_RESERVE_SECONDS.least, BED_RESERVE_SECONDS.most) ?? count(hand, BED_RESERVE_COUNT_MAX) },
-  // 2026-11-30: the silverfish spawner of a portal room broken from a safe place (utils/primitives/breakSpawner); the body starts it by itself too. at: the spawner's cell (one), or none for the nearest within 12.
+  // 2026-11-30: the silverfish spawner of a portal room broken from a safe place (utils/primitives/breakSpawner); the body starts it by itself too. Only a spawner that reads silverfish (a blaze spawner is not broken: its rods are what the Nether run needs). at: the spawner's cell (one), or none for the nearest within 12.
   break_spawner: { needs: [], may: ['at', 'seconds'],
-    check: hand => seconds(hand, 1, 6) ?? (hand.at !== undefined && (!Array.isArray(hand.at) || hand.at.length !== 1) ? 'at はスポナーのマス 1 つ（省略すると 12 ブロック以内の一番近い銀魚のスポナー）' : null) },
+    // `seconds` out of 1 to 6 is no refusal: the hand itself holds the dig to that (breakSpawner), and turning the whole act back over it costs a turn of the head for nothing.
+    check: hand => hand.at !== undefined && (!Array.isArray(hand.at) || hand.at.length !== 1) ? 'at はスポナーのマス 1 つ（省略すると 12 ブロック以内の一番近い銀魚のスポナー）' : null },
   mine: { needs: [['block'], ['at']], may: ['count', 'tool', 'collect', 'seconds', 'canDig', 'maxDig', 'exposeOk'],
     check: hand => seconds(hand, 5, 120) ?? count(hand, 64) ?? (hand.at.length > 4 ? 'at は鉱脈のマス 4 つまで（つながった同じ種類を体がたどる）' : null)
       ?? (BLOCK_NAME.test(hand.block) ? null : 'block はブロックの id（例 iron_ore）') ?? names(hand) },

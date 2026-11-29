@@ -3,6 +3,10 @@ import { bodyReader, feetCell, type BlockReader, type Cell } from './localMap.js
 import { isLava, isWater, passable, standable } from './walkRules.js';
 import { scanLoadedBlocks } from './loadedBlockScan.js';
 import { spawnerKind } from './mapMarks.js';
+import { digMsWithBestTool } from './bestToolDigTime.js';
+import { recentHitsOf } from './hitRecord.js';
+import { nativeActionHost } from '../execution/ActionExecution.js';
+import { isThreatEntity } from './hostileMobHints.js';
 
 /**
  * Breaking the silverfish spawner of a stronghold's portal room, by the body (11/30; the 11/29 End run: the head asked six times, and no hand ever reached the spawner's block: the body's own
@@ -17,6 +21,15 @@ export const BREAK_HEALTH = 8;
 /** The stand is within this many metres of the spawner's middle (the eye to the middle: the hand reaches about 4.5). */
 export const BREAK_STAND_M = 3.5;
 export const BREAK_SECONDS = 6;
+/** The walk to the stand is not counted in the dig's seconds (L1): the hand and the body's own start allow this much for it besides. */
+export const BREAK_WALK_MS = 4000;
+/** The body starts by itself only when the dig takes at most this many seconds with the best tool it carries (bare hands: about 7.5 s, which a 6 s hold cannot finish). */
+export const BREAK_AUTO_DIG_S = 5;
+/** What a silverfish spawner's room is full of: the creatures that bite the body there and do not change what the hand does (the reflexes are not held back for others). */
+const ROOM_MOBS = new Set(['silverfish', 'endermite']);
+/** Another creature is this near (metres), or has struck the body within OTHER_STRUCK_MS: the reflexes against it go first, and the break waits (F2). */
+export const OTHER_ENEMY_M = 6;
+export const OTHER_STRUCK_MS = 2500;
 const SEARCH_RADIUS = 14;
 const SEARCH_NODES = 900;
 const SIGHT_STEP = 0.25;
@@ -29,15 +42,19 @@ type Body = {
 
 export const inOverworld = (bot: { game?: { dimension?: unknown } }): boolean => String(bot.game?.dimension ?? 'overworld').includes('overworld');
 
-const nearCache = new WeakMap<object, { at: number; within: number; from: string; found: Cell | null }>();
+const nearCache = new WeakMap<object, Map<number, { at: number; from: string; found: Cell | null }>>();
 const NEAR_CACHE_MS = 800;
 /** The nearest silverfish spawner within `within` metres in the loaded chunks (the block entity says what it spawns; with no word, silverfish seen beside it count), or null. Read again after 0.8 s. */
 export function silverfishSpawnerNear(bot: Body, within = BREAK_SPAWNER_M): Cell | null {
   const at = bot.entity?.position; if (!at) return null;
-  const from = `${Math.floor(at.x)},${Math.floor(at.y)},${Math.floor(at.z)}`, held = nearCache.get(bot);
-  if (held && held.within === within && held.from === from && Date.now() - held.at < NEAR_CACHE_MS) return held.found;
+  // L4: one slot for each `within` (the reflexes ask 12 and 16, the act 10: one slot overwritten by each turn made every look a full scan).
+  const from = `${Math.floor(at.x)},${Math.floor(at.y)},${Math.floor(at.z)}`;
+  let slots = nearCache.get(bot);
+  if (!slots) nearCache.set(bot, slots = new Map());
+  const held = slots.get(within);
+  if (held && held.from === from && Date.now() - held.at < NEAR_CACHE_MS) return held.found;
   const found = silverfishSpawnerScan(bot, within);
-  nearCache.set(bot, { at: Date.now(), within, from, found });
+  slots.set(within, { at: Date.now(), from, found });
   return found;
 }
 function silverfishSpawnerScan(bot: Body, within: number): Cell | null {
@@ -64,16 +81,69 @@ export function framesWithin(bot: Body, within = BREAK_FRAME_M): Cell[] {
 }
 
 /**
+ * What the spawner at `cell` spawns, as far as it can be read (F1): 'silverfish' (the block entity says so, or only silverfish stand beside it), 'other' (another kind: a blaze's, a zombie's: breaking it
+ * costs what it gives, as a blaze spawner's rods), or 'unknown' (nothing is loaded to read, nothing is beside it).
+ */
+export function spawnerSpawns(bot: Body, cell: Cell): 'silverfish' | 'other' | 'unknown' {
+  let kind = '';
+  try { kind = spawnerKind(bot as never, new Vec3(cell.x, cell.y, cell.z)); } catch { kind = ''; }
+  const named = /^湧く: (.+)$/u.exec(kind);
+  if (named) return named[1] === 'silverfish' ? 'silverfish' : 'other';
+  const beside = /^近くに (.+)$/u.exec(kind)?.[1]?.split('・') ?? [];
+  if (beside.length && beside.every(name => name === 'silverfish')) return 'silverfish';
+  return beside.length ? 'other' : 'unknown';
+}
+/**
+ * Whether the hand `break_spawner` (or a `dig`) may treat the spawner at `cell` as the portal room's: its kind reads silverfish; or it cannot be read and the body is in the overworld with a portal frame within
+ * 24 m. Never one that reads another kind (a blaze spawner's rods are what the Nether run needs).
+ */
+export function mayBreakSpawner(bot: Body, cell: Cell): boolean {
+  const kind = spawnerSpawns(bot, cell);
+  if (kind === 'silverfish') return true;
+  return kind === 'unknown' && inOverworld(bot) && framesWithin(bot, 24).length > 0;
+}
+/** Seconds the best tool carried takes for the spawner's block (0: not known: a block that cannot say). */
+export function spawnerDigSeconds(bot: Body, cell: Cell): number {
+  try { return digMsWithBestTool(bot as never, bot.blockAt?.(new Vec3(cell.x, cell.y, cell.z))) / 1000; } catch { return 0; }
+}
+/**
+ * F2: a creature that is not the room's own (not a silverfish or an endermite) is within OTHER_ENEMY_M and a threat, or has struck the body within OTHER_STRUCK_MS: the reflexes against it go first, the break
+ * is not started and one that runs yields (and is not counted as given up). Names it, or null.
+ */
+export function otherEnemyBreaking(bot: Body, now = Date.now()): string | null {
+  const at = bot.entity?.position; if (!at) return null;
+  try {
+    for (const hit of recentHitsOf(nativeActionHost(bot as object))) {
+      if (hit.attackerId === null || ROOM_MOBS.has(hit.attackerType) || Math.abs(Date.now() - Date.parse(hit.at)) > OTHER_STRUCK_MS) continue;
+      return `${hit.attackerType} に打たれた`;
+    }
+  } catch { /* no record: only the creatures near count */ }
+  for (const entity of Object.values(bot.entities ?? {})) {
+    if (!entity?.position || entity === bot.entity || entity.isValid === false) continue;
+    const name = String(entity.name ?? '').toLowerCase();
+    if (!name || ROOM_MOBS.has(name) || !isThreatEntity({ name, type: entity.type, metadata: entity.metadata }, bot.registry?.entitiesByName?.[name]?.type, now, bot as never)) continue;
+    try { if (at.distanceTo(entity.position) <= OTHER_ENEMY_M) return `${name} が ${Math.round(at.distanceTo(entity.position) * 10) / 10}m に居る`; } catch { /* unmeasurable */ }
+  }
+  return null;
+}
+
+/**
  * Whether the body starts the break by itself now: the overworld, a portal frame within BREAK_FRAME_M, a silverfish spawner within BREAK_SPAWNER_M, health at BREAK_HEALTH or more, and the body
  * on the ground and not in water or lava. Returns the spawner and the frames, or null.
  */
-export function breakWanted(bot: Body): { spawner: Cell; frames: Cell[] } | null {
+export function breakWanted(bot: Body, above = BREAK_HEALTH - 1e-6): { spawner: Cell; frames: Cell[] } | null {
   const body = bot.entity;
-  if (!body?.position || !inOverworld(bot) || (bot.health ?? 20) < BREAK_HEALTH || body.isInWater || body.isInLava || body.onGround !== true) return null;
+  // F2: above the flee's line (`above`), not just 8; with another kind of enemy near the reflexes against it go first.
+  if (!body?.position || !inOverworld(bot) || (bot.health ?? 20) < BREAK_HEALTH || (bot.health ?? 20) <= above || body.isInWater || body.isInLava || body.onGround !== true) return null;
+  if (otherEnemyBreaking(bot)) return null;
   const frames = framesWithin(bot);
   if (!frames.length) return null;
   const spawner = silverfishSpawnerNear(bot);
-  return spawner ? { spawner, frames } : null;
+  if (!spawner) return null;
+  // L1: bare hands (about 7.5 s) cannot finish in the hold: the body does not start by itself then (the head's own hand may, with more seconds).
+  const seconds = spawnerDigSeconds(bot, spawner);
+  if (seconds > BREAK_AUTO_DIG_S) return null;
+  return { spawner, frames };
 }
 
 const at = (cell: Cell) => `(${cell.x},${cell.y},${cell.z})`;
