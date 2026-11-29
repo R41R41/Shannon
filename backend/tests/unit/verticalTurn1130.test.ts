@@ -62,7 +62,7 @@ describe('vertical (stairs): lava and water on the way (a turn must not open a h
     const sim = sim0(world('andesite', 64, [flank, column('air', 0, 55, 62, 2), column('air', 2, 55, 62, 0), column('air', -2, 55, 62, 0)]));
     const watch = watchLiquid(sim);
     const outcome = await run(sim, hand({ dir: 'down', shape: 'stairs', toward: 'south', toY: 58, canPlace: ['none'] }), watch.each);
-    expect(outcome).toMatchObject({ ok: false, code: 'no_floor' });
+    expect(outcome, JSON.stringify({ text: outcome.text, progress: outcome.progress, at: (outcome as any).at, feet: feetCell(sim.bot) })).toMatchObject({ ok: false, code: 'no_floor' });
     expect(outcome.text).not.toContain('向きを');
     expect(outcome.progress).toMatchObject({ unit: 'step', done: 1 });
     expect(feetCell(sim.bot)!.z).toBeGreaterThanOrEqual(0);

@@ -121,7 +121,7 @@ describe('an exit that another owner cut off is not a failed exit (11/30, the se
     expect(fourth - third).toBeGreaterThanOrEqual(30_000);
     expect(fourth - third).toBeLessThan(40_000);
   });
-  it('through the reflex's own call: a stop by the signal (a stronger reflex took the body) is a cut, and the keys it held are let go of', async () => {
+  it('through the reflex own call: a stop by the signal (a stronger reflex took the body) is a cut, and the keys it held are let go of', async () => {
     const sim = sim0([PICK, { name: 'cobblestone', count: 5 }]);
     (sim.bot as { actHandNow?: string }).actHandNow = 'go';
     const controller = new AbortController();

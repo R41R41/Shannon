@@ -683,7 +683,7 @@ describe('vertical: liquids (lava-seal-and-stop)', () => {
     expect(outcome.ok, outcome.text).toBe(true);
     expect(outcome.text).toMatch(/向きを南から[北東西]へ変えた/u);
     expect(outcome.text).toContain('水');
-    expect(outcome.progress).toMatchObject({ unit: 'step', done: 7, left: 0 });
+    expect(outcome.progress, JSON.stringify({ text: outcome.text, progress: outcome.progress, feet: feetCell(sim.bot) })).toMatchObject({ unit: 'step', done: 7, left: 0 });
     expect(outcome.progress!.at!.y).toBe(57);
     expect(feetCell(sim.bot)).toEqual(outcome.progress!.at);
     expect(workOf(outcome)).toMatchObject({ placeAttempts: 0, placedConfirmed: 0 });
