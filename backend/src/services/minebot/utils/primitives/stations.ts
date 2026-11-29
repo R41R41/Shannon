@@ -5,6 +5,7 @@ import { furnaceBusy } from './furnace.js';
 import { go } from './go.js';
 import { pickup } from './pickup.js';
 import { currentDimension, forgetStation, peopleUsing, stationsOf, type Station } from './stationLedger.js';
+import { nativeActionHost } from '../../execution/ActionExecution.js';
 import { woodNear } from '../treeSearch.js';
 import { make } from './make.js';
 import { tableInReach } from './craft.js';
@@ -236,12 +237,13 @@ export const TOPUP_FAILED_GAP_MS = 120_000;
 export const TOPUP_MS = 9000;
 async function topUpPickaxes(ctx: StepContext, targets: Cell[], gate: boolean): Promise<string> {
   const bot = ctx.bot;
+  const host = nativeActionHost(bot as object);     // the gap outlives the action: ctx.bot is a new port each time
   try {
     const items = (bot.inventory?.items?.() ?? []) as Array<{ name: string; count: number; maxDurability?: number; durabilityUsed?: number }>;
     const count = pickaxeCount(items);
     if (!spareDueOf(count)) return '';
     const at = bot.entity?.position;
-    if (!at || Date.now() < (nextTopUp.get(bot) ?? 0)) return '';
+    if (!at || Date.now() < (nextTopUp.get(host) ?? 0)) return '';
     // Only when the hand really leaves the place (a target within LEAVE_M is the same work); a gate is leaving always.
     const nearest = Math.min(...targets.map(cell => Math.hypot(cell.x + 0.5 - at.x, cell.y + 0.5 - at.y, cell.z + 0.5 - at.z)));
     if (!gate && !(nearest > LEAVE_M)) return '';
@@ -253,11 +255,11 @@ async function topUpPickaxes(ctx: StepContext, targets: Cell[], gate: boolean): 
     if (kit.canMake < 1) return '';
     if (Number(bot.health ?? 20) < SAFE_HP || bot.entity?.isInWater || bot.entity?.isInLava) return '';
     if (Object.values(bot.entities ?? {}).some((entity: any) => entity && entity !== bot.entity && entity.position && isHostile(bot, entity) && entity.position.distanceTo(at) <= SAFE_HOSTILE_M)) return '';
-    nextTopUp.set(bot, Date.now() + TOPUP_GAP_MS);
+    nextTopUp.set(host, Date.now() + TOPUP_GAP_MS);
     const run = limited(ctx, TOPUP_MS);
     let made = false;
     try { made = (await make(run.ctx, { item: 'stone_pickaxe', count: kit.canMake })).ok === true; } catch { made = false; } finally { run.done(); }
-    if (!made && !ctx.stop.aborted) nextTopUp.set(bot, Date.now() + TOPUP_FAILED_GAP_MS);
+    if (!made && !ctx.stop.aborted) nextTopUp.set(host, Date.now() + TOPUP_FAILED_GAP_MS);
     const now = pickaxeCount((bot.inventory?.items?.() ?? []) as typeof items).stone;
     return made ? `作業台のそばを離れる前に、石のツルハシを ${now} 本まで作った（予備。壊れた時にその場で替えられる）` : '';
   } catch { return ''; }

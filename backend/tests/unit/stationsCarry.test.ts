@@ -3,6 +3,7 @@ import { Vec3 } from 'vec3';
 import { createGround, stepContext, type Ground } from '../helpers/practiceGround.js';
 import { place } from '../../src/services/minebot/utils/primitives/place.js';
 import { make } from '../../src/services/minebot/utils/primitives/make.js';
+import { createMotorPort } from '../../src/services/minebot/execution/ActionExecution.js';
 import { judgeStation, stationMs, STATION_MIN_MS, STATION_MAX_MS, LEAVE_M, TABLE_LEAVE_M, type StationFacts } from '../../src/services/minebot/utils/primitives/stations.js';
 import { noteStation, noteStationContents, stationsOf } from '../../src/services/minebot/utils/primitives/stationLedger.js';
 import { runAct, ACT_HANDS } from '../../src/services/minebot/instantSkills/act.js';
@@ -124,6 +125,22 @@ describe('the stations a body set down, through the act', () => {
     expect(g.nameAt(10, 64, 8)).toBe('air');
     expect(g.countOf('crafting_table')).toBe(1);
     expect(stationsOf(g.bot)).toHaveLength(0);
+  }, 90_000);
+
+  it('is still on the list for the next command: each command acts through a new port of the body (the 11/29 shoot took nothing back)', async () => {
+    const g = open();
+    g.give('crafting_table', 1);
+    const first = createMotorPort(g.bot as object) as typeof g.bot;
+    const second = createMotorPort(g.bot as object) as typeof g.bot;
+    expect(first).not.toBe(second);
+    const put = await place(stepContext(first), { block: 'crafting_table', at: [cell(10, 64, 8)] });
+    expect(put.ok, put.text).toBe(true);
+    for (const body of [first, second, g.bot]) expect(stationsOf(body)).toHaveLength(1);
+    g.bot.entity.position = new Vec3(9.5, 64, 9.5);
+    const taken = parse(await runAct(second, ACT_HANDS.parse([{ do: 'go', to: { x: 30, y: 64, z: 8 } }])));
+    expect(taken.lines[0].line).toContain('拾って持った');
+    expect(g.nameAt(10, 64, 8)).toBe('air');
+    for (const body of [first, second, g.bot]) expect(stationsOf(body)).toHaveLength(0);
   }, 90_000);
 
   it('a furnace smelting stays through a far go; once it has no batch it is taken (with the pickaxe)', async () => {
