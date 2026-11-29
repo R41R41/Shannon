@@ -87,6 +87,11 @@ describe('a bed slept in is left standing by the gate and the stronghold, taken 
     expect(calls.some(call => call.startsWith('dig-block-at'))).toBe(false);
   });
 
+  it('11/29 death 2: a bed slept in 37 m (flat) from the gate on the way down is left standing', async () => {
+    const { skill } = sleeper({ portalAt: new Vec3(38, 14, -37), pack: [{ name: 'white_bed', count: 7, type: 901 }] });
+    expect((await skill.runImpl() as any).bedKept).toBe('gate');
+  });
+
   it('by the stronghold\'s portal room (its frames seen): left standing, said as the portal room', async () => {
     const { skill } = sleeper({ framesAt: new Vec3(30, 60, 5), pack: [{ name: 'white_bed', count: 2, type: 901 }] });
     const result: any = await skill.runImpl();
@@ -143,8 +148,8 @@ describe('bedKeep: the rule on its own', () => {
 
   it('finds the gate by sight or by memory and the portal room by frames or the stronghold, within the ranges', () => {
     const seeing = (name: string, position: { x: number; y: number; z: number } | null) => ({ ...bare(), registry: { blocksByName: { [name]: { id: 5 } } }, findBlock: () => (position ? { position } : null) });
-    expect(anchorNear(seeing('nether_portal', { x: 20, y: 64, z: 0 }) as never, at)).toBe('gate');
-    expect(anchorNear(seeing('nether_portal', { x: 30, y: 64, z: 0 }) as never, at)).toBeNull();
+    expect(anchorNear(seeing('nether_portal', { x: ANCHOR_M - 4, y: 64, z: 0 }) as never, at)).toBe('gate');
+    expect(anchorNear(seeing('nether_portal', { x: ANCHOR_M + 6, y: 64, z: 0 }) as never, at)).toBeNull();
     expect(anchorNear(seeing('end_portal_frame', { x: 35, y: 30, z: 0 }) as never, at)).toBe('stronghold');
     expect(anchorNear({ ...bare(), placeMemory: { recall: (kind?: string) => (kind === 'stronghold' ? [{ position: { x: 30, y: 30, z: 20 } }] : []) } } as never, at)).toBe('stronghold');
     expect(anchorNear(bare() as never, at)).toBeNull();

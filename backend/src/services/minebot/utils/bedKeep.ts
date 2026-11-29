@@ -14,10 +14,13 @@ import { bedExplodesHere, isBedName } from './bedRules.js';
  * Only one bed is the respawn point at a time (the game's rule: the last one slept in); the one before it is told to the head as one that may be taken
  * when the body is by it again (placeMemory.noteBedLeft).
  */
-/** How near (metres, flat) a portal or portal room must be for the bed to be left (a spot may be 10 steps from the body, and the gate's own platform is wide). */
-export const ANCHOR_M = 24;
-/** The stronghold's portal room is wider and found less exactly (frames seen from a distance). */
-export const ANCHOR_STRONGHOLD_M = 40;
+/**
+ * How near (metres, flat) a portal or portal room must be for the bed to be left. 64, not the few blocks "in front of" it: the 11/29 bed that was slept in and picked up on the
+ * way down the second time stood 37 m (flat) from the gate, and a respawn there would have been a minute from the gate and not the 160 m of the world's start. A spot is
+ * up to 10 steps from the body, the gate's own platform is wide, and the portal room's frames are seen from far.
+ */
+export const ANCHOR_M = 64;
+export const ANCHOR_STRONGHOLD_M = 64;
 
 export interface BedKeepBot {
   game?: { dimension?: unknown };
