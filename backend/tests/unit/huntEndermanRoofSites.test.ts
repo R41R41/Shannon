@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Vec3 } from 'vec3';
 import { z } from 'zod';
 import { endermanRoofSites, netherrackNear, noteRoofLaid } from '../../src/services/minebot/utils/huntEndermanCamp.js';
@@ -46,7 +46,10 @@ describe('endermanRoofSites', () => {
     // This fixture has no movement, construction or combat methods; a public probe needs only reads.
   });
 
+  // The sites' ground is read against a clock now (a read of every site's walk took seconds in a big world); the clock stands still here so the whole list is read.
+  afterEach(() => { vi.useRealTimers(); });
   it('puts first the site that sees the most eyes, and says how many it sees', () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
     const wall: Record<string, string> = {};
     for (let z = -6; z <= 3; z++) for (let y = 64; y <= 70; y++) wall[`5,${y},${z}`] = 'stone';
     const bot = body(wall, [enderman(1, 20.5, 0.5)]);

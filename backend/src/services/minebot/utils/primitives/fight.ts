@@ -612,6 +612,7 @@ async function fightWatched(ctx: StepContext, args: FightArgs): Promise<StepOutc
   };
   /** Another creature is after the body (or a reflex holds it) between fights: the planner's mark is not up, the floor has the body. Null: it passed and the hunt goes on. */
   const standAside = async (why: string): Promise<StepOutcome | null> => {
+    dropEndedMarks(nativeActionHost(bot));
     const aside = await waitOutThreat(ctx, bot, THREAT_YIELD_MS, endAt);
     threatSince = Date.now();
     waitedMs += aside.waitedMs;
@@ -1682,6 +1683,8 @@ async function fightOnce(ctx: StepContext, args: FightArgs): Promise<StepOutcome
       } catch { /* nothing kept */ }
     }
     endOwner();
+    // Another creature is near as the hand ends: the mark is not left to hold the floor for 20 s (its grace) while it comes.
+    try { if (ender && huntThreat(bot)) dropEndedMarks(host); } catch { /* the mark stays its grace */ }
     unfollow();
     atHome();
     letGo(bot);

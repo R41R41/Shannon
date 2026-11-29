@@ -59,6 +59,18 @@ describe('roof sites on a tree top (run 10)', () => {
     const report = JSON.parse((await runProbe(body(cap, [], new Vec3(0.5, 70, 0.5), -64), { kind: 'roofsite', radius: 4 })).result);
     expect(report.text).not.toContain('足元 warped_wart_block（木の上）');
   });
+
+  // The same rule keeps what is right: a tree top wide enough to walk out to the ring they jump to (a canopy 35 across) is still offered, said to be one.
+  it('a wide tree top whose cap walks out to the ring is still offered, said to be one', async () => {
+    const cap: Record<string, string> = {};
+    for (let x = -17; x <= 17; x++) for (let z = -17; z <= 17; z++) cap[`${x},69,${z}`] = 'warped_wart_block';
+    const bot = body(cap, [], new Vec3(0.5, 70, 0.5), -64);
+    const { sites } = endermanRoofSites(bot, 4, 5);
+    expect(sites.length).toBeGreaterThan(0);
+    expect(sites.every(site => site.treeTop && site.floor === 'warped_wart_block')).toBe(true);
+    const report = JSON.parse((await runProbe(body(cap, [], new Vec3(0.5, 70, 0.5), -64), { kind: 'roofsite', radius: 4 })).result);
+    expect(report.text).toContain('足元 warped_wart_block（木の上）');
+  });
 });
 
 describe('the way down from an angry one below (run 10)', () => {

@@ -1,5 +1,5 @@
 import { gazeLeaseIds, gazeSuspendRefusal, resumeGaze, suspendGaze } from './gazeGuard.js';
-import { goOutOk, inCone, mutualSight, PICK_DY_MAX, roofWalkable, sidestepCells, StareClock, STARE_CONE_MS, STARE_TRIES, BLIND_WATCH_MS } from './huntEndermanStare.js';
+import { goOutOk, inCone, SNEAK_SPEED, mutualSight, PICK_DY_MAX, roofWalkable, sidestepCells, StareClock, STARE_CONE_MS, STARE_TRIES, BLIND_WATCH_MS } from './huntEndermanStare.js';
 import { Vec3 } from 'vec3';
 import pathfinder from 'mineflayer-pathfinder';
 import { ENDERMAN_ANGRY_STRIKE_HEIGHTS, ENDERMAN_EYE, ENDERMAN_LEGS, endermanLine, atRoofCentre, endermanAngry, endermanStrikePoint, endermanView,
@@ -81,7 +81,7 @@ const ROOF_EXIT_STEP_MS = 2 * RECOVERY_STEP_MS;
  * second. Out only when the target is EXIT_MIN_GAP or more from the exit cell and nothing else hostile is within EXIT_CLEAR of it; back at once when the target
  * comes within EXIT_ABORT of the body. A way back that is blocked or pushed off is walked round once (HOME_WALK_MS) before the hand stops.
  */
-const EXIT_MIN_GAP = 12, EXIT_CLEAR = 8, EXIT_ABORT = 7, HOME_WALK_MS = 3_000;
+const EXIT_MIN_GAP = 10, EXIT_CLEAR = 8, EXIT_ABORT = 7, HOME_WALK_MS = 3_000;
 /**
  * The walk out to a stand that sees the eyes (the owner's 11/29 trial, warped forest: 13 minutes, two pearls; about 255 s of it under one roof
  * waiting for eyes that never came into its sight, and the two-cell exit saw none either). The roof centre is kept; a stand within SIGHT_STAND_STEPS
@@ -680,6 +680,8 @@ export class EndermanCamp {
     // the exit cell, and no other enderman or hostile already near it.
     const exitAt = new Vec3(to.x + 0.5, to.y, to.z + 0.5);
     if (live.position.distanceTo(exitAt) < EXIT_MIN_GAP) return { why: `対象が出口から ${EXIT_MIN_GAP}m 内` };
+    // The way back is sneaked (two cells, about 1.5 s): the target must be that much farther from the roof than it walks in that time and the margin.
+    if (!goOutOk(2, Math.hypot(live.position.x - (this.cell.x + 0.5), live.position.z - (this.cell.z + 0.5)), SNEAK_SPEED)) return { why: `忍び足で戻る間に着かれる（対象が屋根から ${Math.round(Math.hypot(live.position.x - (this.cell.x + 0.5), live.position.z - (this.cell.z + 0.5)))}m）` };
     const bot = this.ctx.bot;
     if ((Object.values(bot.entities ?? {}) as any[]).some(e => e && e.id !== this.targetId && e !== bot.entity && e.position && e.isValid !== false
       && (e.name === 'enderman' || isHostileEntity(e, bot)) && e.position.distanceTo(exitAt) < EXIT_CLEAR)) return { why: `出口の ${EXIT_CLEAR}m 内に別の敵` };
@@ -712,7 +714,7 @@ export class EndermanCamp {
     if (!to) return false;
     const at = new Vec3(to.x + 0.5, to.y, to.z + 0.5);
     if (live.position.distanceTo(at) < EXIT_MIN_GAP) return false;
-    if (!goOutOk(2, Math.hypot(live.position.x - (this.cell.x + 0.5), live.position.z - (this.cell.z + 0.5)))) return false;
+    if (!goOutOk(2, Math.hypot(live.position.x - (this.cell.x + 0.5), live.position.z - (this.cell.z + 0.5)), SNEAK_SPEED)) return false;
     const bot = this.ctx.bot;
     if ((Object.values(bot.entities ?? {}) as any[]).some(e => e && e.id !== this.targetId && e !== bot.entity && e.position && e.isValid !== false
       && (e.name === 'enderman' || isHostileEntity(e, bot)) && e.position.distanceTo(at) < EXIT_CLEAR)) return false;

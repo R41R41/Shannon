@@ -215,12 +215,11 @@ describe('the hunt stands aside for another creature, and goes on (the watch bet
     Object.assign(bot, { heldItem: sword, lookAt: async () => {}, setControlState: () => {}, clearControlStates: () => {}, equip: async () => {}, getControlState: () => false, pathfinder: { stop: () => {}, setGoal: () => {}, isMoving: () => false } });
     bot.inventory = { items: () => [sword], slots: new Array(46).fill(null) };
     bot.entities[7].position = new Vec3(-12.5, 64, 0.5);
-    const t0 = Date.now();
     const running = fight(ctx(bot) as any, { target: 'enderman', seconds: 60, pearls: 3 } as any);
     await vi.advanceTimersByTimeAsync(3_000);
     const out: any = await running;
     expect(out.reason).toBe('missing_item');
-    expect(Date.now() - t0).toBeLessThan(3_000);
+    expect(out.text).not.toContain('秒見張');
   });
 });
 

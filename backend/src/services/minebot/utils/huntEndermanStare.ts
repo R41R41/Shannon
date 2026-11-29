@@ -28,6 +28,8 @@ export const BLIND_WATCH_MS = 8_000;
 /** The body steps out of the roof no farther than this to stare (about 3 s at a run), and goes only when the way back is this much shorter than the way it comes. */
 export const OUT_MAX_M = 15, RETURN_MARGIN_MS = 1_000;
 /** Enderman speeds (means of the 11/29 record: 3-6, median 4.5 m/s), the run back (5 m/s), the teleport in (30 ticks) and where it lands (16 m). */
+/** The way back from the two-cell exit is sneaked, not run (about 1.3 m/s: 1.5 s for two cells; the estimate had been the run's 0.4 s). */
+export const SNEAK_SPEED = 1.3;
 export const ENDER_SPEED = 4.5, RUN_SPEED = 5, TELEPORT_MS = 1_500, TELEPORT_TO_M = 16;
 /** Fewer than this many fit endermen within 64 m and the hunt moves, at most this far, and at most this often a hunt. */
 export const MOVE_BELOW = 2, MOVE_MAX_M = 128, MOVES_MAX = 3;
@@ -120,9 +122,9 @@ export function arrivalMs(d: number): number {
  * Whether to step out of the roof to `standDistance` metres off it (at most OUT_MAX_M) and stare at an enderman `targetFromRoof` metres from the roof:
  * only when the run back is RETURN_MARGIN_MS or more shorter than the time the enderman takes (a stare of STARE_CONE_MS and the run both before it comes).
  */
-export function goOutOk(standDistance: number, targetFromRoof: number): boolean {
+export function goOutOk(standDistance: number, targetFromRoof: number, speed = RUN_SPEED): boolean {
   if (standDistance > OUT_MAX_M) return false;
-  const back = (standDistance / RUN_SPEED) * 1000;
+  const back = (standDistance / speed) * 1000;
   return back + RETURN_MARGIN_MS <= arrivalMs(targetFromRoof);
 }
 
