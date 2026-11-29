@@ -325,7 +325,9 @@ describe('run62 #11 #9: a skeleton\'s arrows at a bare body (02:34:22 to 37: 4, 
     bot.entities[77] = mob(77, 'zombie', -6.5, 56, 0.5);
     const end = markHeadCombat(bot, 'fight', ['zombie'], Date.now(), 77);
     const endEngagement = beginEngagement(bot, ['zombie']);
-    expect(isHeadCombatActive(bot)).toBe(true);
+    // 11/30: marked; the skeleton within 8 m is another kind, so it breaks in and the mark no longer holds the body from it.
+    expect(bot.headCombat).toHaveLength(1);
+    expect(isHeadCombatActive(bot)).toBe(false);
     tick(bot);
     clock.at += 1000; shotBy(bot, 9727, 4); tick(bot);
     await vi.waitFor(() => expect(covers(ledger)).toHaveLength(1), { timeout: 4000, interval: 5 });

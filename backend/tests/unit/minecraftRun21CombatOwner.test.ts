@@ -80,7 +80,8 @@ describe('combat owner: when the planner\'s fight holds the body', () => {
     expect(bot.headCombat ?? []).toHaveLength(0);
     expect(isHeadCombatActive(bot)).toBe(false);
     for (const kinds of [['zombie'], ['wither_skeleton'], ['enderman'], ['blaze'], ['ender_dragon'], ['*']]) {
-      const fresh = fixture().bot;
+      // The default zombie is moved out of the 8 m ring: a creature of another kind that is near breaks in on a fight with a named kind (11/30).
+      const fresh = fixture({ zombieAt: 30 }).bot;
       markHeadCombat(fresh, 'fight', kinds);
       expect(isHeadCombatActive(fresh), kinds.join()).toBe(true);
     }
@@ -105,7 +106,8 @@ describe('combat owner: when the planner\'s fight holds the body', () => {
   });
 
   it('a fight named for one kind holds only for that kind', () => {
-    const { bot } = fixture({ zombieAt: 5 });
+    // 11/30: the zombie is 12 m off (a creature of another kind within 8 m breaks in on a named fight).
+    const { bot } = fixture({ zombieAt: 12 });
     const end = markHeadCombat(bot, 'attack-continuously', ['skeleton'], 1_000_000); end();
     expect(isHeadCombatActive(bot, 1_002_000)).toBe(false);             // only a zombie is near
     bot.entities[3] = { id: 3, name: 'skeleton', position: new Vec3(8, 65, 0), isValid: true };

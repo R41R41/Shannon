@@ -1781,8 +1781,17 @@ const SWEEP_SPARED = new Set(['piglin', 'piglin_brute', 'zombified_piglin', 'iro
 /** The names of the calm creatures within `within` of the target (not the target itself). */
 export function calmNear(bot: FloorBody, target: FloorEntity, within = SWEEP_GUARD_M): string[] {
   const around = target.position; if (!around) return [];
+  const world = bot as unknown as { time?: { isDay?: boolean }; game?: { dimension?: string } };
+  // L5: an enderman that is not angry (a look or a blow angers it) and a spider in daylight in the overworld (neutral until struck) are spared too. They are spared as BYSTANDERS: the target itself is never counted,
+  // so the blow at a hunted enderman is the same blow as ever.
+  const calmKind = (entity: FloorEntity): boolean => {
+    const name = String(entity.name ?? '').toLowerCase();
+    if (SWEEP_SPARED.has(name)) return true;
+    if (name === 'enderman') return !isAngry(entity as never, bot.registry);
+    return name === 'spider' && world.time?.isDay === true && String(world.game?.dimension ?? 'overworld').includes('overworld');
+  };
   return others(bot).filter(entity => entity !== target && (target.id === undefined || entity.id !== target.id)
-    && SWEEP_SPARED.has(String(entity.name ?? '').toLowerCase()) && entity.position.distanceTo(around) <= within).map(entity => String(entity.name));
+    && calmKind(entity) && entity.position.distanceTo(around) <= within).map(entity => String(entity.name));
 }
 export function calmPiglinNear(bot: FloorBody, target: FloorEntity, within = SWEEP_GUARD_M): boolean { return calmNear(bot, target, within).length > 0; }
 const inNether = (bot: FloorBody): boolean => /nether/iu.test(String((bot as { game?: { dimension?: string } }).game?.dimension ?? ''));
@@ -1810,13 +1819,18 @@ export function sweepStillThreatens(bot: FloorBody, weapon: Item | null | undefi
  */
 export async function sweepWithout(bot: FloorBody, needed: boolean, strike: () => void): Promise<void> {
   if (!needed) { strike(); return; }
-  try { bot.setControlState('sprint', true); } catch { strike(); return; }
+  // L5: food 6 or less: the body cannot sprint (the game stops a sprint at food 6), so the blow is struck in the air instead: the sweep needs the feet on the ground as well.
+  const hungry = typeof bot.food === 'number' && bot.food <= SPRINT_FOOD;
+  const key = hungry ? 'jump' : 'sprint';
+  try { bot.setControlState(key, true); } catch { strike(); return; }
   try {
-    await new Promise<void>(resolve => setTimeout(resolve, 60));
+    await new Promise<void>(resolve => setTimeout(resolve, hungry ? 140 : 60));
     strike();
     await new Promise<void>(resolve => setTimeout(resolve, 60));
-  } finally { try { bot.setControlState('sprint', false); } catch { /* the body is gone */ } }
+  } finally { try { bot.setControlState(key, false); } catch { /* the body is gone */ } }
 }
+/** At this food or less the game does not let the body sprint. */
+const SPRINT_FOOD = 6;
 
 export function lastStandChoice(bot: FloorBody, skip?: LastStand['kind'], cause: 'low-health' | 'creeper' = 'low-health'): LastStand | null {
   const body = bot.entity; if (!body) return null;
@@ -3974,7 +3988,8 @@ export function installFloorReflexes(bot: FloorBody, config: FloorConfig = floor
     // F5: it is only 'no strike' when the body can actually run (a heading the flee would take). With no way out the enemy is struck first, as before (the 11/29 hoglins did not let the body walk away).
     if (read.losing) {
       let canRun = false;
-      try { canRun = fleeHeading(bot, read.near.map(({ entity }) => entity.position)) !== null; } catch { canRun = false; }
+      // A refusal the flee made a moment ago (no safe way to run) is the same answer: no new look at the ground.
+      if (t >= (state.fleeRefusedUntil ?? 0)) { try { canRun = fleeHeading(bot, read.near.map(({ entity }) => entity.position)) !== null; } catch { canRun = false; } }
       if (canRun) { outside(read.losing, true); return false; }
     }
     // A kind the planner is fighting by choice (a fight skill's engagement, not an act's accept) is left to that fight above the flee's health, as the melee hand does.

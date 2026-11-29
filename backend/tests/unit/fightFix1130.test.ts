@@ -105,13 +105,19 @@ describe('A1: a weapon that does not sweep (death 1: the sweep at an enderman an
 
 describe('A2: a walk for drops is let go of when it costs health (death 1: 2.8 s, three blows of 3.7, no reflex)', () => {
   const zombie = (id: number, at: Vec3) => creature(id, 'zombie', at);
-  it('struck, low with an enemy near, or two enemies near: let go; calm: not', () => {
+  // 11/30, the fight review (F6): let go for a fight that cannot be won or a health at the flee's line, not for one beatable enemy, a point of health lost, or a health merely under 15.
+  it('a lost fight or the flee's line: let go; one beatable enemy, a point lost, health 14: not', () => {
+    const piglin = (id: number, at: Vec3) => creature(id, 'piglin', at);
     expect(dropDangerWhy(body({ health: 20 }), 20)).toBeNull();
-    expect(dropDangerWhy(body({ health: 16.3 }), 20)).toMatch(/打たれた/u);
-    expect(dropDangerWhy(body({ health: 14, mobs: [zombie(2, new Vec3(5, 64, 0.5))] }), 14)).toMatch(/体力が 14 と低く/u);
-    expect(dropDangerWhy(body({ health: 14 }), 14)).toBeNull();
-    expect(dropDangerWhy(body({ health: 20, mobs: [zombie(2, new Vec3(5, 64, 0.5)), zombie(3, new Vec3(6, 64, 0.5))] }), 20)).toMatch(/2 体の敵/u);
-    expect(dropDangerWhy(body({ health: 20, mobs: [zombie(2, new Vec3(30, 64, 0.5))] }), 20)).toBeNull();
+    expect(dropDangerWhy(body({ health: 16.3, items: [IRON_SWORD] }), 20)).toBeNull();                       // a point (or three) lost, nobody near
+    expect(dropDangerWhy(body({ health: 14, items: [IRON_SWORD], mobs: [zombie(2, new Vec3(5, 64, 0.5))] }), 14)).toBeNull();   // one zombie, beatable: the pearl is picked up
+    expect(dropDangerWhy(body({ health: 20, items: [IRON_SWORD], mobs: [zombie(2, new Vec3(30, 64, 0.5))] }), 20)).toBeNull();
+    expect(dropDangerWhy(body({ health: 8, items: [IRON_SWORD] }), 20)).toMatch(/逃げ始める線/u);
+    // The 11/29 scene: three piglins and a brute near the drops of an enderman: let go.
+    const crowd = body({ health: 20, items: [IRON_SWORD], mobs: [piglin(2, new Vec3(5, 64, 0.5)), piglin(3, new Vec3(6, 64, 1.5)), piglin(4, new Vec3(6, 64, -0.5)), creature(5, 'piglin_brute', new Vec3(7, 64, 0.5))] });
+    expect(dropDangerWhy(crowd, 20)).toMatch(/勝てない/u);
+    // Bare hands against two zombies: not winnable.
+    expect(dropDangerWhy(body({ health: 20, mobs: [zombie(2, new Vec3(5, 64, 0.5)), zombie(3, new Vec3(6, 64, 0.5))] }), 20)).toMatch(/勝てない/u);
   });
   it('what was left is remembered with the places and the reason, and said in the dig result', () => {
     const bot = body();
@@ -150,7 +156,8 @@ describe('A2: a walk for drops is let go of when it costs health (death 1: 2.8 s
     // A big blow at once reads as a fall: 15.5 to 9 in one blow puts the limit at 10 (the flee goes first there, where the fixed limit would have let a blow back go on).
     expect(fleeLimitFromLoss([{ at: 0, health: 15.5 }, { at: 100, health: 9 }], 9, 300)).toBe(10);
     // Through the body: the trail is made as the flee asks.
-    const bot = { health: 20 } as { health: number };
+    // (the falls are the blows of a creature near: a fall of health with no creature near is not a fight, F3)
+    const bot = { health: 20, entity: { position: new Vec3(0.5, 64, 0.5) }, entities: { 2: creature(2, 'zombie', new Vec3(3.5, 64, 0.5)) }, registry: { entitiesByName: { zombie: { type: 'hostile' } } } } as any;
     expect(dynamicFleeHealth(bot, 1000)).toBe(FLEE_FLOOR);
     bot.health = 16.3; expect(dynamicFleeHealth(bot, 2000)).toBe(8); bot.health = 12.7; expect(dynamicFleeHealth(bot, 3100)).toBe(11); bot.health = 9.3;
     expect(dynamicFleeHealth(bot, 4180)).toBe(12);

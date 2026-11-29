@@ -24,15 +24,16 @@ function scene(options: { mobs?: any[] } = {}) {
 const run = (bot: any) => collectDrops(bot as never, { origins: [new Vec3(6, 64, 0)], expectedItems: ['ender_pearl'], beforeInventory: new Map(), beforeEntityIds: new Set(), policy: 'all', timeoutMs: 4000, spawnWaitMs: 0 });
 
 describe('A2: a pickup is let go of in danger, and what was left is kept', () => {
-  it('struck on the way: the walk ends at once, no second walk, and the drop is remembered with its place and the reason', async () => {
+  it('a crowd comes on the way: the walk ends at once, no second walk, and the drop is remembered with its place and the reason', async () => {
     walks.calls = 0;
     const bot: any = scene();
-    walks.onWalk = () => { bot.health = 16.3; };
+    // Three zombies come in while the body walks (bare hands: the fight cannot be won).
+    walks.onWalk = () => { for (const id of [30, 31, 32]) bot.entities[id] = { id, name: 'zombie', type: 'hostile', position: new Vec3(5, 64, id - 30), metadata: [] }; };
     expect(await run(bot)).toEqual([]);
     expect(walks.calls).toBe(1);
     const held = leftDropsOf(bot)!;
     expect(held.drops).toEqual([{ x: 6, y: 64, z: 0, name: 'ender_pearl' }]);
-    expect(held.why).toMatch(/打たれた/u);
+    expect(held.why).toMatch(/勝てない/u);
     expect(leftDropsWords(held)).toMatch(/ender_pearl \(6,64,0\)/u);
     walks.onWalk = null;
   });
@@ -42,7 +43,7 @@ describe('A2: a pickup is let go of in danger, and what was left is kept', () =>
     const bot: any = scene({ mobs: [{ id: 20, name: 'zombie', type: 'hostile', position: new Vec3(4.5, 64, 0.5), metadata: [] }, { id: 21, name: 'zombie', type: 'hostile', position: new Vec3(4.5, 64, 2.5), metadata: [] }] });
     await run(bot);
     expect(walks.calls).toBe(0);
-    expect(leftDropsOf(bot)?.why).toMatch(/2 体の敵/u);
+    expect(leftDropsOf(bot)?.why).toMatch(/勝てない/u);
   });
 
   it('calm: it walks as before', async () => {
