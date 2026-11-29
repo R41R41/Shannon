@@ -151,6 +151,36 @@ export function thoughtOf(command: Pick<Command, 'context'>): string | null {
   return typeof thought === 'string' ? clip(thought.replace(/\s+/gu, ' '), MAX_THOUGHT_TEXT) || null : null;
 }
 
+/**
+ * 11/30: where the hand that runs now is going, for the mod's "あと N ブロック" (`aim.dest`, contract-mod): the end point of a `go` (its `to`) or a `walk` (its `to`, else the last
+ * point of its `path`), as the hand asked it, in the world the body is in. `y` only when the hand gave one (a go without a height is the body's to settle). None for a hand that
+ * goes nowhere in particular, for `goals` (any one of several: which one is reached is not known), and for a spot given relative to the feet or to the facing (it
+ * has no fixed point until the hand starts). The mod works the distance out from the body's own position, so nothing is sent at each step.
+ */
+export function destOf(hand: (StepLike & { rel?: boolean }) | undefined, dimension: unknown): { x: number; y?: number; z: number; dimension?: string } | null {
+  if (!hand || (hand.do !== 'go' && hand.do !== 'walk') || hand.rel) return null;
+  const spot = hand.to ?? (hand.do === 'walk' && Array.isArray(hand.path) ? hand.path.at(-1) : undefined);
+  const p = spot as { x?: unknown; y?: unknown; z?: unknown } | undefined;
+  if (!p || typeof p.x !== 'number' || typeof p.z !== 'number' || !Number.isFinite(p.x) || !Number.isFinite(p.z)) return null;
+  const world = typeof dimension === 'string' && dimension ? dimension : undefined;
+  return { x: p.x, ...(typeof p.y === 'number' && Number.isFinite(p.y) ? { y: p.y } : {}), z: p.z, ...(world ? { dimension: world } : {}) };
+}
+
+/**
+ * 11/30: how far a long hand is, from what the body already counts (`aim.progress`, contract-mod): the pearls in the pack against the hunt's `pearls` goal (the number the
+ * hand itself stops at), else, for an act of two hands or more, the hands done of those asked (unit 手). None when no count is known.
+ */
+export function progressOf(hand: (StepLike & { pearls?: unknown }) | undefined, steps: Array<{ status: string }> | undefined, pack: Array<{ name?: string; count?: number }> | undefined)
+  : { done: number; total: number; unit: string } | null {
+  const goal = Number(hand?.pearls);
+  if (hand?.do === 'fight' && typeof hand.target === 'string' && /^enderman$/u.test(hand.target.trim()) && Number.isInteger(goal) && goal >= 1 && goal <= 64 && pack) {
+    const have = pack.filter(item => item?.name === 'ender_pearl').reduce((sum, item) => sum + Math.max(0, Number(item.count) || 0), 0);
+    return { done: Math.min(have, goal), total: goal, unit: '個' };
+  }
+  if (steps && steps.length >= 2) return { done: steps.filter(step => step.status === 'completed').length, total: steps.length, unit: '手' };
+  return null;
+}
+
 /** What the body is waiting for while the running act's hand is a wait, a sleep or a smelt: a few words, or null. */
 export function waitingFor(hand: StepLike | undefined): string | null {
   switch (hand?.do) {
@@ -550,11 +580,17 @@ export class CommonFcaUiModBridge implements CommonFcaObserver {
     const next = [...task.waiting.values()].filter(item => item.aim).map(item => shown(item.aim!));
     const hand = running && task.act && task.running.has(task.act.commandId) ? this.handOfRunning(task) : undefined;
     const waited = waitingFor(hand);
+    // 11/30: the end point of the hand that runs and a count, for the mod's distance and progress. A reflex that holds the body is not the hand's going: no end point then.
+    const body = this.options.source as { game?: { dimension?: unknown }; inventory?: { items?(): Array<{ name?: string; count?: number }> } } | undefined;
+    const dest = hand && !this.reflex ? destOf(hand, body?.game?.dimension) : null;
+    let pack: Array<{ name?: string; count?: number }> | undefined;
+    try { pack = body?.inventory?.items?.(); } catch { pack = undefined; }
+    const progress = hand ? progressOf(hand, task.act?.steps, pack) : null;
     const waits = waited ? [clip(aim ? `${aim.text}（${waited}）` : waited, MAX_AIM_TEXT)] : [];
     return {
       thought: thoughts[0] ?? null,
       thoughts,
-      aim: aim ? { ...shown(aim), ...(running?.at ? { agoSeconds: ago(running.at) } : {}) } : null,
+      aim: aim ? { ...shown(aim), ...(running?.at ? { agoSeconds: ago(running.at) } : {}), ...(dest ? { dest } : {}), ...(progress ? { progress } : {}) } : null,
       next, moves, waits,
     };
   }
