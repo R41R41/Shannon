@@ -1,4 +1,5 @@
 import { Vec3 } from 'vec3';
+import { BodyMap } from '../execution/motorHosts.js';
 import { entityHealth } from './mapMarks.js';
 import { bodyReader, type BlockReader } from './localMap.js';
 import { blastAt, CRYSTAL_REACH } from './crystalBlast.js';
@@ -38,7 +39,7 @@ export function dragonPhaseOf(bot: Bot, dragon: any): number | null {
 }
 
 /** How long (seconds) the dragon has been in this phase, as this body has watched: 0 at the first look and at a change. Call it each time the phase is read. */
-const clocks = new WeakMap<object, { id: number; phase: number | null; since: number }>();
+const clocks = new BodyMap<{ id: number; phase: number | null; since: number }>();
 export function phaseSeconds(bot: Bot, dragon: any, phase: number | null, now = Date.now()): number {
   const held = clocks.get(bot);
   if (!held || held.id !== dragon.id || held.phase !== phase) { clocks.set(bot, { id: dragon.id, phase, since: now }); return 0; }

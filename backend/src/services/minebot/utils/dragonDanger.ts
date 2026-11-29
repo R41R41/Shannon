@@ -1,4 +1,5 @@
 import { Vec3 } from 'vec3';
+import { BodyMap } from '../execution/motorHosts.js';
 import { bodyReader } from './localMap.js';
 import { BREATH_RADIUS_MIN, boxCentre, boxesOverlap, bodyBoxAt, flameCloudCentre, inflate, isPerched, partBox, shift, type Box, type P3 } from './dragonParts.js';
 import { dragonPhaseOf, endDragonOf, fountainOf, phaseSeconds } from './dragonState.js';
@@ -115,7 +116,7 @@ const CHARGING_PHASE = 8;
  */
 const LANDING_PHASES: ReadonlySet<number> = new Set([2, 3]);
 const LANDING_REST_Y = 0.78;
-const trails = new WeakMap<object, { id: number; samples: Array<{ at: number; p: P3 }> }>();
+const trails = new BodyMap<{ id: number; samples: Array<{ at: number; p: P3 }> }>();
 
 /** Where the dragon was a moment ago, noted at each look, and the speed it gives in blocks a second (null at the first looks). */
 function dragonVelocity(bot: object, dragon: { id: number; position: P3 }, now: number): P3 | null {
@@ -137,9 +138,9 @@ function dragonVelocity(bot: object, dragon: { id: number; position: P3 }, now: 
  * What the client has watched of the dragon, noted at each look (the floor reflex looks every tick, and each hazard check notes it again; a second note in the same tick only replaces the first):
  * the charge it is making (the target is the body's place when the charge began, as in the game: it does not follow the body), and the positions of the landing approach for its soonest time.
  */
-const charges = new WeakMap<object, { id: number; target: P3; lastSeen: number }>();
-const approaches = new WeakMap<object, { id: number; samples: Array<{ tick: number; position: P3 }> }>();
-const exits = new WeakMap<object, { id: number }>();
+const charges = new BodyMap<{ id: number; target: P3; lastSeen: number }>();
+const approaches = new BodyMap<{ id: number; samples: Array<{ tick: number; position: P3 }> }>();
+const exits = new BodyMap<{ id: number }>();
 /** A charge not looked at for this long is a new one (the phase left and came back). */
 const CHARGE_EPISODE_GAP_MS = 1500;
 const MS_PER_TICK = 50;
