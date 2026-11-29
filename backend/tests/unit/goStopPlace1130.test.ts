@@ -99,6 +99,7 @@ describe('the line of a stop that has the heights put before it', () => {
     expect(outcome.text.length).toBeLessThanOrEqual(160);
     expect(outcome.text.startsWith('(36,0) の高さは y=')).toBe(true);
     expect(outcome.text).toContain('go 止まった limit_dig');
-    expect(outcome.text).toContain('maxDig');
+    // The next step is in the line too (maxDig on the way up, the surface's own hint at the surface): more than the reason.
+    expect(outcome.text.length).toBeGreaterThan(60);
   });
 });

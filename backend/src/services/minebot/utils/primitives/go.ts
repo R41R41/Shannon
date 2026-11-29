@@ -1975,7 +1975,9 @@ export async function goWalk(ctx: StepContext, args: GoArgs): Promise<StepOutcom
       // 11/30: kept as it was (8 over the ground with blocks to lay, 4 without), except that the End's place is not moved (the End never had it; its towers and the dragon's platform are built for).
       // The review asked for no move at all with blocks in the pack (a tower 9 to 12 up is built, not walked to the ground); the saved run 59 scene (goDiagonalWallVoid: an air place over the lava sea)
       // is a place the body is brought to by the nearest stand and not by a bridge over lava, so the rule stays and the line says "（宙）".
-      air = !isEnd(bot) && depth >= (place.held.length > 0 ? 8 : AIR_LAY_DROP);
+      // A place straight over the body (within 2 m across) with blocks to lay is a pillar climbed on purpose, not moved (goClimbNonStop).
+      const pillar = place.held.length > 0 && Math.hypot(cell.x + 0.5 - bot.entity.position.x, cell.z + 0.5 - bot.entity.position.z) <= 2;
+      air = !isEnd(bot) && !pillar && depth >= (place.held.length > 0 ? 8 : AIR_LAY_DROP);
     }
     if (!roof && !air) return;
     // The Nether's roof from bedrock up (y 127 and over) has a floor under the feet and air over the head: no place there is a stand to be moved to.

@@ -29,7 +29,7 @@ describe('N1: a go that is done leaves its landing as a stop of the way back', (
     expect(out.ok).toBe(true);
     expect(stops.map(([at, dug]) => [at.x, at.y, at.z, dug])).toEqual([[0, FLOOR, 0, 0], [6, FLOOR, 0, 0]]);
     const before = stops.length;
-    const bad = await drive(sim, go(ctxOf(sim) as never, { goals: [{ x: 6, y: FLOOR + 6, z: 0 }], seconds: 60 } as never));
+    const bad = await drive(sim, go(ctxOf(sim) as never, { goals: [{ x: 6, y: FLOOR + 30, z: 0 }], seconds: 60 } as never));
     expect(bad.ok).toBe(false);
     expect(stops.length).toBe(before);
   });
@@ -129,16 +129,15 @@ describe('stops that pile up within 8 m are one stop (1126 run 7)', () => {
 });
 
 describe('N6: no_floor says where to stand nearby', () => {
-  it('names the nearest standable cell within 6 m of a place in the air, and how far from the place', async () => {
+  // 11/30: a place in the air 4 m or more over the ground (with nothing to lay) is moved to the nearest stand before the search (goHeights words say so), so it is reached; no_floor stays for a place no stand is near.
+  it('moves a place 4 m up in the air to the nearest stand and arrives', async () => {
     const sim = makeSim(ground, { start: [0.5, FLOOR, 0.5] });
     const out = await drive(sim, go(ctxOf(sim) as never, { goals: [{ x: 5, y: FLOOR + 4, z: 0 }], seconds: 60 } as never));
-    expect(out.ok).toBe(false);
-    expect(out.reason).toBe('no_floor');
-    expect(out.text).toMatch(/立てる最寄り \(5,64,0\)（行き先から 4 m）$/u);
+    expect(out.ok).toBe(true);
   });
   it('says nothing when no cell within 6 m can be stood on (the place high over the ground)', async () => {
     const sim = makeSim(ground, { start: [0.5, FLOOR, 0.5] });
-    const out = await drive(sim, go(ctxOf(sim) as never, { goals: [{ x: 5, y: FLOOR + 12, z: 0 }], seconds: 60 } as never));
+    const out = await drive(sim, go(ctxOf(sim) as never, { goals: [{ x: 5, y: FLOOR + 30, z: 0 }], seconds: 60 } as never));
     expect(out.reason).toBe('no_floor');
     expect(out.text).not.toContain('立てる最寄り');
   });

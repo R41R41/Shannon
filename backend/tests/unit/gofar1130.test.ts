@@ -70,7 +70,7 @@ describe('which go takes the far route', () => {
     const result = await act(sim, [{ do: 'go', to: { x: 200, y: 64, z: 0 } }]);
     expect(json(result).ok).toBe(true);
     expect(x(sim)).toBeGreaterThan(197);
-    expect(seen.routeLines.length).toBe(1);
+    expect(seen.routeLines.length, JSON.stringify(seen.routeLines)).toBe(1);
     expect(seen.routeLines[0]).toMatch(/^longroute end=arrived predicted=\d+s actual=\d+s ratio=/u);
     expect(carryOf(sim.bot)).toBeUndefined();
     // The sprint-swim is on for every leg walked, and off when the go is over (M1).
@@ -155,7 +155,7 @@ describe('the act\'s time', () => {
     expect(second.got.outcome!.ok).toBe(true);
     expect(x(sim)).toBeGreaterThan(297);
     expect(stoppedAt).toBeLessThan(x(sim));
-    expect(seen.routeLines[seen.routeLines.length - 1]).toMatch(/end=arrived.* resumed /u);
+    expect(seen.routeLines[seen.routeLines.length - 1], JSON.stringify(seen.routeLines)).toMatch(/end=arrived.* resumed /u);
     expect(carryOf(sim.bot)).toBeUndefined();
   });
 
@@ -189,7 +189,7 @@ describe('the act\'s time', () => {
     expect(carryOf(sim.bot)).toBeDefined();
     const second = await act(sim, [{ do: 'go', to: { x: 300, y: 64, z: 0 } }]);
     expect(json(second).ok).toBe(true);
-    expect(seen.routeLines[seen.routeLines.length - 1]).toMatch(/resumed/u);
+    expect(seen.routeLines[seen.routeLines.length - 1], JSON.stringify(seen.routeLines)).toMatch(/resumed/u);
   });
 
   it("a go cut from outside while it runs on its own (not through the act's hands) is let go the same way", async () => {
