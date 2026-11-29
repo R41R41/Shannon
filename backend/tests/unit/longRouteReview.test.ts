@@ -116,7 +116,7 @@ describe('what a trip says and does (M2, M3, L3, L4, L5, L6, L11)', () => {
     let t = 1_000_000;
     const now = () => t;
     const walk: LegWalk = async (cell, s) => { t += 20_000; return mover(bot)(cell, s); };
-    const result = await goByLongRoute(ctxOf(bot, t + 70_000), { x: 404, z: 4 }, walk, { emit: () => {}, now });
+    const result = await goByLongRoute(ctxOf(bot, t + 50_000), { x: 404, z: 4 }, walk, { emit: () => {}, now });
     expect(result?.summary.reason).toBe('act_time');
     expect(result?.text).toMatch(/残り \d+m.*同じ行き先の go をもう一度出すと.*続きから進む/u);
     expect(carryOf(bot)).toBeDefined();
