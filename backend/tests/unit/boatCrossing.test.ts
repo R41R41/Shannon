@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EventEmitter } from 'events';
 import { Vec3 } from 'vec3';
-import { boatFromWood, crossByBoat, lookDegrees, noteBoatModMissing, parseBoatLine, sampleColumn, waterRunAlong, type ColumnReader } from '../../src/services/minebot/utils/boatCrossing.js';
+import { boatFromWood, crossByBoat, floatingBoatNear, lookDegrees, noteBoatModMissing, parseBoatLine, sampleColumn, waterRunAlong, type ColumnReader } from '../../src/services/minebot/utils/boatCrossing.js';
 
 // Land (stone to y62) for x < 10, a sea (water to y62) from x=10 to x=99, land again from x=100. Small made-up numbers only.
 const world: ColumnReader = (x, y, _z) => {
@@ -144,5 +144,36 @@ describe('crossByBoat before the walk of a go', () => {
     const more = fakeBot([{ name: 'spruce_log', count: 3 }], () => {});
     expect(boatFromWood(more)).toEqual({ boat: 'spruce_boat', enough: true });
     noteBoatModMissing(more);
+  });
+});
+
+describe('a boat floating by, and the reach a long route asks for', () => {
+  it('finds the nearest floating boat within reach, and no other thing', () => {
+    const bot = fakeBot([], () => {});
+    bot.entities = {
+      1: { id: 1, name: 'oak_boat', position: new Vec3(20.5, 62.5, 0.5) },
+      2: { id: 2, name: 'birch_boat', position: new Vec3(12.5, 62.5, 0.5) },
+      3: { id: 3, name: 'cow', position: new Vec3(9.5, 63, 0.5) },
+      4: { id: 4, name: 'spruce_boat', position: new Vec3(60.5, 62.5, 0.5) },
+    };
+    expect(floatingBoatNear(bot, 20)?.id).toBe(2);
+    expect(floatingBoatNear(bot, 3)).toBeNull();
+    bot.entities = {};
+    expect(floatingBoatNear(bot, 20)).toBeNull();
+  });
+
+  it('looks for water as far ahead as the leg asks (a leg of a long route names its shore)', () => {
+    expect(waterRunAlong(world, { x: -60.5, y: 63, z: 0.5 }, { x: 150, z: 0.5 })).toBeNull();
+    expect(waterRunAlong(world, { x: -60.5, y: 63, z: 0.5 }, { x: 150, z: 0.5 }, { startWithin: 120 })).toMatchObject({ startM: 71, endM: 160, open: false });
+    expect(waterRunAlong(world, { x: 0.5, y: 63, z: 0.5 }, { x: 150, z: 0.5 }, { minRun: 100 })).toBeNull();
+  });
+
+  it('goes on to ask the server when a boat floats by though the pack has no wood (the body was cut off it, and gets back in)', async () => {
+    const bot = fakeBot([{ name: 'cobblestone', count: 20 }], () => {});
+    bot.entities = { 5: { id: 5, name: 'oak_boat', position: new Vec3(14.5, 62.5, 0.5) } };
+    const promise = crossByBoat(ctxOf(bot), { x: 120, y: 63, z: 0 }, walkNever);
+    await vi.advanceTimersByTimeAsync(3500);
+    expect(await promise).toEqual({ rowed: false, said: '' });
+    expect(bot.chat).toHaveBeenCalledWith('/botboat status Me');
   });
 });

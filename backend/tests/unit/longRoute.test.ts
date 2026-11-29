@@ -59,7 +59,8 @@ describe('where the way goes round', () => {
     const lava = new Set<number>();
     for (let cx = 25; cx < 28; cx++) for (let cz = -20; cz <= 20; cz++) lava.add(cellKey(cx, cz));
     for (const leg of plan.legs) for (const cell of leg.cells) expect(lava.has(cell)).toBe(false);
-    expect(plan.legs.some(leg => Math.abs(leg.to.z) > 20 * 8)).toBe(true);
+    const rowOf = (cell: number) => (cell % 0x10000) - 0x8000;
+    expect(plan.legs.some(leg => leg.cells.some(cell => Math.abs(rowOf(cell)) > 20))).toBe(true);
   });
 
   it('moves a goal in lava to the nearest ground and says so', async () => {

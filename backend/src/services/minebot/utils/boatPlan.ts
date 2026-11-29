@@ -38,7 +38,8 @@ export function boatBreakEvenM(landDetourM: number | null, speeds: Partial<BoatS
   // Walking: (m + detour) / vWalk against overhead + m / vBoat.
   const walkGain = 1 / s.vWalk - 1 / s.vBoat;
   const landM = walkGain > 0 ? (overhead - landDetourM / s.vWalk) / walkGain : Infinity;
-  return Math.max(0, Math.min(swimM, landM));
+  // The boat has to beat both ways, so it takes the longer of the two waters.
+  return Math.max(0, swimM, landM);
 }
 
 // ---- the rowed pace, learned. Seeded with the trial's 5.2 m/s counted as 3 trips; each leg rowed (40 m or more) moves it, at most 20 trips count.
