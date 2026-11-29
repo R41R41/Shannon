@@ -189,7 +189,7 @@ describe('an enderman whose eyes the own cap hid from every step out is not pick
     expect(words.indexOf('probe kind=roofsite')).toBeLessThan(words.indexOf('見える（射線の中）'));
     bot.entities[13] = high(13, 0.5, 14.5);
     expect(pickEnderman(bot)?.id).toBe(13);
-    bot.entity.position = new Vec3(-2.5, 64, 0.5); // off the roof, and still 12 m or more from it (the pick's inner limit)
+    bot.entity.position = new Vec3(0.5, 64, -5.5); // off the roof, 12 m or more from it, and the cap not across the line to it
     delete bot.entities[13];
     expect(pickEnderman(bot)?.id).toBe(12);
   });
