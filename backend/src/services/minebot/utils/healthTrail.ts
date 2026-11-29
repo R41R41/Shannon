@@ -5,6 +5,8 @@
  */
 export const LOSS_WINDOW_MS = 4000;
 export const LOSS_LOOKAHEAD_S = 3;
+/** The shortest time a fall is read over: one blow of 4.5 taken at once is 2 a second, not 4.5 (a single hit does not start the flee above its old limit). */
+export const LOSS_MIN_S = 2;
 export const FLEE_FLOOR = 8;
 export const FLEE_CEILING = 12;
 type Sample = { at: number; health: number };
@@ -20,7 +22,7 @@ export function noteHealth(bot: { health?: number }, now = Date.now()): void {
   while (trail.length > 1 && now - trail[1].at > LOSS_WINDOW_MS) trail.shift();
 }
 
-/** Health lost per second over the window: the fall from the highest health in it to now, over the time since the body last had that much (at least a second). */
+/** Health lost per second over the window: the fall from the highest health in it to now, over the time since it first fell (at least LOSS_MIN_S: one blow is not a rate). */
 export function lossPerSecond(samples: readonly Sample[], health: number, now: number): number {
   let peak = health, peakAt = now;
   for (const sample of samples) {
@@ -29,7 +31,7 @@ export function lossPerSecond(samples: readonly Sample[], health: number, now: n
   // The time at which it last held that peak: the next sample after it is when it first fell.
   const fell = samples.find(sample => sample.at > peakAt && sample.health < peak);
   const since = fell ? fell.at : now;
-  return Math.max(0, peak - health) / Math.max(1, (now - Math.min(since, now)) / 1000);
+  return Math.max(0, peak - health) / Math.max(LOSS_MIN_S, (now - Math.min(since, now)) / 1000);
 }
 
 /** The health at or below which the flee starts, from the fall of the last seconds. */

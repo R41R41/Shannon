@@ -132,13 +132,16 @@ describe('A2: a walk for drops is let go of when it costs health (death 1: 2.8 s
     const t0 = 1_000_000, samples: Array<{ at: number; health: number }> = [{ at: t0 - 5000, health: 20 }];
     const limitAt = (seconds: number, health: number) => fleeLimitFromLoss(samples, health, t0 + seconds * 1000);
     samples.push({ at: t0, health: 16.3 });
-    expect(limitAt(0, 16.3)).toBe(12);
+    // One blow is not a rate (read over at least 2 s): the old limit.
+    expect(limitAt(0, 16.3)).toBe(8);
     samples.push({ at: t0 + 1100, health: 12.7 });
-    expect(limitAt(1.1, 12.7)).toBe(12);
+    expect(limitAt(1.1, 12.7)).toBe(11);
     samples.push({ at: t0 + 2180, health: 9.3 });
-    // 9.3 is under 12: the flee starts at the third blow, 3.2 s before the old limit of 8 was reached at 5.6.
+    // 9.3 is under 12: the flee starts at the third blow, 3.2 s before the old limit of 8 was reached at 5.6; at the first and the second blow it does not (16.3 and 12.7 are over their limits).
     expect(9.3 <= limitAt(2.18, 9.3)).toBe(true);
+    expect(limitAt(2.18, 9.3)).toBe(12);
     expect(16.3 <= limitAt(0, 16.3)).toBe(false);
+    expect(12.7 <= limitAt(1.1, 12.7)).toBe(false);
     // A slow fall (1.5 every 3 s) stays at the old limit; a body that has been healthy has the floor.
     const slow = [{ at: 0, health: 20 }, { at: 3000, health: 18.5 }, { at: 6000, health: 17 }];
     expect(fleeLimitFromLoss(slow, 17, 6000)).toBe(FLEE_FLOOR);
@@ -147,7 +150,7 @@ describe('A2: a walk for drops is let go of when it costs health (death 1: 2.8 s
     // Through the body: the trail is made as the flee asks.
     const bot = { health: 20 } as { health: number };
     expect(dynamicFleeHealth(bot, 1000)).toBe(FLEE_FLOOR);
-    bot.health = 16.3; dynamicFleeHealth(bot, 2000); bot.health = 12.7; dynamicFleeHealth(bot, 3100); bot.health = 9.3;
+    bot.health = 16.3; expect(dynamicFleeHealth(bot, 2000)).toBe(8); bot.health = 12.7; expect(dynamicFleeHealth(bot, 3100)).toBe(11); bot.health = 9.3;
     expect(dynamicFleeHealth(bot, 4180)).toBe(12);
   });
 });

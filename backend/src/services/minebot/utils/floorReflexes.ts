@@ -3325,6 +3325,8 @@ export interface EngageRead {
   inRule: boolean;
   /** Why it does not hold (empty when it does). */
   why: string;
+  /** 11/30: set when the counts allow the fight but it cannot be won (combat/fightOdds): the rule does not hold (`why` says it), told after the rim checks. */
+  losing?: string;
 }
 
 /** Whether this entity is hostile to the body now (after it): by kind, or for a neutral kind by a blow it struck or the anger it shows. */
@@ -3374,7 +3376,7 @@ export function engageRead(bot: FloorBody, state: FloorState | undefined, t = Da
   const counted = boss || n4 === 0 || n4 > ENGAGE_MAX_NEAR || n8 > ENGAGE_MAX_WIDE;
   const losing = counted ? '' : losingFight(bot, near);
   const why = boss ? `${boss} が近い` : n4 === 0 ? '4m内に敵が居ない' : n4 > ENGAGE_MAX_NEAR ? `4m内の敵が${n4}体（${ENGAGE_MAX_NEAR}体まで）` : n8 > ENGAGE_MAX_WIDE ? `8m内の敵が${n8}体（${ENGAGE_MAX_WIDE}体まで）` : losing;
-  return { near, n4, n8, inRule: why === '', why };
+  return { near, n4, n8, inRule: why === '', why, ...(losing && why === losing ? { losing } : {}) };
 }
 
 /**
@@ -3384,6 +3386,8 @@ export function engageRead(bot: FloorBody, state: FloorState | undefined, t = Da
 function losingFight(bot: FloorBody, enemies: MeleeThreat[]): string {
   try {
     const weapon = bestMeleeWeapon(bot.inventory?.items() ?? []);
+    // No weapon carried: the rule's other answer (nothing to strike with) stands; the odds are for a body with a weapon.
+    if (!weapon) return '';
     const odds = fightOdds({ health: bot.health ?? 20, armourPoints: armourWorn(bot as never).points, weapon: weapon?.name, difficulty: (bot as { game?: { difficulty?: string | number } }).game?.difficulty,
       enemies: enemies.map(({ entity }) => ({ name: String(entity.name ?? '').toLowerCase(), health: entityHealth(bot as never, entity as never) })) });
     if (odds.winnable) return '';
@@ -3904,13 +3908,15 @@ export function installFloorReflexes(bot: FloorBody, config: FloorConfig = floor
     };
     // Outside the rule the old logic decides: at the flee's health it runs (the flee's own entry carries the counts), above it the guarded hands (or nothing) as before.
     const outside = (why: string, byCounts = false) => told(health <= FLEE_HEALTH ? 'flee' : 'skip', why, byCounts && health > FLEE_HEALTH);
-    if (!read.inRule) { outside(read.why, true); return false; }
+    if (!read.inRule && !read.losing) { outside(read.why, true); return false; }
     // At the rim of a drop a blow's knock (or a blow taken) puts the body over it: the rim hands (a step off it, a block between) come first, as before. Run 8 (E8, design-skeleton B3):
     // two skeletons 0.8 to 1.5 m off shot the body five times on a rim and nothing struck back. On a rim (not a bridge, a pillar or beside lava) an enemy already in reach is struck
     // when the push of its blow (from it toward the body, and 45° either side) has no drop; no step toward one is made there.
     let rim: Footing | null = null;
     try { const feetNow = feetCell(bot as never); const footing = feetNow ? footingAt(bodyReader(bot as never), feetNow) : null; if (footing && footing.count > 0) rim = footing; } catch { /* unknown footing: the rule goes on */ }
     if (rim && (rim.bridge || rim.pillar || rim.lava)) { outside('空所の縁に立っている（縁の手が先）'); return false; }
+    // 11/30: the counts allow it but the fight cannot be won: no strike first; the guarded hands (a block between, a step, a pillar) decide, and the ledger says why. After the rim checks, which come first as before.
+    if (read.losing) { outside(read.losing, true); return false; }
     // A kind the planner is fighting by choice (a fight skill's engagement, not an act's accept) is left to that fight above the flee's health, as the melee hand does.
     const planned = health > FLEE_HEALTH ? (name: string) => engagedWithAny(bot, [name], { exceptAccepted: true }) : () => false;
     // An enemy a hand just failed to get at (across a gap, in a pit, on a wall) is left alone until it comes in reach or closer: no lease, no cut of the act for it.

@@ -173,7 +173,9 @@ describe('the body strikes first', () => {
     const rim = fixture([mob(7, 'zombie')], { rim: true });
     rim.bot.emit('physicsTick');
     await idle(50);
-    expect(entries(rim.bot).some(entry => entry.kind === 'melee' && /縁で zombie/u.test(entry.detail))).toBe(true);
+    expect(rim.bot.attack).toHaveBeenCalled();
+    await idle(1200);
+    expect(entries(rim.bot).some(entry => entry.kind === 'melee' && /打ち返した/u.test(entry.detail))).toBe(true);
     expect(entries(rim.bot).some(entry => /decision=fight/u.test(entry.detail))).toBe(false);
   });
 
