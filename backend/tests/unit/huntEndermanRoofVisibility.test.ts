@@ -11,7 +11,8 @@ const from = { x: 315.5, y: 48, z: -109.5 };
 const key = (x: number, y: number, z: number) => `${x},${y},${z}`;
 const entity = (id: number, x: number, y: number, z = -109.5, name = 'enderman') =>
   ({ id, name, position: new Vec3(x, y, z), width: 0.6, height: name === 'enderman' ? 2.9 : 1.8, isValid: true });
-const elevated = () => entity(315, 315.5, 60, -99.5);
+// 8 up (the most the hunt picks: a target higher or lower than that is not one to stare at, and a roof site that far off its endermen is not chosen).
+const elevated = () => entity(315, 315.5, 56, -99.5);
 function body(blocks: Record<string, string | null> = {}, entities: any[] = [elevated()]) {
   return {
     entity: { id: 1, position: new Vec3(from.x, from.y, from.z) },

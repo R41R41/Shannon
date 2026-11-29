@@ -85,19 +85,20 @@ describe('act rules for the hands that dig their way', () => {
 });
 
 describe('fight seconds', () => {
-  it('150 for the kind enderman only, 60 for every other target', () => {
-    expect(fightSecondsMax({ target: 'enderman' })).toBe(150);
-    expect(fightSecondsMax({ target: 'minecraft:Enderman' })).toBe(150);
+  it('300 for the kind enderman only (the pearl hunt; 150 until 11/30), 60 for every other target', () => {
+    expect(fightSecondsMax({ target: 'enderman' })).toBe(300);
+    expect(fightSecondsMax({ target: 'minecraft:Enderman' })).toBe(300);
     expect(fightSecondsMax({ target: 'zombie' })).toBe(60);
     expect(fightSecondsMax({ target: 7 })).toBe(60);
-    expect(fightSecondsMax({ target: 7, longSeconds: true })).toBe(150);
+    expect(fightSecondsMax({ target: 7, longSeconds: true })).toBe(300);
   });
-  it('the act accepts seconds 150 for enderman and still refuses it for zombie', async () => {
+  it('the act accepts seconds 300 for enderman and still refuses 100 for zombie', async () => {
     const g = open();
     const report = async (hand: unknown) => JSON.parse((await runAct(g.bot, ACT_HANDS.parse([hand]))).result);
     const zombie = await report({ do: 'fight', target: 'zombie', seconds: 100 });
     expect(JSON.stringify(zombie)).toContain('5〜60');
-    const enderman = await report({ do: 'fight', target: 'enderman', seconds: 150 });
+    const enderman = await report({ do: 'fight', target: 'enderman', seconds: 300 });
     expect(JSON.stringify(enderman)).not.toContain('5〜60');
+    expect(JSON.stringify(enderman)).not.toContain('5〜300');
   }, 60_000);
 });

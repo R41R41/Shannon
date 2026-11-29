@@ -29,11 +29,11 @@ export function fightsFirst(bot: unknown, args: unknown): boolean {
 }
 import { craftDoneDespiteCut, craftWitness, type CraftWitness } from '../../utils/cutCraftRecovery.js';
 import { renderActReport, takeActReport, type ActReport } from '../../utils/actReport.js';
-import { GO_RESUME_MAX, GO_RESUME_MIN_SECONDS, goResumeWords, mergeResumed, reflexCutGo, reflexKindOf, resumeBlocked, resumeHands, type ReflexKind } from './goResume.js';
+import { GO_RESUME_MAX, GO_RESUME_MIN_SECONDS, goResumeWords, huntHand, mergeResumed, reflexCutGo, reflexKindOf, resumeBlocked, resumeHands, type ReflexKind } from './goResume.js';
 import { incidentsOf, withIncidentText, type HoldRelease } from '../../utils/incidents.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { installLife, type LifeKeeper } from '../../utils/life.js';
-import { freeSlots } from '../../utils/primitives/common.js';
+import { freeSlots, inventoryCount } from '../../utils/primitives/common.js';
 import { findEntity, isDying } from '../../utils/primitives/use.js';
 import { endermanStuckAway } from '../../utils/primitives/fight.js';
 import { bedReserveNotResumedWhy, dropBedReserve, resumeBedReserve, suspendedBedReserve } from '../../utils/primitives/bedReserve.js';
@@ -551,6 +551,7 @@ export class NativeCommonFcaBody implements CommonFcaActuator {
       }
       try {
       const actStartedAt = Date.now();
+      const pearlsHeldNow = (): number => { try { return inventoryCount(this.bot as never, 'ender_pearl'); } catch { return 0; } };
       /** When each hand of the act running now began (by its number in that run): what a cut go has used of its seconds. */
       const handStarts = new Map<number, number>();
       // Continue contracts (3, 8): what the act knows of the command (ids for its events, where each hand began, the lapses before each hand).
@@ -601,7 +602,7 @@ export class NativeCommonFcaBody implements CommonFcaActuator {
       let heldAct: ActReport | null = null;
       if (capability === 'act' && !readOnly && command.kind === 'skill' && !isBedReserveOnly(args) && !result.success && !signal.aborted) {
         const kinds: ReflexKind[] = [];
-        let resumes = 0, waitedMs = 0, cutAt = 0, handedBack = '';
+        let resumes = 0, waitedMs = 0, cutAt = 0, handedBack = '', resumedWhat = 'go';
         for (;;) {
           const report = takeActReport(this.bot, actStartedAt);
           if (!report) break;
@@ -617,9 +618,12 @@ export class NativeCommonFcaBody implements CommonFcaActuator {
           if (waited && waited.outcome !== 'free') { handedBack = waited.outcome === 'late' ? '反射が放されるのを命令の残り時間内に待てなかったため' : '命令が取り消されたため'; break; }
           if (waited) waitedMs += waited.ms;
           const remaining = Math.min(limit, deadline - this.now());
+          // The kind's hunt (a fight hand at enderman): told in its own words; its `pearls` is a total carried, so what is carried now says whether it is done.
+          const hunting = huntHand(hands[cut.index] as never);
+          resumedWhat = hunting ? 'エンダーマン狩り' : 'go';
           const next = resumeHands(hands, cut.index, (Date.now() - goBegan) / 1000);
           const blocked = signal.aborted ? '命令が取り消されたため' : remaining < 5_000 ? '命令の残り時間が 5 秒に満たないため'
-            : next.seconds < GO_RESUME_MIN_SECONDS ? 'go の秒数がほぼ尽きていたため' : resumeBlocked(this.bot as never, hands[cut.index]);
+            : next.seconds < GO_RESUME_MIN_SECONDS ? `${resumedWhat} の秒数がほぼ尽きていたため` : resumeBlocked(this.bot as never, hands[cut.index], hunting ? pearlsHeldNow() : 0);
           if (blocked) { handedBack = blocked; break; }
           cutAt += cut.index + 1;
           args = [next.hands, ...args.slice(1)];
@@ -627,7 +631,7 @@ export class NativeCommonFcaBody implements CommonFcaActuator {
           handStarts.clear();
           result = await runAct(remaining);
         }
-        if (kinds.length && (resumes > 0 || handedBack)) lead = [lead, goResumeWords(kinds, resumes, waitedMs, handedBack)].filter(Boolean).join('。');
+        if (kinds.length && (resumes > 0 || handedBack)) lead = [lead, goResumeWords(kinds, resumes, waitedMs, handedBack, resumedWhat)].filter(Boolean).join('。');
       }
       const trace = (result as { execution?: { lockAt?: number; firstMotorAt?: number; motorOps?: number } }).execution;
       if (trace?.lockAt) timing.lockAt = new Date(trace.lockAt).toISOString();

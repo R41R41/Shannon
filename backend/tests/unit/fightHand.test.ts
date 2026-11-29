@@ -393,10 +393,26 @@ describe('fight: the hand\'s fields and its other stops', () => {
     expect(await refused({ do: 'fight', target: '#100', seconds: 3 })).toContain('fight の seconds は 5〜60');
     expect(await refused({ do: 'fight', target: '#100', seconds: 90 })).toContain('fight の seconds は 5〜60');
     expect(await refused({ do: 'fight', target: '#100', range: 20 })).toContain('fight の range は 0〜16');
+    expect(await refused({ do: 'fight', target: '#100', seconds: 90 })).toContain('種類 enderman だけ 300 まで');
+    expect(await refused({ do: 'fight', target: 'enderman', seconds: 301 })).toContain('fight の seconds は 5〜300');
+    expect(await refused({ do: 'fight', target: 'zombie', range: 17 })).toContain('種類 enderman で呼ぶ時だけ 64 まで');
+    expect(await refused({ do: 'fight', target: 'enderman', range: 65 })).toContain('fight の range は 0〜64');
+    for (const pearls of [0, 65, 2.5]) expect(await refused({ do: 'fight', target: 'enderman', range: 64, seconds: 300, pearls }), String(pearls)).toContain('fight の pearls は 1〜64 の整数');
     expect(await refused({ do: 'fight', target: '#100', retreatHp: 25 })).toContain('fight の retreatHp は 1〜19');
     expect(await refused({ do: 'fight', target: '#100', retreatHp: 7.5 })).toContain('fight の retreatHp は 1〜19');
     expect(() => hands([{ do: 'fight', target: '#100', stance: 'dance' }])).toThrow();
     expect(() => hands([{ do: 'fight', target: '#100', stance: 'flee', retreatHp: 10, range: 4, seconds: 5, item: 'iron_sword' }])).not.toThrow();
+    expect(field.stats.swings).toBe(0);
+    field.stop();
+  }, 30_000);
+
+  it('the pearl hunt as the head sends it (pearls, 300 s, 64 m) goes through the entrance to the hand: with enough pearls carried it is done at once', async () => {
+    const field = makeField({ held: 'iron_sword', items: [{ name: 'ender_pearl', count: 12 }], mobs: [] });
+    for (const target of ['enderman', 'minecraft:enderman']) {
+      const { json, result } = await act(field, [{ do: 'fight', target, pearls: 12, seconds: 300, range: 64, retreatHp: 12 }]);
+      expect(result.failureType, target).not.toBe('invalid_input');
+      expect(json.lines[0].line, target).toContain('目標の合計 12 個にもう届いている');
+    }
     expect(field.stats.swings).toBe(0);
     field.stop();
   }, 30_000);

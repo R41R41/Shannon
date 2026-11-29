@@ -34,8 +34,8 @@ describe('sightSiteHint: the way on when no eyes are in sight', () => {
 
   it('does not name a site that sees none while one stands hidden: names one round the nearest hidden one, on its level', () => {
     const bot = body(plateau(), [enderman(7, 30.5, 80, 0.5), enderman(8, 42.5, 80, 8.5)]);
-    const low = endermanRoofSites(bot, 16, 1, 4).sites[0];
-    expect(low.seen).toBe(0);
+    // The low ground is 16 below where they stand: more than 8 off, so no site there is offered at all (it saw none anyway).
+    expect(endermanRoofSites(bot, 16, 1, 4).sites).toHaveLength(0);
     const words = sightSiteHint(bot);
     expect(words).toContain('（#7 の近く）');
     expect(words).not.toContain('見込み 0 体');

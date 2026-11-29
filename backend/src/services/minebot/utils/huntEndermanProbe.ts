@@ -1,14 +1,14 @@
 import { ENDERMAN_EYE, endermanLine, planRoof, roofExitForSight, type Cell3, type RoofWorld } from './huntEnderman.js';
 import type { BlockReader } from './localMap.js';
+import { pickable, pickOrder } from './huntEndermanStare.js';
 
 type Creature = { id: number; position: Cell3 };
 export type CandidateVia = 'centre' | 'exit';
-const distance = (a: Cell3, b: Cell3) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
-const inRange = (a: Cell3, b: Cell3) => distance(a, b) >= 8 && distance(a, b) <= 48;
+/** 11/30: a stare is made from 12 to 64 m (the game's reach; 8-48 before) and at most 8 higher or lower (9-13 off took 25-128 s or never). */
+const inRange = (a: Cell3, b: Cell3) => pickable(a, { id: 0, position: b });
 
-/** The candidates' order: those within 30 m first, then the nearest. */
-const bandOrder = (from: Cell3) => (a: Creature, b: Creature) => Number(distance(from, a.position) > 30) - Number(distance(from, b.position) > 30)
-  || distance(from, a.position) - distance(from, b.position);
+/** The candidates' order: within 3 of its height first, then those within 30 m, then the nearest. */
+const bandOrder = (from: Cell3) => pickOrder(from);
 
 /**
  * Probe head only. An exit is offered only with an existing roof or the caller's explicit future roof.

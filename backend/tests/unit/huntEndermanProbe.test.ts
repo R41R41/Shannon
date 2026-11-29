@@ -54,13 +54,13 @@ describe('roof hunt probe candidates', () => {
     expect(roofCellOccupied([{ id: 1, position: from }], 1, anchor)).toBe(false);
   });
 
-  it('orders 8–30m nearest first, then >30m nearest first; find takes the first eligible target', () => {
-    const entities = [entity(48, 48.5), entity(31, 31.5), entity(30, 30.5), entity(8, 8.5), entity(20, 20.5)];
+  it('orders 12–30m nearest first, then >30m nearest first (to 64m); find takes the first eligible target', () => {
+    const entities = [entity(64, 64.5), entity(31, 31.5), entity(30, 30.5), entity(12, 12.5), entity(20, 20.5), entity(8, 8.5)];
     const list = huntCandidates(field(false), from, entities, null);
-    expect(list.map(e => e.id)).toEqual([8, 20, 30, 31, 48]);
-    expect(list.find(e => e.id !== 8)?.id).toBe(20);
+    expect(list.map(e => e.id)).toEqual([12, 20, 30, 31, 64]);
+    expect(list.find(e => e.id !== 12)?.id).toBe(20);
     expect(list.find(e => e.id > 30)?.id).toBe(31);
-    expect(huntCandidates(field(false), from, [entity(7, 8.49), entity(49, 48.51)], null)).toEqual([]);
+    expect(huntCandidates(field(false), from, [entity(11, 12.49), entity(65, 64.51)], null)).toEqual([]);
   });
 
   it('ranks horizon breadth before present individuals, and both before distance', () => {
@@ -82,9 +82,9 @@ describe('roof hunt probe candidates', () => {
 });
 
 describe('roof top readings do not select targets', () => {
-  it('uses eyes at floor+4.62 and ground-level 8–48m range, including the exact boundaries', () => {
-    const read = field(), entities = [entity(8, 8.5), entity(48, 48.5), entity(7, 8.49), entity(49, 48.51)];
-    expect(roofTopCandidates(read, from, entities)).toEqual({ topCandidates: 2, topCandidateIds: [8, 48] });
+  it('uses eyes at floor+4.62 and ground-level 12–64m range, including the exact boundaries', () => {
+    const read = field(), entities = [entity(12, 12.5), entity(64, 64.5), entity(11, 12.49), entity(65, 64.51)];
+    expect(roofTopCandidates(read, from, entities)).toEqual({ topCandidates: 2, topCandidateIds: [12, 64] });
     // Measuring range from the top instead would wrongly exclude the 48m boundary.
     expect(roofTopCandidates(field(false), from, entities)).toEqual(roofTopCandidates(read, from, entities));
     const highBlock = field(true, { '2,4,0': 'warped_wart_block' }), target = entity(200, 12.5);

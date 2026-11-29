@@ -33,7 +33,12 @@ function fixture(extra: Record<string, string> = {}, roof = true) {
         : roof && y === 2 && Math.abs(x) <= 1 && Math.abs(z) <= 1 ? 'cobblestone' : 'air');
       return { name, position: new Vec3(x, y, z), boundingBox: name === 'air' ? 'empty' : 'block' };
     },
-    lookAt: vi.fn(async (p: Vec3) => { looks.push(p); }),
+    lookAt: vi.fn(async (p: Vec3) => {
+      looks.push(p);
+      // The body turns to the point (the look the stare is counted from: its yaw and pitch).
+      const d = p.minus(bot.entity.position.offset(0, 1.62, 0));
+      bot.entity.yaw = Math.atan2(-d.x, -d.z); bot.entity.pitch = Math.atan2(d.y, Math.hypot(d.x, d.z));
+    }),
     setControlState: vi.fn((name: string, value: boolean) => {
       controls[name] = value;
       if (name === 'forward' && value && looks.length) {
@@ -65,10 +70,10 @@ describe('EndermanCamp terrain-only exit', () => {
       await camp.advance(f.live, now + 100, 12, false);
       expect(record.exits[0].result).toBe('staring');
       expect(f.bot.lookAt).toHaveBeenLastCalledWith(f.live.position.offset(0, 2.55, 0), true);
-      await camp.advance(f.live, now + 600, 12, false);
+      await camp.advance(f.live, now + 800, 12, false);
       expect(record.exits[0]).toMatchObject({ result: 'returning', reason: 'stared' });
       f.bot.entity.position = new Vec3(0.5, 0, 0.5);
-      expect((await camp.advance(f.live, now + 700, 12, true)).kind).toBe('fight');
+      expect((await camp.advance(f.live, now + 900, 12, true)).kind).toBe('fight');
       expect(record.exits[0].result).toBe('returned');
       expect(f.controls.forward).toBe(false);
     } finally { camp.release(); }

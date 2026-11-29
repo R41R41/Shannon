@@ -9,7 +9,8 @@ import { ACT_HANDS, runAct } from '../../src/services/minebot/instantSkills/act.
 import { createMotorPort, executeAction } from '../../src/services/minebot/execution/ActionExecution.js';
 import { cooldownMs } from '../../src/services/minebot/utils/primitives/attack.js';
 import { installGazeGuard, liveGazeLeases } from '../../src/services/minebot/utils/gazeGuard.js';
-import { ENDERMAN_EYE, ENDERMAN_LEGS, ENDERMAN_STARE_MS, atRoofCentre, endermanView, looksAtEyes, roofInteriorStep } from '../../src/services/minebot/utils/huntEnderman.js';
+import { STARE_CONE_MS, STARE_TRIES } from '../../src/services/minebot/utils/huntEndermanStare.js';
+import { ENDERMAN_EYE, ENDERMAN_LEGS, atRoofCentre, endermanView, looksAtEyes, roofInteriorStep } from '../../src/services/minebot/utils/huntEnderman.js';
 import { EndermanCamp, endermanCampObservation, roofSitesBudget } from '../../src/services/minebot/utils/huntEndermanCamp.js';
 import type { StepContext } from '../../src/services/minebot/utils/primitives/common.js';
 import { bodyReader } from '../../src/services/minebot/utils/localMap.js';
@@ -454,16 +455,34 @@ describe('roof centre and short eye contact', () => {
     } finally { camp.release(); }
   });
 
-  it('ends eye contact at 0.5s and waits for metadata looking at legs, without another stare', async () => {
+  it('counts the stare in ms in the cone: 699 ms is still a stare, 700 ms with no anger is a miss that steps out sideways and stares again', async () => {
     const field = makeField({ at: new Vec3(12.5, FLOOR, 0.5), walls: roofWalls() }); field.stop();
     const camp = new EndermanCamp(contextFor(field.bot), field.mob), look = vi.spyOn(field.bot, 'lookAt');
     try {
       const now = Date.now(); await camp.advance(field.mob, now, 12, false);
-      expect((await camp.advance(field.mob, now + ENDERMAN_STARE_MS, 12, false)).kind).toBe('wait');
-      expect(look.mock.calls.at(-1)?.[0]).toEqual(field.mob.position.offset(0, ENDERMAN_LEGS, 0));
-      const step = await camp.advance(field.mob, now + ENDERMAN_STARE_MS + 501, 12, false);
+      expect((await camp.advance(field.mob, now + STARE_CONE_MS - 1, 12, false)).kind).toBe('wait');
+      expect(look.mock.calls.at(-1)?.[0]).toEqual(field.mob.position.offset(0, ENDERMAN_EYE, 0));
+      expect(endermanCampObservation(field.bot)!.exits).toHaveLength(0);
+      expect((await camp.advance(field.mob, now + STARE_CONE_MS, 12, false)).kind).toBe('wait');
+      // A miss: the two-cell exit across the line to it (a roof's cells are no place to stand but its centre), the gaze lease let go meanwhile.
+      const exits = endermanCampObservation(field.bot)!.exits;
+      expect(exits).toHaveLength(1);
+      expect(exits[0]).toMatchObject({ result: 'moving' });
+      expect(Math.abs(exits[0].to.x - exits[0].from.x) + Math.abs(exits[0].to.z - exits[0].from.z)).toBe(2);
+      expect(exits[0].to.x).toBe(exits[0].from.x);
+    } finally { camp.release(); }
+  });
+
+  it(`gives this enderman up after ${STARE_TRIES} misses: not_provoked, with the count in the words`, async () => {
+    const field = makeField({ at: new Vec3(12.5, FLOOR, 0.5), walls: roofWalls() }); field.stop();
+    const camp = new EndermanCamp(contextFor(field.bot), field.mob);
+    try {
+      const now = Date.now(); await camp.advance(field.mob, now, 12, false);
+      (camp as any).stareTries = STARE_TRIES - 1;
+      await camp.advance(field.mob, now + 100, 12, false);
+      const step = await camp.advance(field.mob, now + 100 + STARE_CONE_MS, 12, false);
       expect(step.kind).toBe('stop');
-      if (step.kind === 'stop') expect(step.outcome.code).toBe('enderman_not_angry');
+      if (step.kind === 'stop') { expect(step.outcome.code).toBe('enderman_not_angry'); expect(step.outcome.text).toContain(`${STARE_TRIES} 回目`); }
     } finally { camp.release(); }
   });
 
@@ -488,7 +507,7 @@ describe('roof centre and short eye contact', () => {
       centre: () => { field.bot.entity.position = new Vec3(0.68, FLOOR, 0.5); } };
   };
 
-  it('steps out, stares for only 0.5s and returns to the original centre before waiting for anger', async () => {
+  it('steps out, stares for STARE_CONE_MS in the cone and returns to the original centre before waiting for anger', async () => {
     const f = exitField(), look = vi.spyOn(f.bot, 'lookAt'), path = vi.spyOn(f.bot.pathfinder, 'setGoal');
     try {
       expect((await f.step(0)).kind).toBe('wait');
@@ -500,21 +519,19 @@ describe('roof centre and short eye contact', () => {
       expect(f.control.forward).toBe(false);
       expect(liveGazeLeases(f.bot.gazeGuard).has(f.mob.id)).toBe(true);
       expect(look.mock.calls.at(-1)?.[0]).toEqual(f.mob.position.offset(0, ENDERMAN_EYE, 0));
-      await f.step(599);
+      await f.step(100 + STARE_CONE_MS - 1);
       expect(f.observation().stareEndedAt).toBeNull();
-      await f.step(600);
-      expect(f.observation().stareEndedAt! - f.observation().stareAt!).toBe(ENDERMAN_STARE_MS);
+      await f.step(100 + STARE_CONE_MS);
+      expect(f.observation().stareEndedAt! - f.observation().stareAt!).toBe(STARE_CONE_MS);
       expect(f.observation().exits[0]).toMatchObject({ result: 'returning', reason: 'stared' });
       expect(look.mock.calls.at(-1)?.[0]).toEqual(new Vec3(0.5, FLOOR + 1.62, 0.5));
       expect(f.bot.gazeGuard.enabled && liveGazeLeases(f.bot.gazeGuard).size === 0).toBe(true);
-      f.centre(); expect((await f.step(700)).kind).toBe('wait');
+      f.centre(); expect((await f.step(900)).kind).toBe('wait');
       expect(atRoofCentre(f.bot.entity.position, f.observation().roofCell)).toBe(true);
       expect(f.observation().exits[0].result).toBe('returned');
-      expect(f.control.forward).toBe(false);
-      const result = await f.step(1_101);
-      expect(result.kind).toBe('stop');
-      if (result.kind === 'stop') expect(result.outcome.code).toBe('enderman_not_angry');
-      expect(f.observation().exits).toHaveLength(1);
+      // A stare that did not anger it is one try spent: another go out (a second exit) begins at once, up to STARE_TRIES in all.
+      expect(f.observation().exits).toHaveLength(2);
+      expect(f.observation().exits[1]).toMatchObject({ result: 'moving' });
       expect(path).not.toHaveBeenCalled();
     } finally { f.camp.release(); }
   });
@@ -565,10 +582,10 @@ describe('roof centre and short eye contact', () => {
     (f.bot.pathfinder as any).goto = path;
     try {
       await f.step(0);
-      f.outside(); await f.step(100); await f.step(600);
+      f.outside(); await f.step(100); await f.step(800);
       expect(f.observation().exits[0]).toMatchObject({ result: 'returning', reason: 'stared' });
       f.bot.entity.position = new Vec3(1.6, FLOOR, 0.95);       // pushed off the straight corridor
-      const step = await f.step(700);
+      const step = await f.step(900);
       if (step.kind === 'stop') throw new Error(step.outcome.text);
       expect(path.mock.calls.some(([goal]) => goal && goal.x === 0 && goal.z === 0)).toBe(true);
       expect(f.observation().exits[0]).toMatchObject({ result: 'returned', homeWalk: 'arrived' });
@@ -579,9 +596,9 @@ describe('roof centre and short eye contact', () => {
     const f = exitField();
     try {
       await f.step(0);
-      f.outside(); await f.step(100); await f.step(600);
+      f.outside(); await f.step(100); await f.step(800);
       f.bot.entity.position = new Vec3(1.6, FLOOR, 0.95);
-      const step = await f.step(700);
+      const step = await f.step(900);
       expect(step.kind).toBe('stop');
       if (step.kind === 'stop') expect(step.outcome.text).toContain('歩いても戻れなかった');
       expect(f.observation().exits[0].homeWalk).toBe('failed');
@@ -673,11 +690,11 @@ describe('roof centre and short eye contact', () => {
   it.each(['floor', 'pushed', 'timeout', 'turn_failed'])('fails roof_failed/moved if the return cannot finish: %s', async cause => {
     const f = exitField(), original = f.bot.blockAt;
     try {
-      await f.step(0); f.outside(); await f.step(100); await f.step(600);
+      await f.step(0); f.outside(); await f.step(100); await f.step(800);
       if (cause === 'floor') f.bot.blockAt = (p: Vec3) => p.x === 1 && p.y === FLOOR - 1 && p.z === 0 ? null : original(p);
       if (cause === 'pushed') f.bot.entity.position.z += 0.3;
       if (cause === 'turn_failed') f.bot.lookAt = async () => { throw new Error('turn failed'); };
-      const result = await f.step(cause === 'timeout' ? 4_201 : 700);
+      const result = await f.step(cause === 'timeout' ? 4_401 : 900);
       expect(result.kind).toBe('stop');
       if (result.kind === 'stop') expect(result.outcome).toMatchObject({ code: 'roof_failed', reason: 'moved' });
       expect(f.observation().exits[0].result).toBe('stopped');

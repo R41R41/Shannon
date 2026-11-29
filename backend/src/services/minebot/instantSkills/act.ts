@@ -36,7 +36,8 @@ import { vertical } from '../utils/primitives/vertical.js';
 import { obsidian, obsidianProblem, OBSIDIAN_DEFAULTS, OBSIDIAN_LIMITS } from '../utils/primitives/obsidian.js';
 import { OBSIDIAN_RECOVERY_MS } from '../utils/obsidianContract.js';
 import { portal, portalProblem } from '../utils/primitives/portal.js';
-import { fight, fightSecondsMax, HandCut } from '../utils/primitives/fight.js';
+import { ENDERMAN_FIGHT_SECONDS_MAX, fight, fightSecondsMax, HandCut } from '../utils/primitives/fight.js';
+import { STARE_RANGE_MAX } from '../utils/huntEndermanStare.js';
 import { shieldRush, shieldRushProblem, SHIELD_RUSH_DESCRIPTION, type ShieldRushResult, type ShieldRushOutcome } from '../utils/primitives/shieldRush.js';
 import { fill, fillProblem, FILL_DESCRIPTION, type FillResult, type FillOutcome } from '../utils/primitives/fill.js';
 import { LINE_MAX, LINE_MAX_WITH_CAUSE } from '../utils/actReport.js';
@@ -141,6 +142,7 @@ const Hand = z.object({
   note: z.string().optional(),
   stance: z.enum(['fight', 'flee']).optional().describe('fight: 戦う（既定）、flee: 相手から range m 以上離れるまで逃げる'),
   retreatHp: z.number().optional().describe('fight: この体力未満で戦いをやめて、食べるか退く（1〜19の整数）'),
+  pearls: z.number().optional().describe('fight target=enderman（種類で呼ぶ時）: 欲しいエンダーパールの合計（1〜64の整数）。持ち物の合計がこの数になるまで、探す→睨む→倒す→拾うを続ける。もう足りていれば狩りを始めない'),
   dir: z.enum(['down', 'up']).optional().describe('vertical: 向き（書く。今の y から推さない）'),
   shape: z.enum(['stairs', 'shaft', 'pillar']).optional().describe('vertical: stairs=階段、shaft=縦穴で真下（down だけ）、pillar=足の下に置いて真上（up だけ）'),
   toward: z.enum(['north', 'east', 'south', 'west']).optional().describe('vertical stairs: 進む向き（stairs では必須）'),
@@ -303,7 +305,7 @@ const targetOf = (value: string | number | undefined) => value === undefined ? u
   : /^#\d+$/u.test(value.trim()) ? Number(value.trim().slice(1)) : value;
 const PILLAR_BLOCKS = ['cobblestone', 'cobbled_deepslate', 'dirt', 'netherrack', 'end_stone', 'obsidian'];
 /** Body fight fields. `den` is the body extension; the head's separate contract is updated by S3. */
-const FIGHT_FIELDS = new Set(['do', 'target', 'den', 'stance', 'item', 'retreatHp', 'range', 'seconds', 'rel', 'note', 'onFail', 'dependsOn']);
+const FIGHT_FIELDS = new Set(['do', 'target', 'den', 'stance', 'item', 'retreatHp', 'range', 'seconds', 'pearls', 'rel', 'note', 'onFail', 'dependsOn']);
 const SLOTS: Record<string, string> = { hand: 'hand', offhand: 'off-hand', 'off-hand': 'off-hand', head: 'head', chest: 'torso', torso: 'torso', legs: 'legs', feet: 'feet' };
 
 /** A `furnace take` sent before the batch is due waits for it when no more than this many seconds are left. */
@@ -428,10 +430,13 @@ async function runHand(ctx: StepContext, hand: ActHand, earlier: readonly ActHan
       // The hand's own fields and ranges (the head's minecraftActHandRules.ts HAND_FIELDS / KIND_CHECKS for fight).
       if (target === undefined) return bad('fight には target（#id か名前）が要る');
       const extra = Object.keys(hand).filter(key => !FIGHT_FIELDS.has(key));
-      if (extra.length) return bad(`${extra.join('・')} は fight では使えない（fight の欄: target・den・stance・item・retreatHp・range・seconds・rel・note・onFail・dependsOn）`);
+      if (extra.length) return bad(`${extra.join('・')} は fight では使えない（fight の欄: target・den・stance・item・retreatHp・range・seconds・pearls・rel・note・onFail・dependsOn）`);
       const secondsMax = fightSecondsMax({ target: target as string | number });
-      if (hand.seconds !== undefined && (hand.seconds < 5 || hand.seconds > secondsMax)) return bad(`fight の seconds は 5〜${secondsMax}${secondsMax > 60 ? '' : '（種類 enderman だけ 150 まで）'}`);
-      if (hand.range !== undefined && (hand.range < 0 || hand.range > 16)) return bad('fight の range は 0〜16');
+      // The kind enderman (by name, not an id) is the pearl hunt: its own seconds, the gaze's reach, and how many pearls to carry in all.
+      const hunts = secondsMax === ENDERMAN_FIGHT_SECONDS_MAX, rangeMax = hunts ? STARE_RANGE_MAX : 16;
+      if (hand.seconds !== undefined && (hand.seconds < 5 || hand.seconds > secondsMax)) return bad(`fight の seconds は 5〜${secondsMax}${hunts ? '' : `（種類 enderman だけ ${ENDERMAN_FIGHT_SECONDS_MAX} まで）`}`);
+      if (hand.range !== undefined && (hand.range < 0 || hand.range > rangeMax)) return bad(`fight の range は 0〜${rangeMax}${hunts ? '' : `（種類 enderman で呼ぶ時だけ ${STARE_RANGE_MAX} まで）`}`);
+      if (hand.pearls !== undefined && (!Number.isInteger(hand.pearls) || hand.pearls < 1 || hand.pearls > 64)) return bad('fight の pearls は 1〜64 の整数（持ち物のエンダーパールの合計）');
       if (hand.retreatHp !== undefined && (!Number.isInteger(hand.retreatHp) || hand.retreatHp < 1 || hand.retreatHp > 19)) return bad('fight の retreatHp は 1〜19 の整数');
       if (hand.den !== undefined) {
         const problem = endermanDenProblem(hand.den);
@@ -440,7 +445,7 @@ async function runHand(ctx: StepContext, hand: ActHand, earlier: readonly ActHan
         if (hand.stance === 'flee') return bad('den は stance=fight だけ');
         if (hand.rel === true) return bad('den.entrance は絶対整数マス（rel:true は使えない）');
       }
-      return fight(ctx, { target, den: hand.den, stance: hand.stance, item: hand.item, retreatHp: hand.retreatHp, range: hand.range, seconds: hand.seconds });
+      return fight(ctx, { target, den: hand.den, stance: hand.stance, item: hand.item, retreatHp: hand.retreatHp, range: hand.range, seconds: hand.seconds, pearls: hand.pearls });
     }
     case 'shoot': return shoot(ctx, { target, at: one, charge: hand.charge, weapon: hand.item === 'crossbow' ? 'crossbow' : hand.item === 'bow' ? 'bow' : undefined, shots: hand.n });
     case 'eat': {

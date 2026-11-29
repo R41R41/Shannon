@@ -1,4 +1,4 @@
-import { gazeSuspendRefusal, resumeGaze, suspendGaze } from './gazeGuard.js';
+import { gazeLeaseIds, gazeSuspendRefusal, resumeGaze, suspendGaze } from './gazeGuard.js';
 import { Vec3 } from 'vec3';
 import { nativeActionHost } from '../execution/ActionExecution.js';
 import { endermanAngry, ENDERMAN_EYE, looksAtEyes } from './huntEnderman.js';
@@ -134,7 +134,7 @@ export class EndermanDenFight {
     for (const name of ['forward', 'back', 'left', 'right', 'sprint', 'jump', 'sneak']) try { this.bot.setControlState(name, false); } catch { /* the motor lease may be over */ }
   }
   private gaze(on: boolean): boolean {
-    if (!on) return suspendGaze(this.bot, 'den', this.targetId);
+    if (!on) return suspendGaze(this.bot, 'den', gazeLeaseIds(this.bot as never, this.targetId));
     resumeGaze(this.bot, 'den');
     return true;
   }

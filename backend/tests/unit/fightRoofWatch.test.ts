@@ -68,12 +68,36 @@ describe('fight target=enderman under a roof waits for eyes to come into sight',
     expect(out.text).toMatch(/その場で [56]\.\d 秒見張ったが、目の見える個体は来なかった/u);
   });
 
+  // 11/30: a hunt with a pearl goal tells the numbers of the hunt whole, also when it ends with nothing in sight (and the count is the head's to read).
+  it('a hunt with a pearl goal ends with its numbers: kills, pearls against the goal, anger, blows, moves, seconds waited', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const bot = body(true);
+    const running = fight(ctx(bot) as any, { target: 'enderman', seconds: 12, pearls: 2 } as any);
+    await vi.advanceTimersByTimeAsync(10_000);
+    const out = await running;
+    expect((out as any).reason).toBe('enderman_not_visible');
+    // First in the line: the line is cut at 160 from its end (stoppedLine), and these are what the head reads.
+    expect(out.text).toMatch(/^fight 止まった enderman_not_visible: 狩りの数: 倒した 0 体・今回のパール 0 個（持ち物の合計 0 個、目標は合計 2 個）・怒らせた 0 体・打った 0 回・場所を替えた 0 回・待った [56] 秒。/u);
+    expect(stoppedLine(out.reason, out.text, undefined, out.cause)).toMatch(/持ち物の合計 0 個、目標は合計 2 個）.*待った [56] 秒。/u);
+    expect(stoppedLine(out.reason, out.text)).toMatch(/持ち物の合計 0 個、目標は合計 2 個）.*待った [56] 秒。/u);
+  });
+
+  it('a call without a goal is told as before: no hunt numbers on a stop with no kill and no blow', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const bot = body(true);
+    const running = fight(ctx(bot) as any, { target: 'enderman', seconds: 12 } as any);
+    await vi.advanceTimersByTimeAsync(10_000);
+    const out = await running;
+    expect(out.text).not.toContain('目標');
+    expect(out.text).not.toContain('場所を替えた');
+  });
+
   it('not under a roof: an enderman that walks into sight while it watches is the one fought', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
     const bot = body(false);
     const running = fight(ctx(bot) as any, { target: 'enderman', seconds: 12 } as any);
     await vi.advanceTimersByTimeAsync(1_000);
-    bot.entities[7].position = new Vec3(0.5, 64, 9.5);
+    bot.entities[7].position = new Vec3(0.5, 64, 13.5);
     await vi.advanceTimersByTimeAsync(20_000);
     const out = await running;
     expect(out.text).toMatch(/その場で \d+\.\d 秒見張り、#7/u);
@@ -89,13 +113,13 @@ describe('fight target=enderman under a roof waits for eyes to come into sight',
     expect(out.text).not.toContain('秒見張');
   });
 
-  it('with no kill yet, watches 25 s at most even with 60 s asked', async () => {
+  it('with no kill yet, watches 8 s at most even with 60 s asked (25 s before: 143 s of one hunt went to watching)', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
     const bot = body(true);
     const running = fight(ctx(bot) as any, { target: 'enderman', seconds: 60 } as any);
     await vi.advanceTimersByTimeAsync(40_000);
     const out = await running;
-    expect(out.text).toMatch(/屋根の下で 2[45]\.\d 秒見張ったが/u);
+    expect(out.text).toMatch(/屋根の下で [78]\.\d 秒見張ったが/u);
   });
 
   it('stops watching at once when health is low', async () => {

@@ -43,8 +43,9 @@ describe('fight picks the enderman of a roof hunt', () => {
     expect(pickEnderman(body({}, [enderman(3, 40.5), enderman(4, 20.5, 5.5), enderman(5, 45.5, -9.5, true)]))?.id).toBe(5);
   });
 
-  it('gives none when no eyes are in sight in 8-48 m (the caller keeps its own pick)', () => {
-    expect(pickEnderman(body({}, [enderman(6, 4.5), enderman(8, 60.5)]))).toBeNull();
+  it('gives none when none stands 12-64 m off (the caller keeps its own pick)', () => {
+    expect(pickEnderman(body({}, [enderman(6, 4.5), enderman(8, 65.5)]))).toBeNull();
+    expect(pickEnderman(body({}, [enderman(9, 60.5)]))?.id).toBe(9);
   });
 
   it('says at once that the endermen about all have their eyes hidden, the nearest and what hides it', () => {
@@ -132,7 +133,7 @@ describe('an angry enderman that did not come is left out of the pick for a whil
     noteStuckAngry(bot, 5, { x: 45, y: 64, z: -10 });
     expect(pickEnderman(bot)).toBeNull();
     const words = endermenWithoutSight(bot)!;
-    expect(words).toContain('48m 内に狙えるエンダーマンが居ない');
+    expect(words).toContain('64m 内に狙えるエンダーマンが居ない');
     expect(words).toContain('怒ったまま近づけなかった #5（(45,64,-10) 付近） は数えない');
   });
 });
@@ -188,7 +189,7 @@ describe('an enderman whose eyes the own cap hid from every step out is not pick
     expect(words.indexOf('probe kind=roofsite')).toBeLessThan(words.indexOf('見える（射線の中）'));
     bot.entities[13] = high(13, 0.5, 14.5);
     expect(pickEnderman(bot)?.id).toBe(13);
-    bot.entity.position = new Vec3(5.5, 64, 0.5);
+    bot.entity.position = new Vec3(0.5, 64, -5.5); // off the roof, 12 m or more from it, and the cap not across the line to it
     delete bot.entities[13];
     expect(pickEnderman(bot)?.id).toBe(12);
   });
@@ -275,7 +276,7 @@ describe('the step-down stand-off after a blow', () => {
     expect(standoffBelow(0, 100_000, 5)).toBe(5);
     expect(standoffBelow(10_000, 100_000, 5)).toBe(5);
   });
-  it('excuses the step while a blow landed within the last 15 s (it is within reach)', () => {
-    expect(standoffBelow(90_000, 100_000, 5)).toBe(0);
+  it('excuses the step while a blow landed within the last 8 s (it is within reach)', () => {
+    expect(standoffBelow(95_000, 100_000, 5)).toBe(0);
   });
 });
