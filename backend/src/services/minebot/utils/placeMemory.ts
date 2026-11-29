@@ -9,6 +9,7 @@ import {
   placesDigest, rankLost, recallPlaces, recordDeath, recordEyeThrow, rememberPlace, seenReach, type PlaceKeep, type PlaceMemoryState, type RecalledPlace, type Sighting,
 } from '../../../modules/minecraftLearning/places.js';
 import { biomeFitsDimension } from './biomeNames.js';
+import { isBedName } from './bedRules.js';
 
 const log = createLogger('Minebot:PlaceMemory');
 
@@ -34,6 +35,14 @@ export interface EarlierRoute {
   /** True when the way can be taken from where the body is: a stop within ROUTE_JOIN_M of the body, or the way began where the body's new way began. */
   joins: boolean;
 }
+/** The notes a bed carries for the head (the digest says the respawn bed's note, and a bed's). */
+export const RESPAWN_NOTE = 'リスポーン地点';
+export const RESPAWN_KEPT_GATE_NOTE = 'リスポーン地点（ゲートのそばに復活用として置いたまま。拾わない）';
+export const RESPAWN_KEPT_STRONGHOLD_NOTE = 'リスポーン地点（要塞のポータル部屋のそばに復活用として置いたまま。拾わない）';
+export const BED_OLD_RESPAWN_NOTE = '前の復活用ベッド（いまの復活地点は別のベッド。ここに来たら拾ってよい）';
+export const BED_CARRY_NOTE = '後で拾うベッド（置いたまま拾えなかった）';
+/** A lost respawn bed is said after the last death for this long. */
+export const RESPAWN_LOST_SHOWN_MS = 20 * 60_000;
 /** The most stops kept per dimension. */
 export const ROUTE_STOPS_KEPT = 12;
 /** Stops of the way closer than this (metres, in 3D) are folded into one (see PlaceMemory.routeStop). */
@@ -158,8 +167,14 @@ export interface PlaceMemory {
   digest(limit?: number): Record<string, string>;
   /** The task's need: `dragon` puts the base, the portals, the stronghold, the fortress and the village first in the digest. */
   focus: 'dragon' | null;
-  /** The last death as one line, while it matters (see describeLastDeath). */
+  /** The last death as one line, while it matters (see describeLastDeath); the respawn bed that was lost, when one was, is said after it. */
   lastDeath(): string | undefined;
+  /**
+   * 11/30: what sleepInBed did with a bed it set down and woke in. `respawn`: left standing as the place the body comes back to when it dies (the respawn bed, noted as left
+   * on purpose and never picked up by the body). `carry`: left only because it could not be taken now (an enemy near, a dig that failed): to be picked up later. Never a
+   * respawn in the Nether or the End (a bed blows up there).
+   */
+  noteBedLeft(position: { x: number; y: number; z: number }, kind: 'respawn' | 'carry', why?: 'gate' | 'stronghold'): void;
   /** A thrown eye (where the body stood, the bearing of the flight, how far it flew, whether it broke), kept with the world's places; the dimension and the time are added here. */
   eyeThrow(throwing: Omit<EyeThrowRecord, 'atMs' | 'dim'>): void;
   /** The eyes thrown in this world from this dimension, oldest first (at most MAX_EYE_THROWS). */
@@ -780,7 +795,17 @@ export function installPlaceMemory(bot: MemoryBot, options: { file?: string } = 
     },
     digest(limit = 10) { return placesDigest(withoutRoute(), here(), dimension(), limit, memory.focus === 'dragon' ? { ensure: DRAGON_PLACES } : {}); },
     focus: null,
-    lastDeath() { return describeLastDeath(memory.state, Date.now(), from()); },
+    lastDeath() {
+      const line = describeLastDeath(memory.state, Date.now(), from());
+      const lost = respawnLost && Date.now() - respawnLost.at < RESPAWN_LOST_SHOWN_MS ? respawnLost : null;
+      const note = lost ? `復活用に置いたベッド (${lost.x},${lost.y},${lost.z}) は${lost.why}。復活は世界の出発点になる` : undefined;
+      return line && note ? `${line}。${note}` : line ?? note;
+    },
+    noteBedLeft(position, kind, why) {
+      const cell = new Vec3(Math.floor(position.x), Math.floor(position.y), Math.floor(position.z));
+      if (kind === 'carry') { memory.remember('bed', cell, { note: BED_CARRY_NOTE }); return; }
+      setRespawn(cell, why === 'stronghold' ? RESPAWN_KEPT_STRONGHOLD_NOTE : RESPAWN_KEPT_GATE_NOTE);
+    },
     eyeThrow(throwing) {
       recordEyeThrow(memory.state, { ...throwing, atMs: Date.now(), dim: dimension().includes('nether') ? 'nether' : 'overworld' });
       dirty = true;
@@ -985,6 +1010,10 @@ export function installPlaceMemory(bot: MemoryBot, options: { file?: string } = 
         const latest = memory.state.deaths?.at(-1);
         if (latest && !latest.cause && Date.now() - latest.at < DEATH_MESSAGE_MS) { latest.cause = text; dirty = true; }
         else deathMessage = { text, at: Date.now() };
+      } else if (key === 'block.minecraft.spawn.not_valid') {
+        // The server's word at a respawn: the bed (or anchor) the body had as its point is gone or has no free space over it, and the body came back at the world's start.
+        const place = memory.state.places.find(one => one.keep === 'respawn');
+        if (place) loseRespawn(place, '壊れたか、上がふさがっていて使えなかった');
       } else if (key === 'block.minecraft.set_spawn') {
         // The bed the body used (activate-block by day, or sleep): the one it looks at, else the nearest beside it.
         const looked = bot.blockAtCursor?.(6);
@@ -1002,11 +1031,38 @@ export function installPlaceMemory(bot: MemoryBot, options: { file?: string } = 
     }
     return null;
   };
-  /** One bed holds the respawn point: the one before it is an ordinary bed again (unless it was the base). */
-  const setRespawn = (position: Vec3) => {
-    for (const place of memory.state.places) if (place.keep === 'respawn') { delete place.keep; if (place.note === 'リスポーン地点') delete place.note; }
-    memory.remember('bed', position, { keep: 'respawn', note: 'リスポーン地点' });
+  /**
+   * One bed holds the respawn point: the one before it is an ordinary bed again (unless it was the base). A bed left standing on purpose that is no longer the point is
+   * said so (it may be taken when the body is by it again). Never in the Nether or the End: a bed there is a bomb, not a home.
+   */
+  const setRespawn = (position: Vec3, note = RESPAWN_NOTE) => {
+    if (/nether|the_end/u.test(dimension())) return;
+    for (const place of memory.state.places) {
+      if (place.keep !== 'respawn') continue;
+      const left = place.note === RESPAWN_KEPT_GATE_NOTE || place.note === RESPAWN_KEPT_STRONGHOLD_NOTE;
+      delete place.keep;
+      if (left) place.note = BED_OLD_RESPAWN_NOTE; else if (place.note === RESPAWN_NOTE) delete place.note;
+    }
+    respawnLost = null;
+    memory.remember('bed', position, { keep: 'respawn', note });
   };
+  /** The respawn bed that went (broken, taken, or not valid when the body came back), said after the last death for a while. */
+  let respawnLost: { x: number; y: number; z: number; why: string; at: number } | null = null;
+  /** The respawn bed is no bed any more: its place is dropped (it must not stand in the digest as a bed to take), and one that was left on purpose is told as lost. */
+  const loseRespawn = (place: { position: { x: number; y: number; z: number }; note?: string }, why: string) => {
+    const left = place.note === RESPAWN_KEPT_GATE_NOTE || place.note === RESPAWN_KEPT_STRONGHOLD_NOTE;
+    forgetPlaces(memory.state, other => other === place);
+    if (left || why !== 'ベッドが無くなった') respawnLost = { ...place.position, why, at: Date.now() };
+    dirty = true;
+  };
+  bot.on('blockUpdate', (_old: unknown, block: { name?: string; position?: Vec3 } | null) => {
+    try {
+      if (!block?.position || isBedName(block.name)) return;
+      const place = memory.state.places.find(one => one.keep === 'respawn' && one.dimension === dimension());
+      if (!place || block.position.x !== place.position.x || block.position.y !== place.position.y || block.position.z !== place.position.z) return;
+      loseRespawn(place, 'ベッドが無くなった');
+    } catch { /* the memory is optional */ }
+  });
   /**
    * What the body sets down itself: the first crafting table, bed and furnace in a dimension are its base. Told by the
    * world, not by a wrapped call (the placing methods are replaced by later plugins, and some skills place by another

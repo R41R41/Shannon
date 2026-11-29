@@ -34,14 +34,14 @@ describe('the way gone before is kept, per dimension', () => {
     bot.placeMemory.routeStop({ x: 70, y: -24, z: 0 }, 40);
     arrive(bot, 'minecraft:the_nether', [70.5, 70, 0.5]);
     vi.setSystemTime(1_000_000 + 20 * 60_000);
-    // Death in the Nether, back at the spawn of the world, 24 m from the stair's head.
+    // Death in the Nether, back at the spawn of the world, 24 m (flat) from the stair's head.
     arrive(bot, 'minecraft:overworld', [-4.5, 66, 0.5], true);
     expect(bot.placeMemory.routeStops().map((stop: any) => [stop.x, stop.y, stop.z, stop.note])).toEqual([[-5, 66, 0, 'リスポーン']]);
     const earlier = bot.placeMemory.earlierRoutes();
     expect(earlier).toHaveLength(1);
     expect(earlier[0].stops.map((stop: any) => [stop.x, stop.y, stop.z, stop.dug])).toEqual([[20, 49, 0, 0], [45, 20, 0, 60], [70, -24, 0, 40]]);
     expect(earlier[0].joins).toBe(true);
-    expect(earlier[0].nearest).toMatchObject({ x: 20, y: 49, z: 0, metres: 26 });
+    expect(earlier[0].nearest).toMatchObject({ x: 20, y: 49, z: 0, metres: 30 });
   });
 
   it('says a way does not join when the body begins far from every stop of it', () => {

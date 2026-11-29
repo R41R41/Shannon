@@ -82,7 +82,7 @@ export function enemyWords(enemies: Array<{ name: string; distance: number }>): 
 /** Ticks until the night window opens again (from day or from the morning past it). */
 const ticksToNight = (timeOfDay: number) => ((NIGHT_FROM - timeOfDay) % 24000 + 24000) % 24000;
 
-type SkillResult = { success?: boolean; result?: string; nightPassed?: boolean; bedLeft?: boolean; failureType?: string };
+type SkillResult = { success?: boolean; result?: string; nightPassed?: boolean; bedLeft?: boolean; bedKept?: string; failureType?: string };
 type SleepSkill = { bot: unknown; rootBot?: unknown; maxDurationMs?: number; runImpl(...args: unknown[]): Promise<SkillResult> };
 
 export interface SleepArgs { item?: string; seconds?: number; on?: boolean }
@@ -188,7 +188,10 @@ export async function sleep(ctx: StepContext, args: SleepArgs): Promise<StepOutc
     return none(code, again.length ? `${enemyWords(again)}。なのでこの場所では寝られない` : `${bedName}で寝られなかった: ${text}`, again[0]?.at);
   }
   // A bed already standing near is used as it is: nothing was set down (the skill says nothing of a bed it took back).
-  const bed = result.bedLeft === undefined ? '近くのベッドを使った' : result.bedLeft ? `ベッドは置いたまま（${text.match(/\(-?\d+, -?\d+, -?\d+\)/u)?.[0] ?? ''}）` : 'ベッドは拾い直した';
+  const where = text.match(/\(-?\d+, -?\d+, -?\d+\)/u)?.[0] ?? '';
+  const bed = result.bedLeft === undefined ? '近くのベッドを使った'
+    : result.bedKept ? `ベッドは復活用に置いたまま${where}（ここが復活地点。拾わない）`
+      : result.bedLeft ? `ベッドは置いたまま（${where}）` : 'ベッドは拾い直した';
   if (!result.nightPassed) return none('night_went_on', `${bedName}で寝たが夜は明けなかった（起きているプレイヤーがいる）。起き上がった。${bed}`);
   // The server's time update comes a moment after the wake: the tick in the line is the morning's, not the night's last.
   await waitUntil(ctx, () => !isNight(Number(bot.time?.timeOfDay ?? 0)), 1500).catch(() => false);

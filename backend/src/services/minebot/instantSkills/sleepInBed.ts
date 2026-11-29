@@ -9,6 +9,7 @@ import { planBedSpot, walkableCells } from '../utils/bedSpot.js';
 import { bodyInHazard, planBedApproach, planBedStand, whatHides, type BedStandBot } from '../utils/bedStand.js';
 import { STAND_USE_REACH } from '../utils/workstationAccess.js';
 import { hostileNear, PICKUP_SAFE_RANGE } from './craftOne.js';
+import { decideBedKeep, type BedKeepBot } from '../utils/bedKeep.js';
 
 const { goals } = pathfinder;
 const log = createLogger('Minebot:Skill:sleepInBed');
@@ -243,6 +244,14 @@ class SleepInBed extends InstantSkill {
     if (hostileNear(this.bot as any, PICKUP_SAFE_RANGE)) return `敵が近いので、置いたベッド(${at.x}, ${at.y}, ${at.z})はそのままにした（後で dig-block-at takeEquipment=true で拾える）`;
     const taken = await this.takeBedBack(at, String(placed.name ?? ''));
     return taken.success ? '置いたベッドは拾い直した' : taken.notTaken;
+  }
+
+  /**
+   * Tells the place memory (the map the head reads) what a bed left standing is: `respawn` the one the body comes back to when it dies (kept, never picked up by the
+   * body), `carry` one left only because it could not be taken now (an enemy near, a failed dig), to be picked up later. A body without the memory says nothing.
+   */
+  private noteBedLeft(at: { x: number; y: number; z: number }, kind: 'respawn' | 'carry', why?: 'gate' | 'stronghold' | null): void {
+    try { (this.bot as any).placeMemory?.noteBedLeft?.(at, kind, why ?? undefined); } catch { /* the memory is a help */ }
   }
 
   /** The nearest hostile mob within eight blocks, if any. */
@@ -607,10 +616,18 @@ class SleepInBed extends InstantSkill {
         if (!slept.woke && options.leaveIfNight && await this.getUpIfNight(true)) slept.result += 'が、夜は明けませんでした（ほかに起きているプレイヤーがいます）。起き上がりました';
         else if (!slept.woke || this.bot.isSleeping) return { success: slept.success, nightPassed, bedLeft: true, result: `${slept.result}。置いたベッドは(${at.x}, ${at.y}, ${at.z})にあります（起きたら dig-block-at takeEquipment=true で拾えます）` };
         if (hostileNear(this.bot as any, PICKUP_SAFE_RANGE)) {
+          this.noteBedLeft(at, 'carry');
           return { success: true, nightPassed, bedLeft: true, result: `${slept.result}。敵が近いので、ベッド(${at.x}, ${at.y}, ${at.z})はそのままにしました（後で dig-block-at takeEquipment=true で拾えます）` };
         }
+        // 11/30: a bed by the gate or the stronghold's portal room is left as the respawn point (utils/bedKeep has the rule and what keeps run 17's night safe).
+        const keep = decideBedKeep(this.bot as unknown as BedKeepBot, at);
+        if (keep.keep) {
+          this.noteBedLeft(at, 'respawn', keep.why);
+          return { success: true, nightPassed, bedLeft: true, bedKept: keep.why ?? undefined, result: `${slept.result}。ベッド(${at.x}, ${at.y}, ${at.z})は${keep.text}` };
+        }
         const taken = await this.takeBedBack(at, placedBed.name);
-        return { success: true, nightPassed, bedLeft: !taken.success, result: `${slept.result}。${taken.success ? 'ベッドは拾い直しました' : taken.notTaken}` };
+        if (!taken.success) this.noteBedLeft(at, 'carry');
+        return { success: true, nightPassed, bedLeft: !taken.success, result: `${slept.result}。${taken.success ? 'ベッドは拾い直しました' : taken.notTaken}${keep.text ? `（${keep.text}）` : ''}` };
       } catch (error: any) {
         // Run 6: the bed was set down and the sleep failed, and the pack had no bed for the rest of the run. Whatever failed after the
         // place, the bed goes back into the pack (not while an enemy is near, and not while the body lies in it).
