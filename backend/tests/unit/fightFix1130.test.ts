@@ -106,7 +106,7 @@ describe('A1: a weapon that does not sweep (death 1: the sweep at an enderman an
 describe('A2: a walk for drops is let go of when it costs health (death 1: 2.8 s, three blows of 3.7, no reflex)', () => {
   const zombie = (id: number, at: Vec3) => creature(id, 'zombie', at);
   // 11/30, the fight review (F6): let go for a fight that cannot be won or a health at the flee's line, not for one beatable enemy, a point of health lost, or a health merely under 15.
-  it('a lost fight or the flee's line: let go; one beatable enemy, a point lost, health 14: not', () => {
+  it('a lost fight or the flee line: let go; one beatable enemy, a point lost, health 14: not', () => {
     const piglin = (id: number, at: Vec3) => creature(id, 'piglin', at);
     expect(dropDangerWhy(body({ health: 20 }), 20)).toBeNull();
     expect(dropDangerWhy(body({ health: 16.3, items: [IRON_SWORD] }), 20)).toBeNull();                       // a point (or three) lost, nobody near

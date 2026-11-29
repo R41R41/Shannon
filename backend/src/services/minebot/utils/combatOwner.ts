@@ -55,7 +55,10 @@ export function markHeadCombat(bot: object, skillName: string, kinds: string[] |
   if (!fightsAHostile(bot as CombatBody, kinds, target, now)) return () => undefined;
   const marks = ((bot as CombatBody).headCombat ??= []);
   prune(marks, now);
-  const mark: Mark = { skill: skillName, kinds: (kinds?.length ? kinds : ['*']).map(kind => kind.toLowerCase()), startedAt: now,
+  // The target's own name is the kind (what the hand is after), when it is seen: the named hold is over that creature's kind.
+  // (A fight with no kind, `*`, or an #id attack keeps its whole hold: its kinds say '*'.)
+  const targetName = typeof target === 'number' && !(kinds ?? []).includes('*') ? String((bot as CombatBody).entities?.[target]?.name ?? '').toLowerCase() : '';
+  const mark: Mark = { skill: skillName, kinds: targetName ? [targetName] : (kinds?.length ? kinds : ['*']).map(kind => kind.toLowerCase()), startedAt: now,
     ...(typeof target === 'number' ? { target } : {}) };
   marks.push(mark);
   return () => { mark.endedAt ??= Date.now(); };

@@ -37,7 +37,9 @@ const mob = (id: number, name: string, x: number, z = 0.5, extra: Record<string,
 
 /** A body that goes through the real reflex entrance (installFloorReflexes, one physics tick at a time), with the hit record installed from the server's damage packets. */
 function fixture(enemies: any[], options: { items?: any[]; health?: number; dimension?: string; held?: any; food?: number; world?: (x: number, y: number, z: number) => string | null } = {}) {
-  const handlers: Record<string, (packet: any) => void> = {};
+  // Every listener the body registered for a packet hears it (the hit record and the floor's own both listen for damage_event).
+  const listeners: Record<string, Array<(packet: any) => void>> = {};
+  const handlers: Record<string, (packet: any) => void> = new Proxy({}, { get: (_target, event: string) => (packet: any) => { for (const listener of listeners[event] ?? []) listener(packet); } });
   const swordAndSuch = options.items ?? [IRON_SWORD];
   const world = options.world ?? ((_x: number, y: number) => (y <= 63 ? 'stone' : null));
   const bot: any = Object.assign(new EventEmitter(), {
@@ -46,7 +48,7 @@ function fixture(enemies: any[], options: { items?: any[]; health?: number; dime
     inventory: { items: () => swordAndSuch, slots: new Array(46).fill(null) },
     heldItem: options.held ?? swordAndSuch[0] ?? null, controlState: {}, usingHeldItem: false,
     registry: { entitiesByName: Object.fromEntries(enemies.map(entity => [entity.name, { type: entity.type }])), blocksByName: {}, items: {} },
-    _client: { on: (event: string, listener: (packet: any) => void) => { handlers[event] = listener; } },
+    _client: { on: (event: string, listener: (packet: any) => void) => { (listeners[event] ??= []).push(listener); } },
     setControlState: vi.fn((key: string, value: boolean) => { bot.controlState[key] = value; }), getControlState: vi.fn(() => false),
     clearControlStates: vi.fn(() => { bot.controlState = {}; }), stopDigging: vi.fn(),
     look: vi.fn(), lookAt: vi.fn(async () => undefined),
@@ -359,9 +361,11 @@ describe('F4: a blow waits the wait of the weapon in the hand, and a swap starts
     const first = createMotorPort(bot), second = createMotorPort(bot);
     expect(first).not.toBe(second);
     const ctx = (port: any) => ({ bot: port, stop: new AbortController().signal, deadline: Date.now() + 5000, facing: 'north', base: { x: 0, y: 64, z: 0 } } as never);
-    vi.spyOn(globalThis, 'setTimeout').mockImplementation(((fn: () => void) => { fn(); return 0 as never; }) as never);
-    await strikeSweepFree(ctx(first), target as never);
-    vi.restoreAllMocks();
+    vi.useFakeTimers();
+    const done = strikeSweepFree(ctx(first), target as never);
+    await vi.advanceTimersByTimeAsync(3000);
+    await done;
+    vi.useRealTimers();
     // The swap and the blow were noted on the native body, whichever port made them.
     expect(floor.blowReadyAt(bot, 'stone_axe')).toBeGreaterThan(Date.now());
     expect(bot.attack).toHaveBeenCalled();
