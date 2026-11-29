@@ -105,6 +105,23 @@ describe('the head\'s fight holds the kind it names, not every other enemy (hunt
     expect(owner.isHeadCombatActive(bot, nowAt())).toBe(false);
     expect(owner.breakInEnemy(bot, ['enderman'], Date.now() + 120)).toMatch(/skeleton/u);
   });
+  it('a name that only holds the named one is another kind: a brute, a zombified piglin that has struck and a wither skeleton break in; a zombie villager and a cave spider do not', () => {
+    const cases: Array<[string, string, boolean]> = [['piglin', 'piglin_brute', true], ['skeleton', 'wither_skeleton', true], ['guardian', 'elder_guardian', true],
+      ['zombie', 'zombie_villager', false], ['spider', 'cave_spider', false], ['piglin_brute', 'piglin_brute', false], ['wither_skeleton', 'wither_skeleton', false]];
+    for (const [target, other, breaksIn] of cases) {
+      const { bot } = fixture([mob(5, target, 3), mob(6, other, 5)]);
+      owner.markHeadCombat(bot, 'fight', [target], Date.now(), 5);
+      expect(owner.isHeadCombatActive(bot, nowAt()), `${target}, ${other}`).toBe(!breaksIn);
+      expect(owner.isHeadCombatRunning(bot, nowAt()), `${target}, ${other}`).toBe(!breaksIn);
+      expect(owner.headFightsKind(bot, other), `${target}, ${other}`).toBe(!breaksIn);
+      expect(owner.headFightsKind(bot, target)).toBe(true);
+    }
+    const { bot, handlers } = fixture([mob(5, 'piglin', 3), mob(6, 'zombified_piglin', 4)]);
+    owner.markHeadCombat(bot, 'fight', ['piglin'], Date.now(), 5);
+    expect(owner.isHeadCombatActive(bot, nowAt())).toBe(true);                                   // it has not struck
+    struck(bot, handlers, 6, 15);
+    expect(owner.isHeadCombatActive(bot, nowAt())).toBe(false);
+  });
   it('a fight with no kind (`*`, an #id attack), the dragon and the crystals hold as before, whatever comes', () => {
     for (const kinds of [['*'], ['ender_dragon'], ['end_crystal']]) {
       const { bot } = fixture([mob(10, 'piglin', 3), mob(11, 'hoglin', 4)]);

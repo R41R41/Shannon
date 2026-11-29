@@ -26,6 +26,7 @@ const { damageAtDifficulty, getMobProfile } = await import('../../src/services/m
 const { dropDangerWhy, leftDropsWords, rememberLeftDrops, leftDropsOf, roofedAt } = await import('../../src/services/minebot/execution/dropDanger.js');
 const { planStand, breakWanted, silverfishSpawnerNear } = await import('../../src/services/minebot/utils/spawnerBreak.js');
 const { breakSpawner } = await import('../../src/services/minebot/utils/primitives/breakSpawner.js');
+const { createMotorPort } = await import('../../src/services/minebot/execution/ActionExecution.js');
 
 const IRON_SWORD = { name: 'iron_sword', type: 1, count: 1 }, STONE_SWORD = { name: 'stone_sword', type: 2, count: 1 };
 const STONE_AXE = { name: 'stone_axe', type: 3, count: 1 }, WOODEN_AXE = { name: 'wooden_axe', type: 4, count: 1 }, PICK = { name: 'iron_pickaxe', type: 5, count: 1 };
@@ -127,6 +128,14 @@ describe('A2: a walk for drops is let go of when it costs health (death 1: 2.8 s
     expect(leftDropsWords(held)).toMatch(/ender_pearl \(3,64,1\)/u);
     expect(leftDropsWords(held)).toMatch(/落ち着いてから/u);
     expect(leftDropsOf(bot, -1)).toBeNull();
+  });
+  it('what was left by one command is still there for the next (each has a port of its own)', () => {
+    const bot = body() as any, first = createMotorPort(bot), second = createMotorPort(bot);
+    expect(first).not.toBe(second);
+    rememberLeftDrops(first, '体力が低い', [{ x: 3, y: 64, z: 1, name: 'blaze_rod' }]);
+    expect(leftDropsOf(second)?.drops[0].name).toBe('blaze_rod');
+    expect(leftDropsOf(bot)?.drops).toHaveLength(1);
+    expect(leftDropsOf(body() as any)).toBeNull();
   });
   it('a roof over the start is a place to go back to', () => {
     const covered = body({ world: (_x, y) => (y <= 63 || y === 66 ? 'stone' : null) });

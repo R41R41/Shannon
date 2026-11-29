@@ -1,4 +1,5 @@
 import type { Vec3 } from 'vec3';
+import { nativeActionHost } from './ActionExecution.js';
 import { fleeHealthLimit, isThreat, losingFight } from '../utils/floorReflexes.js';
 
 /**
@@ -39,12 +40,13 @@ export function dropDangerWhy(bot: Body, startHealth: number): string | null {
 }
 
 export interface LeftDrop { x: number; y: number; z: number; name: string | null }
+/** Kept on the native body: each command has a motor port of its own, and a record on the port is gone with it. */
 const left = new WeakMap<object, { at: number; why: string; drops: LeftDrop[] }>();
 /** Remembers the drops let go of (and why), for the head to fetch after things have calmed down. */
-export function rememberLeftDrops(bot: object, why: string, drops: LeftDrop[]): void { left.set(bot, { at: Date.now(), why, drops }); }
+export function rememberLeftDrops(bot: object, why: string, drops: LeftDrop[]): void { left.set(nativeActionHost(bot), { at: Date.now(), why, drops }); }
 /** The drops the last pickup let go of, when it was within `maxAgeMs`. */
 export function leftDropsOf(bot: object, maxAgeMs = 300_000): { at: number; why: string; drops: LeftDrop[] } | null {
-  const held = left.get(bot);
+  const held = left.get(nativeActionHost(bot));
   return held && Date.now() - held.at <= maxAgeMs ? held : null;
 }
 /** The words that say what was left, to put in the pickup's result (the places are whole blocks). */

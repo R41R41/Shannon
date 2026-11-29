@@ -141,7 +141,12 @@ function holdingMarks(body: CombatBody, now: number, running: boolean): Mark[] {
   prune(marks, now);
   return marks.filter(mark => mark.endedAt === undefined || (!running && now - mark.startedAt <= HEAD_COMBAT_GRACE_MS && targetNear(body, mark.kinds, mark.target)));
 }
-const named = (kinds: string[], name: string): boolean => kinds.some(kind => name.includes(kind));
+/**
+ * Kinds whose name only holds another's: a fight with a piglin is not one with a brute (its blow is far heavier) or with a zombified piglin (a blow calls its pack), nor one with a skeleton a fight with
+ * a wither skeleton. They break in like any other kind. The rest of a name's family (a zombie villager for 'zombie', a cave spider for 'spider') stays with the fight that names it.
+ */
+const ANOTHER_KIND: ReadonlyMap<string, readonly string[]> = new Map([['piglin', ['piglin_brute', 'zombified_piglin']], ['skeleton', ['wither_skeleton']], ['guardian', ['elder_guardian']]]);
+const named = (kinds: string[], name: string): boolean => kinds.some(kind => name.includes(kind) && !ANOTHER_KIND.get(kind)?.includes(name));
 
 /** The creature of another kind that breaks in on the named fight now (its words), or null. */
 export function breakInEnemy(bot: object, kinds: string[], now = Date.now()): string | null {
