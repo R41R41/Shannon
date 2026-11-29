@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { makeHandsSim, type Ground, type HandsSim, type Stack } from '../helpers/handsSim.js';
-import { exitCandidates, exitWaterHole, HOLE_EXIT_BUDGET_MS, maybeExitWaterHole, waterHoleExitWanted, WaterHoleWatch, waterTopOver, type HoleSample } from '../../src/services/minebot/utils/primitives/waterHoleExit.js';
+import { exitCandidates, exitWaterHole, HOLE_EXIT_BUDGET_MS, maybeExitWaterHole, runWaterHoleExit, waterHoleExitWanted, WaterHoleWatch, waterTopOver, type HoleSample } from '../../src/services/minebot/utils/primitives/waterHoleExit.js';
 import { createMotorPort, nativeActionHost } from '../../src/services/minebot/execution/ActionExecution.js';
 import { feetCell } from '../../src/services/minebot/utils/localMap.js';
 
@@ -99,6 +99,68 @@ describe('when it does not start (the review: standing in water is not being stu
     expect(second - first).toBeGreaterThanOrEqual(30_000);
     expect(third - second).toBeGreaterThanOrEqual(6_000);
     expect(third - second).toBeLessThanOrEqual(8_500);
+  });
+});
+
+describe('an exit that another owner cut off is not a failed exit (11/30, the second review)', () => {
+  const stuckAt = (t: number): HoleSample => ({ t, x: 0, y: 9, z: 0, onGround: true, headWet: true, feetWet: false, digging: false, hand: 'go', flowing: false });
+  const nextStart = (watch: WaterHoleWatch, clock: { t: number }) => { for (;;) { clock.t += 500; if (watch.observe(stuckAt(clock.t), 20, false).start) return clock.t; } };
+  it('a cut leaves the wait as it was (6 s), and after a failed one (30 s) it stays at 30 s, never 60 s', () => {
+    const watch = new WaterHoleWatch();
+    const clock = { t: 0 };
+    const first = nextStart(watch, clock);
+    watch.attempted(first); watch.finished('cut', first);
+    const second = nextStart(watch, clock);
+    expect(second - first).toBeGreaterThanOrEqual(6_000);
+    expect(second - first).toBeLessThanOrEqual(8_500);
+    watch.attempted(second); watch.finished(false, second);   // a real failure: 30 s
+    const third = nextStart(watch, clock);
+    expect(third - second).toBeGreaterThanOrEqual(30_000);
+    watch.attempted(third); watch.finished('cut', third);      // cut again: still 30 s, not 60 s
+    const fourth = nextStart(watch, clock);
+    expect(fourth - third).toBeGreaterThanOrEqual(30_000);
+    expect(fourth - third).toBeLessThan(40_000);
+  });
+  it('through the reflex's own call: a stop by the signal (a stronger reflex took the body) is a cut, and the keys it held are let go of', async () => {
+    const sim = sim0([PICK, { name: 'cobblestone', count: 5 }]);
+    (sim.bot as { actHandNow?: string }).actHandNow = 'go';
+    const controller = new AbortController();
+    setTimeout(() => controller.abort('a stronger reflex'), 500);
+    const result = await drive(sim, runWaterHoleExit(sim.bot, sim.bot, controller.signal));
+    expect(result.success).toBe(false);
+    expect(sim.control.jump).toBe(false);
+    expect(sim.control.forward).toBe(false);
+  });
+});
+
+describe('the hand is given back at the end of the exit', () => {
+  const holding = (items: Stack[], name: string) => {
+    const sim = sim0(items);
+    const item = sim.items.find((entry: { name: string }) => entry.name === name);
+    sim.bot.heldItem = item;
+    return sim;
+  };
+  it('a sword in hand before: after the block is laid (or the wall dug) the sword is in hand again', async () => {
+    const sim = holding([PICK, { name: 'iron_sword', count: 1 }, { name: 'cobblestone', count: 5 }], 'iron_sword');
+    const result = await drive(sim, exitWaterHole(sim.bot));
+    expect(result.ok).toBe(true);
+    expect(sim.bot.heldItem?.name).toBe('iron_sword');
+    expect(sim.bot.placedBlocks.length + sim.bot.dugBlocks.length).toBeGreaterThan(0);
+  });
+  it('the exit that gives up (the air going) puts the sword back too', async () => {
+    const sim = holding([PICK, { name: 'iron_sword', count: 1 }, { name: 'cobblestone', count: 5 }], 'iron_sword');
+    (sim.bot as { oxygenLevel?: number }).oxygenLevel = 3;
+    const result = await drive(sim, exitWaterHole(sim.bot));
+    expect(result.ok).toBe(false);
+    expect(sim.bot.heldItem?.name).toBe('iron_sword');
+  });
+  it('an exit cut by another owner leaves the hand to that owner (what was in hand then stays)', async () => {
+    const sim = holding([PICK, { name: 'iron_sword', count: 1 }, { name: 'cobblestone', count: 5 }], 'iron_sword');
+    const controller = new AbortController();
+    setTimeout(() => controller.abort('a stronger reflex'), 700);
+    const result = await drive(sim, exitWaterHole(sim.bot, { signal: controller.signal }));
+    expect(result.ok).toBe(false);
+    expect(sim.bot.heldItem?.name).toBe('cobblestone');
   });
 });
 

@@ -92,10 +92,14 @@ export class WaterHoleWatch {
     return { start: true, why: `足が地面について頭が水中のまま ${Math.round((sample.t - first.t) / 1000)} 秒、${drift.toFixed(1)} m しか動いていない（${working ? `${sample.hand || '手'}が動いているのに` : '流れる水に押されて'}）` };
   }
   attempted(now: number) { this.lastAttempt = now; this.samples = []; }
-  /** The attempt's end: a failed one lengthens the wait before the next (30 s, 60 s, 120 s); one that got the body out puts it back. */
-  finished(ok: boolean, now: number) {
+  /**
+   * The attempt's end: a failed one lengthens the wait before the next (30 s, 60 s, 120 s); one that got the body out puts it back; one that another owner cut off ('cut': a flee, a fight,
+   * a stronger reflex took the body) is not the exit's failure and leaves the wait as it was.
+   */
+  finished(result: boolean | 'cut', now: number) {
     this.lastAttempt = now; this.samples = [];
-    if (ok) { this.fails = 0; this.cooldown = HOLE_COOLDOWN_MS; return; }
+    if (result === 'cut') return;
+    if (result) { this.fails = 0; this.cooldown = HOLE_COOLDOWN_MS; return; }
     this.fails++;
     this.cooldown = HOLE_FAIL_COOLDOWNS_MS[Math.min(this.fails, HOLE_FAIL_COOLDOWNS_MS.length) - 1];
   }
@@ -213,7 +217,27 @@ async function platformInColumn(bot: any, column: Cell, top: number, name: strin
   return { ok: false, why: '浮いている間に足場を置けなかった' };
 }
 
+/**
+ * The way out of a water hole. The hand is given back at the end: what the body held before (a sword, a pickaxe) is taken in hand again when the exit ends by itself (out, no way, out of
+ * time, the air or health low), after the block it laid or the pickaxe it dug with. When another owner cut it off (the signal is aborted) the hand is theirs and is left as it is; the
+ * keys the exit held down are let go in the exit itself, and the action layer lets them all go when the exit is cut.
+ */
 export async function exitWaterHole(bot: any, options: HoleExitOptions = {}): Promise<HoleExitResult> {
+  const heldBefore = String(bot.heldItem?.name ?? '') || null;
+  try { return await exitWaterHoleWork(bot, options); }
+  finally {
+    if (heldBefore && !options.signal?.aborted) {
+      try {
+        if (String(bot.heldItem?.name ?? '') !== heldBefore) {
+          const again = (bot.inventory?.items?.() ?? []).find((item: any) => item.name === heldBefore);
+          if (again) await bot.equip?.(again, 'hand');
+        }
+      } catch { /* the hand is not given back when the body is no longer this exit's: the new owner has it */ }
+    }
+  }
+}
+
+async function exitWaterHoleWork(bot: any, options: HoleExitOptions): Promise<HoleExitResult> {
   const sleep = options.sleep ?? ((ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms)));
   const now = options.now ?? (() => Date.now());
   const deadline = now() + Math.min(options.budgetMs ?? HOLE_EXIT_BUDGET_MS, HOLE_EXIT_BUDGET_MS);
@@ -317,7 +341,7 @@ export function waterHoleExitWanted(bot: any, now = Date.now(), held = false): H
   return decision;
 }
 
-const finish = (bot: any, ok: boolean, now = Date.now()) => { watches.get(nativeActionHost(bot) as object)?.finished(ok, now); };
+const finish = (bot: any, result: boolean | 'cut', now = Date.now()) => { watches.get(nativeActionHost(bot) as object)?.finished(result, now); };
 
 /** The exit as a reflex's work: `port` is the motor port of the action that holds the body (createMotorPort(bot)). */
 export async function runWaterHoleExit(bot: any, port: any = bot, signal?: AbortSignal): Promise<{ success: boolean; result: string }> {
@@ -325,10 +349,11 @@ export async function runWaterHoleExit(bot: any, port: any = bot, signal?: Abort
   running.add(native);
   try {
     const out = await exitWaterHole(port, { signal });
-    finish(bot, out.ok);
+    finish(bot, out.ok || signal?.aborted !== true ? out.ok : 'cut');
     return { success: out.ok, result: out.text };
   } catch (error) {
-    finish(bot, false);
+    // A body taken by a stronger owner refuses the port ('Motor owner expired'): that is a cut, not a failed exit.
+    finish(bot, signal?.aborted === true || /Motor owner expired|Action interrupted/u.test(String((error as Error)?.message)) ? 'cut' : false);
     return { success: false, result: `水の穴から出る: ${String((error as Error)?.message ?? error).slice(0, 80)}` };
   } finally { running.delete(native); }
 }
@@ -339,7 +364,7 @@ export async function maybeExitWaterHole(bot: any, input: { held?: boolean; yiel
   if (running.has(native) || input.held === true) return null;
   if (!waterHoleExitWanted(bot, input.now ?? Date.now(), false).start) return null;
   running.add(native);
-  try { const out = await exitWaterHole(bot, { yields: input.yields, signal: input.signal }); finish(bot, out.ok); return out; }
-  catch (error) { finish(bot, false); return { ok: false, text: `水の穴から出る: ${String((error as Error)?.message ?? error).slice(0, 80)}` }; }
+  try { const out = await exitWaterHole(bot, { yields: input.yields, signal: input.signal }); finish(bot, out.ok || input.signal?.aborted !== true ? out.ok : 'cut'); return out; }
+  catch (error) { finish(bot, input.signal?.aborted === true ? 'cut' : false); return { ok: false, text: `水の穴から出る: ${String((error as Error)?.message ?? error).slice(0, 80)}` }; }
   finally { running.delete(native); }
 }
