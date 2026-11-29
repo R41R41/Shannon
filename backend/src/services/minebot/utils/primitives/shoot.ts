@@ -405,30 +405,58 @@ export function bowSpeed(seconds: number): number {
 }
 
 /**
+ * Where an arrow of `speed` let go at `pitch` is when it has come `horizontal` blocks: its height there against `rise` (read on the tick's
+ * own segment, as the game meets a box along the segment) and the tick it is in; null when it falls away or never gets that far.
+ */
+function arcAt(speed: number, pitch: number, horizontal: number, rise: number): { over: number; ticks: number } | null {
+  let vx = Math.cos(pitch) * speed, vy = Math.sin(pitch) * speed, x = 0, y = 0;
+  for (let tick = 1; tick <= 200; tick++) {
+    const nx = x + vx, ny = y + vy;
+    if (nx >= horizontal) {
+      const t = vx > 0 ? (horizontal - x) / vx : 0;
+      return { over: y + t * (ny - y) - rise, ticks: tick };
+    }
+    x = nx; y = ny;
+    vx *= DRAG; vy = vy * DRAG - GRAVITY;
+    if (y < rise - 64) return null;
+  }
+  return null;
+}
+
+/**
  * The pitch (radians, up positive) to send an arrow of `speed` to a point `horizontal` blocks away and `rise` blocks up, on the low
  * arc, and the ticks of its flight; null when it cannot reach. Simulated as the game moves an arrow: move, drag, gravity.
+ * 11/29 (Haiku, owner watching the crystals): the old search kept the first pitch whose height at the first tick PAST the mark was within
+ * a tenth of a block. An arrow goes three blocks a tick, so on the low arc that height jumps by up to a block and a half, no low pitch
+ * came within the tenth, and the search climbed to a lob of 72-81 degrees (the flight of 3.7-4.2 s) where the slow sideways speed let one
+ * through: four lobs, four misses, while the pitches of 25-45 degrees hit four of six (a lob's spread from the game's own ~1 degree
+ * scatter is about ten times a low arc's). The height is now read at the mark on the tick's segment, and the low arc is the first pitch,
+ * going up, where the arrow passes from under the mark to over it, narrowed by halving.
  */
 export function aimPitch(speed: number, horizontal: number, rise: number): { pitch: number; ticks: number } | null {
   // A target within two ticks of flight (a blaze hovering over a walled cell): the tick-by-tick search steps three blocks at a time and finds no pitch for it; the arrow flies straight there (the fall is a tenth of a block in so short a flight).
   const straight = Math.hypot(horizontal, rise);
   if (straight <= 2 * speed && speed > 0) return { pitch: Math.atan2(rise, horizontal), ticks: Math.max(1, Math.ceil(straight / speed)) };
+  const STEP = 0.5 * Math.PI / 180;
   let best: { pitch: number; ticks: number; error: number } | null = null;
-  for (let degrees = -89; degrees <= 89; degrees += 0.25) {
-    const pitch = degrees * Math.PI / 180;
-    let vx = Math.cos(pitch) * speed, vy = Math.sin(pitch) * speed, x = 0, y = 0;
-    for (let tick = 1; tick <= 200; tick++) {
-      x += vx; y += vy;
-      vx *= DRAG; vy = vy * DRAG - GRAVITY;
-      if (x >= horizontal) {
-        const error = Math.abs(y - rise);
-        if (!best || error < best.error - 1e-9) best = { pitch, ticks: tick, error };
-        break;
-      }
-      if (y < rise - 64) break;
+  let below: number | null = null;
+  for (let pitch = -89 * Math.PI / 180; pitch <= 89 * Math.PI / 180 + 1e-9; pitch += STEP) {
+    const at = arcAt(speed, pitch, horizontal, rise);
+    if (!at) { below = null; continue; }
+    if (!best || Math.abs(at.over) < best.error) best = { pitch, ticks: at.ticks, error: Math.abs(at.over) };
+    if (at.over < 0) { below = pitch; continue; }
+    if (below === null) { if (at.over < 0.05) return { pitch, ticks: at.ticks }; continue; }
+    // The low arc lies between the last pitch under the mark and this one over it.
+    let lo = below, hi = pitch;
+    for (let i = 0; i < 30; i++) {
+      const mid = (lo + hi) / 2, m = arcAt(speed, mid, horizontal, rise);
+      if (m && m.over < 0) lo = mid; else hi = mid;
     }
-    // The low arc: the first pitch that comes within a tenth of a block is kept.
-    if (best && best.error < 0.1) break;
+    const end = arcAt(speed, hi, horizontal, rise);
+    if (end) return { pitch: hi, ticks: end.ticks };
+    break;
   }
+  // At the edge of the bow's reach the arc only grazes the mark: the nearest pitch, as before.
   return best && best.error < 1.0 ? { pitch: best.pitch, ticks: best.ticks } : null;
 }
 
