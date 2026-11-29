@@ -190,7 +190,7 @@ describe('go: across a gap (canPlace)', () => {
     expect(outcome.text).toContain('go 止まった limit_place:');
     // end1108h32 S9: without waterOk the stop names the swim first (39 were laid over a lake and the stop said only to raise maxPlace).
     expect(outcome.text).toContain('waterOk で下りて泳ぐ');
-    expect(outcome.text).toContain('maxPlace を増やす');
+    expect(outcome.text).toContain('上限 2');   // the perch's way down takes the line's tail now that the part walked ends on laid blocks over the canyon
     expect(counts(outcome)!.placed).toBeLessThanOrEqual(2);
     expect(sim.bot.placedBlocks.length).toBeLessThanOrEqual(2);
   });
@@ -333,7 +333,7 @@ describe('go: up and down', () => {
     expect(done.dug).toBeLessThanOrEqual(9);
     expect(Math.floor(sim.bot.entity.position.y)).toBe(57);
     const shut = makeSim(cave, { items: stacks(PICK) });
-    const none = await drive(shut, run(shut, {}, goal(1, 57, 1)));
+    const none = await drive(shut, run(shut, { searchMs: 600_000 }, goal(1, 57, 1)));   // the whole search is let run: ~1 s here, over the 1.5 s slice on a loaded machine
     expect(none.reason).toBe('dead_end');
     expect(shut.bot.dugBlocks).toEqual([]);
   });
