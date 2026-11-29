@@ -31,13 +31,13 @@ const DIRT = (count: number): Stack => ({ name: 'dirt', count });
 const run = (sim: Sim, args: Omit<GoArgs, 'goals'>, to = { x: 8, y: FLOOR, z: 0 }) => go(ctxOf(sim), { goals: [to], ...args });
 /** A 1x1 shaft at (0, 60..63, 0) in stone, open to the sky; the body stands at its bottom. */
 const shaft = over(flat, box('air', 0, 0, 60, 63, 0, 0));
-// 11/30 (B1): a way a few cells over the dig limit is dug with the limit widened, so a shaft of 4 is dug out of; the climb with blocks is for a way far over the limit: a shaft 10 deep (the stair out is 20 or so cells).
-const DEEP = 54;
-const deep10 = over(flat, box('air', 0, 0, DEEP, 63, 0, 0));
+// 11/30 (B1): a way a few cells over the dig limit is dug with the limit widened, so a shaft of 4 is dug out of; the climb with blocks is for a way far over the limit: a shaft 6 deep (the stair out is a dozen cells or more).
+const DEEP = 58;
+const deepShaft = over(flat, box('air', 0, 0, DEEP, 63, 0, 0));
 
 describe('go: out of a hole held by the limit of digs', () => {
   it('(a) climbs out with a block of the pack (no canPlace), then goes on and arrives', async () => {
-    const sim = makeSim(deep10, { start: [0.5, DEEP, 0.5], items: [PICK, DIRT(16)] });
+    const sim = makeSim(deepShaft, { start: [0.5, DEEP, 0.5], items: [PICK, DIRT(16)] });
     const outcome = await drive(sim, run(sim, { canDig: ['stone'], maxDig: 1 }));
     expect(outcome.ok).toBe(true);
     expect(Math.floor(sim.bot.entity.position.y)).toBeGreaterThanOrEqual(FLOOR);
@@ -47,7 +47,7 @@ describe('go: out of a hole held by the limit of digs', () => {
   });
 
   it('(c) with nothing to lay says so, and leaves the stop as it was', async () => {
-    const sim = makeSim(deep10, { start: [0.5, DEEP, 0.5], items: [PICK] });
+    const sim = makeSim(deepShaft, { start: [0.5, DEEP, 0.5], items: [PICK] });
     const outcome = await drive(sim, run(sim, { canDig: ['stone'], maxDig: 1 }));
     expect(outcome.reason).toBe('limit_dig');
     expect(outcome.text).toContain('積める物が無い');
@@ -55,19 +55,19 @@ describe('go: out of a hole held by the limit of digs', () => {
   });
 
   it('(d)(e) is tried once a go and keeps the count of the way: a far place still over the limit says the climb was made', async () => {
-    const wall = over(deep10, box('stone', 4, 6, FLOOR, FLOOR + 5, -8, 8));
-    const sim = makeSim(wall, { start: [0.5, 60, 0.5], items: [PICK, DIRT(40)] });
+    const wall = over(deepShaft, box('stone', 4, 6, FLOOR, FLOOR + 5, -8, 8));
+    const sim = makeSim(wall, { start: [0.5, DEEP, 0.5], items: [PICK, DIRT(40)] });
     const outcome = await drive(sim, run(sim, { canDig: ['stone'], maxDig: 1 }, { x: 12, y: FLOOR, z: 0 }));
     expect(outcome.text).toContain('穴の底だったので');
-    // Laid once for the climb (10 to 12 levels), not again on a second limit_dig.
-    expect(sim.bot.placedBlocks.length).toBeLessThanOrEqual(14);
+    // Laid once for the climb (6 to 8 levels), not again on a second limit_dig.
+    expect(sim.bot.placedBlocks.length).toBeLessThanOrEqual(10);
     expect(outcome.text).toMatch(/・掘 \d+・置 0・/u);
   });
 });
 
 describe('go: wet pit and dry shaft dug on purpose', () => {
   it('(f) a pit with water in it is climbed out of, and the note says how many were laid and dug', async () => {
-    const wet = over(deep10, box('water', 0, 0, DEEP, 62, 0, 0));
+    const wet = over(deepShaft, box('water', 0, 0, DEEP, 62, 0, 0));
     const sim = makeSim(wet, { start: [0.5, 60, 0.5], items: [PICK, DIRT(20)] });
     expect(inHole(sim.bot)).toMatchObject({ wet: true });
     const outcome = await drive(sim, run(sim, { canDig: ['stone'], maxDig: 1 }));
