@@ -9,13 +9,18 @@
  * after a respawn waits for the chunks to stop arriving (at most a few seconds), then starts.
  */
 import { actionDelay } from '../execution/observedWait.js';
+import { BodyMap } from '../execution/motorHosts.js';
+import { isThreatEntity } from './hostileMobHints.js';
 
 interface Tracker { respawnedAt: number; lastChunkAt: number; chunks: number }
 interface Trackable {
   on(event: string, listener: (...args: any[]) => void): unknown;
 }
 
-const trackers = new WeakMap<object, Tracker>();
+/** Keyed by the native body: the tracker is installed on it, and a walk asks through its motor port. */
+const trackers = new BodyMap<Tracker>();
+/** A hostile this close, or the body burning, in lava or short of breath: the walk starts at once (the wait is for a body with nothing else to do). */
+const PRESSED_ENEMY_M = 12;
 
 export interface SettleOptions {
   /** A respawn this recent (ms) is waited for. */
@@ -44,6 +49,20 @@ export function sinceRespawnMs(bot: object): number | null {
   return tracker && tracker.respawnedAt ? Date.now() - tracker.respawnedAt : null;
 }
 
+/** Whether something presses the body now: a hostile within PRESSED_ENEMY_M, fire or lava on it, or breath running out. Nothing to wait for the chunks then. */
+export function bodyIsPressed(bot: object): boolean {
+  try {
+    const body = bot as { entity?: { position?: { distanceTo(other: unknown): number }; metadata?: unknown[]; isInLava?: boolean }; entities?: Record<string, any>; oxygenLevel?: number };
+    if (body.entity?.isInLava === true) return true;
+    if ((Number(body.entity?.metadata?.[0] ?? 0) & 0x01) !== 0) return true;
+    if (typeof body.oxygenLevel === 'number' && body.oxygenLevel < 20) return true;
+    const here = body.entity?.position;
+    if (!here) return false;
+    return Object.values(body.entities ?? {}).some(entity => entity && entity !== body.entity && entity.position
+      && here.distanceTo(entity.position) <= PRESSED_ENEMY_M && isThreatEntity(entity, null, Date.now(), body as never));
+  } catch { return false; }
+}
+
 /**
  * Waits, when the body respawned a moment ago, until the chunks around the new position have stopped arriving.
  * Returns what it waited for, or null when it did not wait. Never throws except the action's own interruption.
@@ -53,8 +72,10 @@ export async function settleAfterRespawn(bot: object, options: SettleOptions = {
   if (process.env.MINEBOT_RESPAWN_SETTLE === 'off') return null;
   const { withinMs = 20_000, quietMs = 600, minAfterMs = 1_500, maxWaitMs = 6_000 } = options;
   if (!tracker || !tracker.respawnedAt || Date.now() - tracker.respawnedAt > withinMs) return null;
+  if (bodyIsPressed(bot)) return null;
   const startedAt = Date.now();
   while (Date.now() - startedAt < maxWaitMs) {
+    if (bodyIsPressed(bot)) break;
     const now = Date.now();
     if (now - tracker.respawnedAt >= minAfterMs && now - tracker.lastChunkAt >= quietMs) break;
     await actionDelay(bot, 100);
