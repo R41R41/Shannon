@@ -104,6 +104,18 @@ export function isOwnerMinecraftName(name: string | undefined, ownerDiscordName 
   return owner !== undefined && name !== undefined && name.trim().toLowerCase() === owner.toLowerCase();
 }
 
+/**
+ * Whether a name the mod gave is one the body already knows by its table (the owner's and the companions': every Minecraft name in
+ * DISCORD_TO_MINECRAFT_NAMES), compared in lower case. Somebody else is a stranger. No list of names is kept anywhere else: the people who may
+ * take her in and out of the game are the ones the table already holds, and the owner stays the only one for the rest (how she speaks, the
+ * recording button, the dragon).
+ */
+export function isKnownMinecraftName(name: string | undefined, table: Record<string, string> = MINEBOT_CONFIG.DISCORD_TO_MINECRAFT_NAMES): boolean {
+  if (name === undefined) return false;
+  const wanted = name.trim().toLowerCase();
+  return wanted !== '' && Object.values(table).some(known => known.toLowerCase() === wanted);
+}
+
 /** Said once, on a mod person's own screen, when no voice conversation can be started for them. */
 const NO_ROOM_TEXT = '声の会話は今つながっていません（この会話が頭に束ねられていません）。';
 
@@ -1370,16 +1382,19 @@ export class VoiceManager implements VoiceGateway {
   }
 
   /**
-   * CTRL 0x10 / 0x11 (arg 0): the owner at the mod asks her body to go into / out of the game. Anybody else is told so on their own screen and
-   * nothing happens. The head decides and runs it; this person is told how it goes (HEARD 0x11 on the way, 0x12 at the end).
+   * CTRL 0x10 / 0x11 (arg 0): the owner or a companion at the mod (a name the table holds, see isKnownMinecraftName) asks her body to go into / out
+   * of the game. Anybody else is told so on their own screen and nothing happens. Both answers are written down with who asked and what. The head
+   * decides and runs it; this person is told how it goes (HEARD 0x11 on the way, 0x12 at the end). The owner keeps everything else.
    */
   private onModLifecycleCtrl(person: ModPerson, action: LifecycleAction, arg: number): void {
     if (arg !== 0) return;
-    if (!isOwnerMinecraftName(person.name)) {
-      logger.info(`[ShannonLifecycle] request ${action} via=mod name=${person.name} result=owner_only`, 'cyan');
+    const role = isOwnerMinecraftName(person.name) ? 'owner' : isKnownMinecraftName(person.name) ? 'companion' : null;
+    if (!role) {
+      logger.info(`[ShannonLifecycle] request ${action} via=mod name=${person.name} result=refused reason=unknown_person`, 'cyan');
       this.modHub.sendHeard(person.uuid, false, HeardReason.LifecycleDone, LIFECYCLE_TEXT.ownerOnly);
       return;
     }
+    logger.info(`[ShannonLifecycle] request ${action} via=mod name=${person.name} role=${role} result=allowed`, 'cyan');
     const notify: LifecycleNotify = (done, text) => {
       this.modHub.sendHeard(person.uuid, false, done ? HeardReason.LifecycleDone : HeardReason.LifecycleProgress, text);
     };
