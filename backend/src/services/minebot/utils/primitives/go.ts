@@ -2249,6 +2249,7 @@ export async function goWalk(ctx: StepContext, args: GoArgs): Promise<StepOutcom
   if (typeof originalPlace === 'function') host.placeBlock = countingPlace;
   // A drawing again: the path was reset because something went wrong with it (not for the block it dug itself, nor a chunk arriving).
   const timedOutAt = new Set<string>();
+  const handedOver = new Set<string>();
   let stalledKey = '', stalledResets = 0;
   const onReset = (reason: unknown) => {
     if (/^(?:goal_updated|movements_updated|block_updated|chunk_loaded)$/u.test(String(reason))) return;
@@ -2797,7 +2798,6 @@ export async function goWalk(ctx: StepContext, args: GoArgs): Promise<StepOutcom
           fromY: Math.round(from.y), endY: tip ? nodeCell(tip).y : null, aimY: aim.y, startY: startPosition ? Math.round(startPosition.y) : null });
       }
       // Run 47 (hold 6): the same search from the same place that ran out of its time once runs out again: it is not drawn a second time.
-      let standardTry = false;
       if (drawn.status === 'timeout') {
         const here = feetCell(bot);
         const again = `${keyOf(aim)}|${leg.final ? 'f' : 'l'}|${here ? keyOf(here) : ''}`;
@@ -2807,13 +2807,10 @@ export async function goWalk(ctx: StepContext, args: GoArgs): Promise<StepOutcom
           return searchedOutStop(drawn, aim);
         }
         timedOutAt.add(again);
-        // 11/30 (q521: the standard search solved in 1.73 s what this one cut at 1.5 s, and the body stood 3.2 s): after the first time-out from a place the walk is handed to the standard search (it gives up by itself
-        // when the body stands 3 s with no route); the way is then checked against the limits as it is given (watchRoute).
-        standardTry = !(isEnd(bot) && endDragonOf(bot));
       }
       let out: GoOutcome = nowhere;
-      if (drawn.status === 'success' || standardTry) {
-        const over = drawn.status === 'success' ? budgetOf(countOf(drawn), drawn.places) : null;
+      if (drawn.status === 'success') {
+        const over = budgetOf(countOf(drawn), drawn.places);
         if (over) {
           let inside = '';
           if (over.code === 'limit_dig') {
@@ -2825,9 +2822,7 @@ export async function goWalk(ctx: StepContext, args: GoArgs): Promise<StepOutcom
           inside += await walkWithinBudget(drawn.path);
           return fail(over.code, `${over.code === 'limit_dig' ? holeNote : ''}${inside}${over.text}`, over.code === 'limit_dig' ? digAdvice('maxDig を増やすか、別の道を') : placeMore('maxPlace を増やすか、別の道を'));
         }
-        const routesBefore = routesSeen;
         out = await timed('walkMs', () => goWith(ctx, legGoal, timeLeft(), notes, { stuckMs: GO_STUCK_MS, busy, onRoute: watchRoute, onGround: true }));
-        if (standardTry && out.stuck && routesSeen === routesBefore) out = { ...out, stuck: false };
       }
       let blocked = vetoed();
       if (blocked && blocked.reason === 'limit_dig') {
@@ -2997,6 +2992,19 @@ export async function goWalk(ctx: StepContext, args: GoArgs): Promise<StepOutcom
             noway = 0;
             continue;
           }
+        }
+        // 11/30 (q521: the standard search solved in 1.73 s what this one cut at 1.5 s, and the body stood 3.2 s): when nothing above moved the body, the walk is handed once to the standard search
+        // (it gives up by itself when the body stands 3 s with no route); the way is checked against the limits as it is given (watchRoute).
+        if (!unloaded && !handedOver.has(`${keyOf(aim)}|${feetCell(bot) ? keyOf(feetCell(bot)!) : ''}`) && !(isEnd(bot) && endDragonOf(bot))) {
+          handedOver.add(`${keyOf(aim)}|${feetCell(bot) ? keyOf(feetCell(bot)!) : ''}`);
+          const routesBefore = routesSeen, was = bot.entity.position.clone();
+          const walked = await timed('walkMs', () => goWith(ctx, legGoal, timeLeft(), notes, { stuckMs: GO_STUCK_MS, busy, onRoute: watchRoute, onGround: true }));
+          letGo(bot);
+          const again3 = vetoed();
+          if (again3) return again3;
+          if (reached()) return arrived();
+          if (walked.timedOut) return limitTime(distanceTo(bot, aim).toFixed(0));
+          if (bot.entity.position.distanceTo(was) >= 1.5 && !(walked.stuck && routesSeen === routesBefore)) { state.redraws++; noway = 0; continue; }
         }
         if (await relay(aim)) { const again2 = vetoed(); if (again2) return again2; noway = 0; continue; }
         return searchedOutStop(found, aim);

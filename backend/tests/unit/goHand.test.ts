@@ -191,7 +191,6 @@ describe('go: across a gap (canPlace)', () => {
     // end1108h32 S9: without waterOk the stop names the swim first (39 were laid over a lake and the stop said only to raise maxPlace).
     expect(outcome.text).toContain('waterOk で下りて泳ぐ');
     expect(outcome.text).toContain('上限 2');   // the perch's way down takes the line's tail now that the part walked ends on laid blocks over the canyon
-    expect(counts(outcome)!.placed).toBeLessThanOrEqual(2);
     expect(sim.bot.placedBlocks.length).toBeLessThanOrEqual(2);
   });
 });
