@@ -10,6 +10,7 @@ import { scanLoadedBlocks } from '../loadedBlockScan.js';
 import { seesBodyAt } from '../threatExposure.js';
 import { boxCentre, isPerched, partBox, phaseName } from '../dragonParts.js';
 import { dragonPhaseOf } from '../dragonState.js';
+import { breathCloudsOf, isEnd } from '../dragonSight.js';
 import { bodyReader } from '../localMap.js';
 import { CRYSTAL_REACH, CRYSTAL_SAFE_SHOT } from '../crystalBlast.js';
 import { hasShootDiagnostics, noteShootDiagnostic, shootDiagnosticState } from '../shootDiagnostics.js';
@@ -280,9 +281,22 @@ export function besideBody(bot: any, cell: { x: number; y: number; z: number }):
  * It only says where: the head chooses, walks there with go and shoots.
  */
 export interface ShotSpot { x: number; y: number; z: number; walkMeters: number; straightMeters: number; direction: string; rise: number; pitchDeg: number; flightSeconds: number }
-export interface ShotSpotSearch { spots: ShotSpot[]; examined: number; tried: number; ms: number; truncated: boolean }
+export interface ShotSpotSearch { spots: ShotSpot[]; examined: number; tried: number; ms: number; truncated: boolean; hint?: string }
 export type ShotSpotTarget = { crystal: any } | { creature: any } | { cell: Cell };
-export const SHOT_SPOT_MS = 50;
+/** 11/29: at 50 ms (30 in a refusal) the search often stopped after a few hundred cells with nothing, and the head walked to a guess. */
+export const SHOT_SPOT_MS = 120;
+export const SHOT_SPOT_REFUSAL_MS = 60;
+/**
+ * 11/29: spots near the dragon's perch (the exit portal's fountain, x=0 z=0 in the End) sent her into the perched dragon and its breath,
+ * and the reflexes kept stopping the walk there. Spots inside this flat distance of the fountain, or this near a breath cloud, are not told.
+ */
+export const PERCH_SPOT_CLEAR = 20;
+export const BREATH_SPOT_CLEAR = 7;
+/** A target this high over her feet sits on a tall pillar: the pillar's rim blocks the low arc from near it, so places this far off it are tried first. */
+const TALL_RISE = 10;
+const RING_RADII = [38, 44, 50];
+const RING_STEP = 3;
+const RING_HINT_RADIUS = 40;
 const SHOT_SPOT_RADIUS = 48;
 const SHOT_SPOT_CELLS = 12000;
 const SPOTS_NEAREST = 3;
@@ -361,22 +375,53 @@ export function shotSpots(bot: any, target: ShotSpotTarget, speed = 3, options: 
   const near = 'crystal' in target ? CRYSTAL_SPOT_NEAR : 2, far = 'crystal' in target ? CRYSTAL_SPOT_FAR : CRYSTAL_SHOT_MAX;
   const start: Cell = { x: Math.floor(at.x), y: Math.floor(at.y + 0.001), z: Math.floor(at.z) };
   const queue: Array<{ cell: Cell; walk: number }> = [{ cell: start, walk: 0 }], seen = new Set([`${start.x},${start.y},${start.z}`]);
-  let tried = 0, truncated = false;
-  for (let i = 0; i < queue.length; i++) {
-    if (clock() >= deadline || queue.length >= SHOT_SPOT_CELLS) { truncated = true; break; }
-    const { cell, walk } = queue[i];
+  const end = isEnd(bot), clouds = breathCloudsOf(bot);
+  /** A place not to send her: inside the perch's clearance (End only) or near breath lying now. */
+  const kept = (x: number, z: number) => (end && Math.hypot(x + 0.5, z + 0.5) < PERCH_SPOT_CLEAR)
+    || clouds.some(c => Math.hypot(x + 0.5 - c.position.x, z + 0.5 - c.position.z) <= BREATH_SPOT_CLEAR);
+  const tall = goalAt.y - start.y >= TALL_RISE;
+  let tried = 0, truncated = false, ringRead = 0;
+  const tryCell = (cell: Cell, walk: number): boolean => {
     const feet = new Vec3(cell.x + 0.5, cell.y, cell.z + 0.5), distance = feet.distanceTo(goalAt);
-    // Every other cell is tried (a checkerboard, the cell she stands on always): a try is the costly part, and spots told are 3 m apart anyway.
-    const sampled = (cell.x + cell.z) % 2 === 0 || walk === 0;
-    if (sampled && stand(cell) && distance >= near && distance <= far && !spots.some(s => Math.hypot(s.x - cell.x, s.y - cell.y, s.z - cell.z) < SPOT_APART)) {
-      tried++;
-      const aim = spotAim(bot, cell, target, speed, read);
-      if (aim) {
-        spots.push({ ...cell, walkMeters: Math.round(walk), straightMeters: Math.round(Math.hypot(feet.x - at.x, feet.z - at.z)), direction: wayWord(feet.x - at.x, feet.z - at.z),
-          rise: cell.y - start.y, pitchDeg: Math.round(aim.pitch * 180 / Math.PI), flightSeconds: Math.round(aim.ticks / 2) / 10 });
-        if (spots.length >= want) break;
+    if (!stand(cell) || distance < near || distance > far || kept(cell.x, cell.z) || spots.some(s => Math.hypot(s.x - cell.x, s.y - cell.y, s.z - cell.z) < SPOT_APART)) return false;
+    tried++;
+    const aim = spotAim(bot, cell, target, speed, read);
+    if (!aim) return false;
+    spots.push({ ...cell, walkMeters: Math.round(walk), straightMeters: Math.round(Math.hypot(feet.x - at.x, feet.z - at.z)), direction: wayWord(feet.x - at.x, feet.z - at.z),
+      rise: cell.y - start.y, pitchDeg: Math.round(aim.pitch * 180 / Math.PI), flightSeconds: Math.round(aim.ticks / 2) / 10 });
+    return true;
+  };
+  // A tall pillar's crystal: the places 38-50 m off the pillar are tried first, read straight down their column (the walk there is not searched,
+  // so the walk told is the straight distance), nearest to her first. The walk search below fills in the rest.
+  if (tall) {
+    const ring: Cell[] = [];
+    for (const radius of RING_RADII) {
+      const steps = Math.ceil(2 * Math.PI * radius / RING_STEP);
+      for (let k = 0; k < steps; k++) {
+        const x = Math.floor(goalAt.x + Math.sin(2 * Math.PI * k / steps) * radius), z = Math.floor(goalAt.z - Math.cos(2 * Math.PI * k / steps) * radius);
+        if (Math.hypot(x + 0.5 - at.x, z + 0.5 - at.z) > SHOT_SPOT_RADIUS || kept(x, z)) continue;
+        ring.push({ x, y: start.y, z });
       }
     }
+    ring.sort((a, b) => Math.hypot(a.x - start.x, a.z - start.z) - Math.hypot(b.x - start.x, b.z - start.z));
+    for (const column of ring) {
+      ringRead++;
+      if (clock() >= deadline) { truncated = true; break; }
+      if (spots.length >= want) break;
+      for (let y = start.y + 4; y >= start.y - 8; y--) {
+        const cell = { x: column.x, y, z: column.z };
+        if (!stand(cell)) continue;
+        tryCell(cell, Math.hypot(cell.x - start.x, cell.z - start.z));
+        break;
+      }
+    }
+  }
+  for (let i = 0; i < queue.length && spots.length < want && !truncated; i++) {
+    if (clock() >= deadline || queue.length >= SHOT_SPOT_CELLS) { truncated = true; break; }
+    const { cell, walk } = queue[i];
+    // Every other cell is tried (a checkerboard, the cell she stands on always): a try is the costly part, and spots told are 3 m apart anyway.
+    const sampled = (cell.x + cell.z) % 2 === 0 || walk === 0;
+    if (sampled && tryCell(cell, walk) && spots.length >= want) break;
     for (const [dx, dz] of [[1, 0], [0, 1], [-1, 0], [0, -1]]) {
       const x = cell.x + dx, z = cell.z + dz;
       if (Math.hypot(x - start.x, z - start.z) > SHOT_SPOT_RADIUS) continue;
@@ -394,7 +439,28 @@ export function shotSpots(bot: any, target: ShotSpotTarget, speed = 3, options: 
       }
     }
   }
-  return { spots: spots.sort((a, b) => a.walkMeters - b.walkMeters), examined: seen.size, tried, ms: Math.round(clock() - started), truncated };
+  const hint = spots.length || !tall ? undefined : ringHint(at, goalAt, kept, 'crystal' in target);
+  return { spots: spots.sort((a, b) => a.walkMeters - b.walkMeters), examined: seen.size + ringRead, tried, ms: Math.round(clock() - started), truncated, ...(hint ? { hint } : {}) };
+}
+
+/**
+ * When nothing was found for a target on a tall pillar: which way and how far to go before asking again. Of the eight ways round the pillar,
+ * the place 40 m off it nearest to her that is not by the perch or in breath.
+ */
+function ringHint(at: Vec3, goal: Vec3, kept: (x: number, z: number) => boolean, crystal: boolean): string {
+  let best: { x: number; z: number; way: string; walk: number } | null = null;
+  for (let k = 0; k < 8; k++) {
+    const x = goal.x + Math.sin(k * Math.PI / 4) * RING_HINT_RADIUS, z = goal.z - Math.cos(k * Math.PI / 4) * RING_HINT_RADIUS;
+    if (kept(Math.floor(x), Math.floor(z))) continue;
+    const walk = Math.hypot(x - at.x, z - at.z);
+    if (!best || walk < best.walk) best = { x: Math.floor(x), z: Math.floor(z), way: WAYS[k], walk };
+  }
+  const what = crystal ? 'この結晶' : 'この的';
+  if (!best) return `${what}は高い柱の上にあり、柱の縁が矢を遮るので、柱から ${RING_HINT_RADIUS}m ほど離れた開けた床から当たることが多い`;
+  const meters = Math.max(5, Math.round(best.walk / 5) * 5);
+  const lead = `${what}は高い柱の上にあり、柱の縁が矢を遮るので、柱から ${RING_HINT_RADIUS}m ほど離れた開けた床から当たることが多い`;
+  if (best.walk < 8) return `${lead}。今いる所はその距離にある。柱の周りを回るように横へ 10m ほど動いてから、もう一度 probe kind=shotspot で聞く`;
+  return `${lead}。柱から見て${best.way}の (${best.x}, ${best.z}) あたり、今いる所から${wayWord(best.x - at.x, best.z - at.z)}へ ${meters}m ほど寄ってから、もう一度 probe kind=shotspot で聞く`;
 }
 
 /** The spots in the head's words: where, how far to walk, which way and how high, the angle and the arrow's time. */
@@ -402,13 +468,15 @@ export function shotSpotWords(search: ShotSpotSearch): string {
   const one = (s: ShotSpot) => s.walkMeters === 0 ? `今いる所 (${s.x},${s.y},${s.z}) から撃てる（仰角 ${s.pitchDeg}°、矢が着くまで ${s.flightSeconds} 秒）`
     : `(${s.x},${s.y},${s.z}) 歩いて約 ${s.walkMeters}m（${s.direction}へ ${s.straightMeters}m、高さ ${s.rise > 0 ? '+' : ''}${s.rise}）仰角 ${s.pitchDeg}°、矢が着くまで ${s.flightSeconds} 秒`;
   if (search.spots.length) return search.spots.map(one).join(' ／ ');
-  return `歩いて行ける近くの床（${search.examined} マスを読んだ${search.truncated ? '、時間で打ち切り' : ''}）に、矢が塞がれずに届く射点は無い`;
+  const none = search.truncated ? `近くの床を ${search.examined} マス読んだ所で時間が切れ、矢が塞がれずに届く射点はまだ見つかっていない`
+    : `歩いて行ける近くの床（${search.examined} マスを読んだ）に、矢が塞がれずに届く射点は無い`;
+  return search.hint ? `${none}。${search.hint}` : none;
 }
 
 /** The nearest spot added to a shot's refusal (the time kept short: the hand is already refused). */
 function nearestSpotLine(bot: any, target: ShotSpotTarget, speed: number): string {
   try {
-    const search = shotSpots(bot, target, speed, { budgetMs: 30, nearest: 1 });
+    const search = shotSpots(bot, target, speed, { budgetMs: SHOT_SPOT_REFUSAL_MS, nearest: 1 });
     return search.spots.length ? `。矢が当たる一番近い射点: ${shotSpotWords(search)}。そこへ go してから撃つ` : `。${shotSpotWords(search)}`;
   } catch { return ''; }
 }

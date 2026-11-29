@@ -233,6 +233,7 @@ export async function runProbe(bot: any, input: ProbeInput): Promise<{ success: 
       const search = shotSpots(bot, goal);
       const name = entity ? `${entity.name} #${entity.id}` : `(${cellOf(input.target as Cell).x},${cellOf(input.target as Cell).y},${cellOf(input.target as Cell).z})`;
       const text = search.spots.length ? `${name} へ矢が当たる射点（歩いて近い順）: ${shotSpotWords(search)}。射点へ go で歩いてから shoot する（着いた所で shoot が矢の道を確かめ直す）`
+        : search.hint ? `${name} へ: ${shotSpotWords(search)}`
         : `${name} へ: ${shotSpotWords(search)}。開けた床の広い所へ動いてから読み直すか、塞ぐ物を掘る`;
       return answer({ v: 1, kind: 'shotspot', text, spots: search.spots, examined: search.examined, truncated: search.truncated, ms: search.ms } as any);
     }
