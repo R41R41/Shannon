@@ -4076,12 +4076,31 @@ export function installFloorReflexes(bot: FloorBody, config: FloorConfig = floor
     return Object.values(bot.entities ?? {}).filter(e => e?.name === 'enderman' && e.position && e.position.distanceTo(at) <= range
       && (isAngry(e as never, bot.registry) || (typeof e.id === 'number' && (state.hitBy ?? []).some(hit => hit.id === e.id && t - hit.at <= HIT_BY_MS))));
   };
+  // 11/30 (dig fix): the way out of a water hole (utils/primitives/waterHoleExit.ts), loaded late like breakSpawner.
+  let holeExit: typeof import('./primitives/waterHoleExit.js') | null = null;
+  void import('./primitives/waterHoleExit.js').then(module => { holeExit = module; }, () => undefined);
+  const HOLE_CHECK_MS = 250;
+  let holeCheckAt = 0;
   const fortHolds = (t: number): boolean => !!state.fort?.running && t - state.fort.beat < FORT_BEAT_MS;
   /**
    * The water fort (owner's order, 11/29): an enderman that is after the body is near or coming, a bucket of water is in the hand or the hotbar, and nothing stronger holds the body: the water is poured on
    * flat ground where it spreads, the body fights from the pond out of the enderman's reach, and the water is taken up again (utils/waterFortRun). While it lives the other near-enemy hands (the engagement
    * rule, the melee hand, the flee) do not take the body out of the water; the dragon's reflexes, the clutch, the retreat and the meal stay over it.
    */
+  const holeTick = (): boolean => {
+    if (!config.flee || !holeExit) return false;
+    const t = now(), body = bot.entity;
+    if (t < holeCheckAt || !body || (bot.health ?? 0) <= 0) return false;
+    holeCheckAt = t + HOLE_CHECK_MS;
+    const held = hasActiveSafetyLease(bot) || escapeRunning(bot) || isHeadCombatRunning(bot) || fortHolds(t) || reflexHeld(bot) !== null || !!(bot as { vehicle?: unknown }).vehicle;
+    const module = holeExit;
+    if (!module.waterHoleExitWanted(bot, t, held).start) return false;
+    void takeNoted('breath', '水の穴にはまって動けないので、体が丸石を 1 個置くか壁を掘って出た', 'floor-water-hole', module.WATER_HOLE_EXIT_PRIORITY, module.HOLE_EXIT_BUDGET_MS + 4000, () => {
+      const port = createMotorPort(bot);
+      return module.runWaterHoleExit(bot, port, actionSignal(port as never));
+    }).catch(() => undefined);
+    return true;
+  };
   const fortTick = (): boolean => {
     if (!config.flee) return false;
     const fort = state.fort ??= { running: false, beat: 0, nextAt: 0, checkAt: 0, seen: new Map() };
@@ -4386,6 +4405,7 @@ export function installFloorReflexes(bot: FloorBody, config: FloorConfig = floor
     }
     if (spawnerRoom && engageTick()) return;
     if (lowFirst && !isHeadCombatRunning(bot) && meleeTick()) return;
+    if (holeTick()) return;
     // The End: the last of the floor's hands, in a quiet moment: the water a clutch poured and was cut off before taking up again.
     if (scoopTick()) return;
     if (carryTick()) return;
