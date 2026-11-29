@@ -48,8 +48,11 @@ export function createDiscordLiveSpeechSink(client: Pick<Client, 'channels' | 'u
   gameLine?: (text: string) => Promise<boolean>;
   /** How she speaks (the owner's setting); default the shared one. */
   speech?: () => SpeechState;
+  /** When the owner last chose it (ms); default the shared one's. Absent when nobody has. */
+  speechChosenAt?: () => number | undefined;
 }): LiveSpeechSink {
   const speech = parts.speech ?? (() => getSpeechState().get());
+  const chosenAt = parts.speechChosenAt ?? (() => (parts.speech ? undefined : getSpeechState().chosenAt()));
   const now = parts.now ?? Date.now;
   let humanAt: number | null = null, mouth: LiveVoiceMouth | null = null, loading: Promise<void> | null = null;
   const load = () => {
@@ -108,10 +111,12 @@ export function createDiscordLiveSpeechSink(client: Pick<Client, 'channels' | 'u
       const state = mouth?.state?.();
       const voiceSince = state?.inVoice ? state.sinceHumanMs : null;
       const { mode, rate } = speech();
+      const chosen = chosenAt();
       // Silent: she is told nobody listens, so the head writes the longer written line instead of a short one to say.
       return {
         voice: mode !== 'silent' && state?.inVoice === true, humanSpeaking: state?.inVoice === true && state.humanSpeaking === true,
         sinceHumanMs: earliest(voiceSince, sinceText()), speechMode: mode, speechRate: rate,
+        ...(typeof chosen === 'number' ? { speechChosenAt: chosen } : {}),
       };
     },
     async speak(item) {

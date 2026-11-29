@@ -6,14 +6,39 @@ import {
   biomesAround, describeBiomes, noteBiome,
   describeLastDeath, describeSeenReach, DRAGON_PLACES, DROP_LIFETIME_MS, emptyPlaceMemory, forgetPlaces, indexPlaces, makeRoom, mapSummary, markSeen, mergeRadius, observedDeaths, parsePlaceMemory,
   type ObservedDeath, type EyeThrowRecord,
-  placesDigest, rankLost, recallPlaces, recordDeath, recordEyeThrow, rememberPlace, seenReach, type PlaceKeep, type PlaceMemoryState, type RecalledPlace, type Sighting,
+  placesDigest, rankLost, recallPlaces, recordDeath, recordEyeThrow, rememberPlace, seenReach, type Place, type PlaceKeep, type PlaceMemoryState, type RecalledPlace, type Sighting,
 } from '../../../modules/minecraftLearning/places.js';
 import { biomeFitsDimension } from './biomeNames.js';
+import { isBedName } from './bedRules.js';
+import { BED_CARRY_NOTE, BED_OLD_RESPAWN_NOTE, KEPT_RESPAWN_NOTES, RESPAWN_KEPT_GATE_NOTE, RESPAWN_KEPT_NOTE, RESPAWN_KEPT_STRONGHOLD_NOTE, RESPAWN_NOTE } from './bedNotes.js';
+export { BED_CARRY_NOTE, BED_OLD_RESPAWN_NOTE, RESPAWN_KEPT_GATE_NOTE, RESPAWN_KEPT_NOTE, RESPAWN_KEPT_STRONGHOLD_NOTE, RESPAWN_NOTE };
 
 const log = createLogger('Minebot:PlaceMemory');
 
 /** 1113 N1: the stops of the way a body has gone in this dimension (a go that was done), newest last; they are the way back, not places to look up (see PlaceMemory.routeStops). */
 export const ROUTE_STOP = 'route_stop';
+/**
+ * 11/30: a way gone before. When the body comes into a dimension again (a gate, or a respawn after a death) the stops of the way it had there are not forgotten: each
+ * becomes a `route_old` stop of one numbered leg, kept as the way it was (the surface to the gate that a first descent had dug), and a new way begins. They are not mixed into
+ * the new one (a landing near an old stop would have been folded into it), and are read only as `earlierRoutes`, which says how far each is from the body.
+ */
+export const ROUTE_OLD = 'route_old';
+/** The most earlier ways kept per dimension. */
+export const ROUTE_LEGS_KEPT = 3;
+/** An earlier way joins the body's place when one of its stops is within this many metres (3D) of it, or its start is within this of where the new way begins. */
+export const ROUTE_JOIN_M = 64;
+export interface EarlierRoute {
+  /** The stops in the order they were made: `dug` the cells dug and laid on the way to each; the first stop's note says how that way began (gate or respawn), when it did. */
+  stops: Array<{ x: number; y: number; z: number; dug: number; note?: string }>;
+  /** Minutes since the way ended (the body came into the dimension again). */
+  endedMinAgo: number;
+  /** The nearest stop to the body now, and how far (m). */
+  nearest: { x: number; y: number; z: number; metres: number };
+  /** True when the way can be taken from where the body is: a stop within ROUTE_JOIN_M of the body, or the way began where the body's new way began. */
+  joins: boolean;
+}
+/** A lost respawn bed is said after the last death for this long. */
+export const RESPAWN_LOST_SHOWN_MS = 20 * 60_000;
 /** The most stops kept per dimension. */
 export const ROUTE_STOPS_KEPT = 12;
 /** Stops of the way closer than this (metres, in 3D) are folded into one (see PlaceMemory.routeStop). */
@@ -129,12 +154,23 @@ export interface PlaceMemory {
   routeStop(position: { x: number; y: number; z: number }, dug?: number, note?: string): void;
   /** The stops of the way in this dimension, from the gate on (oldest first); `dug` is the cells dug and laid on the way to the stop. */
   routeStops(): Array<{ x: number; y: number; z: number; dug: number; note?: string }>;
+  /**
+   * 11/30: the ways gone earlier in this dimension (before the body came into it again, or died and came back), newest first, at most ROUTE_LEGS_KEPT. Each says whether it
+   * `joins` where the body is; one that does not is far from it and is not a way to take. The blocks may have changed since: the one who reads it checks the way as it goes.
+   */
+  earlierRoutes(now?: number): EarlierRoute[];
   /** The nearest of each kind, one short line each, within what a decision's summary keeps (see placesDigest). */
   digest(limit?: number): Record<string, string>;
   /** The task's need: `dragon` puts the base, the portals, the stronghold, the fortress and the village first in the digest. */
   focus: 'dragon' | null;
-  /** The last death as one line, while it matters (see describeLastDeath). */
+  /** The last death as one line, while it matters (see describeLastDeath); the respawn bed that was lost, when one was, is said after it. */
   lastDeath(): string | undefined;
+  /**
+   * 11/30: what sleepInBed did with a bed it set down and woke in. `respawn`: left standing as the place the body comes back to when it dies (the respawn bed, noted as left
+   * on purpose and never picked up by the body). `carry`: left only because it could not be taken now (an enemy near, a dig that failed): to be picked up later. Never a
+   * respawn in the Nether or the End (a bed blows up there).
+   */
+  noteBedLeft(position: { x: number; y: number; z: number }, kind: 'respawn' | 'carry', why?: 'gate' | 'stronghold'): void;
   /** A thrown eye (where the body stood, the bearing of the flight, how far it flew, whether it broke), kept with the world's places; the dimension and the time are added here. */
   eyeThrow(throwing: Omit<EyeThrowRecord, 'atMs' | 'dim'>): void;
   /** The eyes thrown in this world from this dimension, oldest first (at most MAX_EYE_THROWS). */
@@ -651,16 +687,34 @@ export function installPlaceMemory(bot: MemoryBot, options: { file?: string } = 
   let file = options.file;
   /** What the file looked like when this memory last read or wrote it (modified time and size): a different look at the next save means someone else wrote it since. */
   let fileStamp = '';
-  const stampOf = (from: string): string => { try { const stat = fs.statSync(from); return `${stat.mtimeMs}:${stat.size}`; } catch { return ''; } };
+  /**
+   * 11/30: the ways gone before (`route_old`) are kept in a file of their own beside the places (`<places file>.routes`), not in the places file: a version that does not know the kind
+   * (the one before this, after a rollback) reads the places file as ordinary places and would show every old stop of a way as a place to the head. The places file never has them;
+   * the other file is written the way it is (a temporary file, then renamed), is read with it, and is part of what "someone else wrote the file" looks at.
+   */
+  const routesFileOf = (from: string): string => `${from}.routes`;
+  const statOf = (from: string): string => { try { const stat = fs.statSync(from); return `${stat.mtimeMs}:${stat.size}`; } catch { return ''; } };
+  const stampOf = (from: string): string => `${statOf(from)}|${statOf(routesFileOf(from))}`;
+  /** Set when a read took a way gone before out of the places file itself (written there by the version that began with the kind): the next save moves it, once. */
+  let migrated = false;
   const load = (from: string): PlaceMemoryState => {
-    try { if (fs.existsSync(from)) { const read = parsePlaceMemory(JSON.parse(fs.readFileSync(from, 'utf8'))); if (from === file) fileStamp = stampOf(from); return read; } }
+    let read = emptyPlaceMemory();
+    try { if (fs.existsSync(from)) { read = parsePlaceMemory(JSON.parse(fs.readFileSync(from, 'utf8'))); if (from === file) fileStamp = stampOf(from); } }
     catch (error) { log.warn(`場所の記憶を読めなかった（空から始める）: ${String(error)}`); }
-    return emptyPlaceMemory();
+    let ways: Place[] = [];
+    try { if (fs.existsSync(routesFileOf(from))) ways = parsePlaceMemory(JSON.parse(fs.readFileSync(routesFileOf(from), 'utf8'))).places.filter(place => place.kind === ROUTE_OLD); }
+    catch (error) { log.warn(`道の記憶を読めなかった（なしで始める）: ${String(error)}`); }
+    // What the places file itself holds of this kind came from the version that wrote them there: taken into the ways, and out of the places file at the next save.
+    const inPlaces = read.places.filter(place => place.kind === ROUTE_OLD);
+    if (inPlaces.length) { read.places = read.places.filter(place => place.kind !== ROUTE_OLD); migrated = true; }
+    const known = new Set<string>();
+    for (const place of [...ways, ...inPlaces]) if (!known.has(place.id)) { known.add(place.id); read.places.push(place); }
+    return read;
   };
   const state = file ? load(file) : emptyPlaceMemory();
   const dimension = () => String(bot.game?.dimension ?? 'overworld');
   const here = () => bot.entity?.position ?? new Vec3(0, 0, 0);
-  let dirty = false;
+  let dirty = migrated;
   /** The spikes whose crystal this process saw standing, until the memory is bound to its file (persistTo): the file's "gone" for them is stale. */
   const spikesStanding = new Set<number>();
   let savedAt = Date.now();
@@ -676,8 +730,15 @@ export function installPlaceMemory(bot: MemoryBot, options: { file?: string } = 
         log.info(`場所の記憶: ${path.basename(file)} が別の所で書き換えられていたので、ファイルの中身に、この体が覚えた分を足した（壊れた台座 ${(theirs.spikesGone ?? []).length} か所）`);
       }
       fs.mkdirSync(path.dirname(file), { recursive: true });
+      // The ways first, then the places: a stop between the two leaves a way that is also still in the places file (read once, as a move, the next time), never a way lost.
+      const ways = memory.state.places.filter(place => place.kind === ROUTE_OLD);
+      if (ways.length || fs.existsSync(routesFileOf(file))) {
+        const routesTemporary = `${routesFileOf(file)}.${process.pid}.tmp`;
+        fs.writeFileSync(routesTemporary, JSON.stringify({ version: 1, places: ways }), { mode: 0o600 });
+        fs.renameSync(routesTemporary, routesFileOf(file));
+      }
       const temporary = `${file}.${process.pid}.tmp`;
-      fs.writeFileSync(temporary, JSON.stringify(memory.state), { mode: 0o600 });
+      fs.writeFileSync(temporary, JSON.stringify(ways.length ? { ...memory.state, places: memory.state.places.filter(place => place.kind !== ROUTE_OLD) } : memory.state), { mode: 0o600 });
       fs.renameSync(temporary, file);
       fileStamp = stampOf(file);
       dirty = false; savedAt = Date.now();
@@ -686,7 +747,12 @@ export function installPlaceMemory(bot: MemoryBot, options: { file?: string } = 
   /** What this process remembers (`before`) put into the state just read from the file (places, deaths, the spikes seen destroyed, the eye throws, the columns seen, the biomes). `standing`: leave out of the file's "gone" the crystals this process has seen standing. spikesStanding is kept after a read: a body re-reads its file at every spawn, and the file may still say "gone" for a crystal this process has seen standing since. */
   const absorb = (before: PlaceMemoryState, standing: boolean): void => {
     const now = Date.now();
-    for (const place of before.places) rememberPlace(memory.state, place, now);
+    for (const place of before.places) {
+      // A way gone before is joined by its own id (rememberPlace would fold the stops of two ways into one and drop the leg number); the ways of a dimension stay within ROUTE_LEGS_KEPT.
+      if (place.kind === ROUTE_OLD) { if (!memory.state.places.some(other => other.id === place.id)) memory.state.places.push({ ...place }); continue; }
+      rememberPlace(memory.state, place, now);
+    }
+    trimLegs();
     for (const death of before.deaths ?? []) recordDeath(memory.state, death);
     // What the file says is gone, less what this process has seen standing since (its crystal was there), and what this process saw destroyed.
     const kept = [...new Set([...(memory.state.spikesGone ?? []).filter(index => !standing || !spikesStanding.has(index)), ...(before.spikesGone ?? [])])].sort((a, b) => a - b);
@@ -702,14 +768,15 @@ export function installPlaceMemory(bot: MemoryBot, options: { file?: string } = 
   };
   const from = () => ({ dimension: dimension(), position: here() });
   /** The memory as the digest, the map and the recall read it: without the way's stops. */
-  const withoutRoute = (): PlaceMemoryState => memory.state.places.some(place => place.kind === ROUTE_STOP)
-    ? { ...memory.state, places: memory.state.places.filter(place => place.kind !== ROUTE_STOP) } : memory.state;
+  const isRoute = (place: { kind: string }) => place.kind === ROUTE_STOP || place.kind === ROUTE_OLD;
+  const withoutRoute = (): PlaceMemoryState => memory.state.places.some(isRoute)
+    ? { ...memory.state, places: memory.state.places.filter(place => !isRoute(place)) } : memory.state;
   const memory: PlaceMemory = bot.placeMemory = {
     state,
     remember(kind, position, extra = {}) { rememberPlace(memory.state, { kind, dimension: dimension(), position, ...extra }, Date.now(), from()); dirty = true; },
     recall(kind, limit = 10) {
       // The way back is not a place to look up: it is asked for by its own kind only.
-      if (kind || !memory.state.places.some(place => place.kind === ROUTE_STOP)) return recallPlaces(memory.state, { from: here(), dimension: dimension(), kind, limit });
+      if (kind || !memory.state.places.some(isRoute)) return recallPlaces(memory.state, { from: here(), dimension: dimension(), kind, limit });
       return recallPlaces(withoutRoute(), { from: here(), dimension: dimension(), kind, limit });
     },
     routeStop(position, dug = 0, note) {
@@ -737,9 +804,41 @@ export function installPlaceMemory(bot: MemoryBot, options: { file?: string } = 
       return memory.state.places.filter(place => place.kind === ROUTE_STOP && place.dimension === where).sort((a, b) => a.firstSeenAt - b.firstSeenAt)
         .map(place => ({ ...place.position, dug: place.count ?? 0, ...(place.note ? { note: place.note } : {}) }));
     },
+    earlierRoutes(now = Date.now()) {
+      const where = dimension(), body = here();
+      const old = memory.state.places.filter(place => place.kind === ROUTE_OLD && place.dimension === where);
+      const origin = memory.state.places.filter(place => place.kind === ROUTE_STOP && place.dimension === where).sort((a, b) => a.firstSeenAt - b.firstSeenAt)[0]?.position ?? body;
+      const legs = [...new Set(old.map(place => place.leg ?? 0))].sort((a, b) => b - a);
+      return legs.map(leg => {
+        const stops = old.filter(place => (place.leg ?? 0) === leg).sort((a, b) => a.firstSeenAt - b.firstSeenAt);
+        const metres = (at: { x: number; y: number; z: number }, from: { x: number; y: number; z: number }) => Math.hypot(at.x - from.x, at.y - from.y, at.z - from.z);
+        const nearest = stops.map(place => ({ ...place.position, metres: metres(place.position, body) })).sort((a, b) => a.metres - b.metres)[0]!;
+        const ended = Math.max(...stops.map(place => place.lastSeenAt));
+        return { stops: stops.map(place => ({ ...place.position, dug: place.count ?? 0, ...(place.note ? { note: place.note } : {}) })),
+          endedMinAgo: Math.max(0, Math.round((now - ended) / 60_000)), nearest: { ...nearest, metres: Math.round(nearest.metres) },
+          joins: nearest.metres <= ROUTE_JOIN_M || metres(stops[0]!.position, origin) <= ROUTE_JOIN_M };
+      });
+    },
     digest(limit = 10) { return placesDigest(withoutRoute(), here(), dimension(), limit, memory.focus === 'dragon' ? { ensure: DRAGON_PLACES } : {}); },
     focus: null,
-    lastDeath() { return describeLastDeath(memory.state, Date.now(), from()); },
+    lastDeath() {
+      const line = describeLastDeath(memory.state, Date.now(), from());
+      const lost = respawnLost && Date.now() - respawnLost.at < RESPAWN_LOST_SHOWN_MS ? respawnLost : null;
+      const note = lost ? `復活用に置いたベッド (${lost.x},${lost.y},${lost.z}) は${lost.why}。復活は世界の出発点になる` : undefined;
+      return line && note ? `${line}。${note}` : line ?? note;
+    },
+    noteBedLeft(position, kind, why) {
+      const cell = new Vec3(Math.floor(position.x), Math.floor(position.y), Math.floor(position.z));
+      const standing = bedHere(cell);
+      if (kind === 'carry') {
+        // A bed that is the respawn point keeps its note: the head reads it as the point (not to be taken), not as a bed to take up later.
+        if (standing?.keep !== 'respawn') memory.remember('bed', cell, { note: BED_CARRY_NOTE });
+        return;
+      }
+      // Without a place named, a kept bed keeps what it said (slept in again: its note is not turned into a plain one).
+      setRespawn(cell, why === 'stronghold' ? RESPAWN_KEPT_STRONGHOLD_NOTE : why === 'gate' ? RESPAWN_KEPT_GATE_NOTE
+        : standing?.note && KEPT_RESPAWN_NOTES.includes(standing.note) ? standing.note : RESPAWN_KEPT_NOTE);
+    },
     eyeThrow(throwing) {
       recordEyeThrow(memory.state, { ...throwing, atMs: Date.now(), dim: dimension().includes('nether') ? 'nether' : 'overworld' });
       dirty = true;
@@ -944,6 +1043,10 @@ export function installPlaceMemory(bot: MemoryBot, options: { file?: string } = 
         const latest = memory.state.deaths?.at(-1);
         if (latest && !latest.cause && Date.now() - latest.at < DEATH_MESSAGE_MS) { latest.cause = text; dirty = true; }
         else deathMessage = { text, at: Date.now() };
+      } else if (key === 'block.minecraft.spawn.not_valid') {
+        // The server's word at a respawn: the bed (or anchor) the body had as its point is gone or has no free space over it, and the body came back at the world's start.
+        const place = memory.state.places.find(one => one.keep === 'respawn');
+        if (place) loseRespawn(place, '壊れたか、上がふさがっていて使えなかった');
       } else if (key === 'block.minecraft.set_spawn') {
         // The bed the body used (activate-block by day, or sleep): the one it looks at, else the nearest beside it.
         const looked = bot.blockAtCursor?.(6);
@@ -961,11 +1064,51 @@ export function installPlaceMemory(bot: MemoryBot, options: { file?: string } = 
     }
     return null;
   };
-  /** One bed holds the respawn point: the one before it is an ordinary bed again (unless it was the base). */
-  const setRespawn = (position: Vec3) => {
-    for (const place of memory.state.places) if (place.keep === 'respawn') { delete place.keep; if (place.note === 'リスポーン地点') delete place.note; }
-    memory.remember('bed', position, { keep: 'respawn', note: 'リスポーン地点' });
+  /**
+   * One bed holds the respawn point: the one before it is an ordinary bed again (unless it was the base). A bed left standing on purpose that is no longer the point is
+   * said so (it may be taken when the body is by it again). Never in the Nether or the End: a bed there is a bomb, not a home.
+   */
+  const setRespawn = (position: Vec3, note = RESPAWN_NOTE) => {
+    if (/nether|the_end/u.test(dimension())) return;
+    // The server's word that the point was set (the plain note) at a bed this body left on purpose: it is still a kept bed (a bed that was told as an old one, slept in again, is kept again).
+    const standing = bedHere(position);
+    if (note === RESPAWN_NOTE && standing?.note) {
+      if (KEPT_RESPAWN_NOTES.includes(standing.note)) note = standing.note;
+      else if (standing.note === BED_OLD_RESPAWN_NOTE) note = RESPAWN_KEPT_NOTE;
+    }
+    for (const place of memory.state.places) {
+      if (place.keep !== 'respawn') continue;
+      const left = !!place.note && KEPT_RESPAWN_NOTES.includes(place.note);
+      delete place.keep;
+      if (left) place.note = BED_OLD_RESPAWN_NOTE; else if (place.note === RESPAWN_NOTE) delete place.note;
+    }
+    respawnLost = null;
+    memory.remember('bed', position, { keep: 'respawn', note });
   };
+  /** The bed place this memory has at (or within a bed's width of) a cell in this dimension. */
+  const bedHere = (cell: { x: number; y: number; z: number }) => memory.state.places.find(place => place.kind === 'bed' && place.dimension === dimension()
+    && Math.hypot(place.position.x - Math.floor(cell.x), place.position.y - Math.floor(cell.y), place.position.z - Math.floor(cell.z)) <= 1.5);
+  /** The respawn bed that went (broken, taken, or not valid when the body came back), said after the last death for a while. */
+  let respawnLost: { x: number; y: number; z: number; why: string; at: number } | null = null;
+  /** The respawn bed is no bed any more: its place is dropped (it must not stand in the digest as a bed to take), and one that was left on purpose is told as lost. */
+  const loseRespawn = (place: { position: { x: number; y: number; z: number }; note?: string }, why: string) => {
+    const left = !!place.note && KEPT_RESPAWN_NOTES.includes(place.note);
+    forgetPlaces(memory.state, other => other === place);
+    if (left || why !== 'ベッドが無くなった') respawnLost = { ...place.position, why, at: Date.now() };
+    dirty = true;
+  };
+  bot.on('blockUpdate', (_old: unknown, block: { name?: string; position?: Vec3 } | null) => {
+    try {
+      if (!block?.position || isBedName(block.name)) return;
+      const at = block.position;
+      const is = (place: { position: { x: number; y: number; z: number } }) => at.x === place.position.x && at.y === place.position.y && at.z === place.position.z;
+      const place = memory.state.places.find(one => one.keep === 'respawn' && one.dimension === dimension());
+      if (place && is(place)) { loseRespawn(place, 'ベッドが無くなった'); return; }
+      // A bed left standing that is no longer the point (an old one, one to take up later) and goes (taken up, broken): it is no bed to take any more.
+      const own = memory.state.places.find(one => one.kind === 'bed' && one.dimension === dimension() && (one.note === BED_OLD_RESPAWN_NOTE || one.note === BED_CARRY_NOTE) && is(one));
+      if (own) { forgetPlaces(memory.state, other => other === own); dirty = true; }
+    } catch { /* the memory is optional */ }
+  });
   /**
    * What the body sets down itself: the first crafting table, bed and furnace in a dimension are its base. Told by the
    * world, not by a wrapped call (the placing methods are replaced by later plugins, and some skills place by another
@@ -1043,12 +1186,32 @@ export function installPlaceMemory(bot: MemoryBot, options: { file?: string } = 
   // An unfinished column belongs to the previous world, never the new dimension.
   // The arrival is read a few ticks after the spawn: the spawn comes with the health, which may be ahead of the position.
   let pairInTicks = 0;
+  /** The stops of this dimension's way become one earlier way (`route_old`, one leg number) and the oldest legs beyond ROUTE_LEGS_KEPT go; the way's own kind is then empty for the new one. */
+  const retireRoute = (where: string) => {
+    const mine = memory.state.places.filter(place => place.kind === ROUTE_STOP && place.dimension === where);
+    if (!mine.length) return;
+    const legs = memory.state.places.filter(place => place.kind === ROUTE_OLD && place.dimension === where).map(place => place.leg ?? 0);
+    const leg = (legs.length ? Math.max(...legs) : 0) + 1;
+    for (const place of mine) {
+      place.kind = ROUTE_OLD; place.leg = leg;
+      place.id = `${ROUTE_OLD}@${where}:${place.position.x},${place.position.y},${place.position.z}#${leg}`;
+    }
+    trimLegs();
+    dirty = true;
+  };
+  /** The ways gone before are kept at most ROUTE_LEGS_KEPT to a dimension (the newest by leg number); the older go. */
+  function trimLegs(): void {
+    const newest = new Map<string, number>();
+    for (const place of memory.state.places) if (place.kind === ROUTE_OLD) newest.set(place.dimension, Math.max(newest.get(place.dimension) ?? 0, place.leg ?? 0));
+    forgetPlaces(memory.state, place => place.kind === ROUTE_OLD && (place.leg ?? 0) <= (newest.get(place.dimension) ?? 0) - ROUTE_LEGS_KEPT);
+  }
   let routeDimension: string | null = null, routeOriginInTicks = 0, routeOriginNote = ROUTE_GATE;
   bot.on('spawn', () => {
     job = null; queue.clear(); caves = newCaveCache(); seedLoadedColumns();
     pairInTicks = 10;
     // 1113 N1: a new dimension begins a new way back (its origin is where the body stands a few ticks on: the gate it came by, or the respawn after a death there).
-    if (routeDimension !== null && routeDimension !== dimension()) { routeOriginInTicks = 11; routeOriginNote = deathAwaitingRespawn ? ROUTE_RESPAWN : ROUTE_GATE; }
+    // 11/30: so does a respawn in the same dimension (the body stands somewhere else, and the stops before the death are not the way it came now).
+    if (routeDimension !== null && (routeDimension !== dimension() || deathAwaitingRespawn)) { routeOriginInTicks = 11; routeOriginNote = deathAwaitingRespawn ? ROUTE_RESPAWN : ROUTE_GATE; }
     routeDimension = dimension();
     // In the End the stronghold has been found and used: the lines that led to it are done.
     if (dimension().includes('the_end')) { delete memory.state.eyeThrows; dirty = true; }
@@ -1082,7 +1245,7 @@ export function installPlaceMemory(bot: MemoryBot, options: { file?: string } = 
       if (pairInTicks > 0 && --pairInTicks === 0) pairPortal();
       if (routeOriginInTicks > 0 && --routeOriginInTicks === 0 && bot.entity?.position) {
         const where = dimension();
-        forgetPlaces(memory.state, place => place.kind === ROUTE_STOP && place.dimension === where);
+        retireRoute(where);
         memory.routeStop(bot.entity.position.floored(), 0, routeOriginNote);
       }
       if (tick % 5 === 0 && bot.entity?.position && bot.blockAt?.(bot.entity.position.floored())?.name === 'nether_portal') {

@@ -23,6 +23,7 @@ import { nearbyNeeds } from '../utils/nearbyNeeds.js';
 import { bodyReader, feetCell, localMapFor, recentStopLines, relativeWords } from '../utils/localMap.js';
 import { campFrameLines, campSite } from '../utils/huntCamp.js';
 import { ROUTE_GATE, ROUTE_RESPAWN } from '../utils/placeMemory.js';
+import { earlierRouteLine } from './earlierRouteLine.js';
 import { insideStructure, mapMarkLines, watchedEntityFacts } from '../utils/mapMarks.js';
 import { deepWaterWords } from '../utils/primitives/waterExit.js';
 import { feetWaterWords } from '../utils/primitives/footing.js';
@@ -32,7 +33,7 @@ import { biomeFitsDimension } from '../utils/biomeNames.js';
 import { isBurning } from '../utils/lavaSafety.js';
 
 /** 1113 N1: the stops of the way back as one line (the Nether always; elsewhere from three stops), from the first stop on (said as the gate only when noted one); undefined with none. */
-export function routeBackLine(bot: unknown): string | undefined {
+export function routeBackLine(bot: unknown, max = ROUTE_BACK_MAX): string | undefined {
   const memory = (bot as { placeMemory?: { routeStops?(): Array<{ x: number; y: number; z: number; dug: number; note?: string }> } } | undefined)?.placeMemory;
   const stops = memory?.routeStops?.() ?? [];
   if (!stops.length) return undefined;
@@ -66,7 +67,7 @@ export function routeBackLine(bot: unknown): string | undefined {
     return line(shown);
   };
   const dropped = new Set<number>();
-  for (const i of dropOrder) { if (render(dropped).length <= ROUTE_BACK_MAX) break; dropped.add(i); }
+  for (const i of dropOrder) { if (render(dropped).length <= max) break; dropped.add(i); }
   return render(dropped);
 }
 /** The eyes thrown in this world (from this dimension), oldest first, and the newest four as one line; empty when none were thrown. */
@@ -78,7 +79,21 @@ export function eyeThrowsFacts(bot: unknown, now = Date.now()): { eyeThrows?: No
   return { eyeThrows: throws, eyeThrowsLine: `目の投げの記録: ${cells.join(' / ')}` };
 }
 /** The characters of world.routeBack the head reads (services/api minecraftLlmcLive routeField). */
-const ROUTE_BACK_MAX = 200;
+export const ROUTE_BACK_MAX = 200;
+
+/**
+ * world.routeBack: the way gone now (routeBackLine) and the way gone before (earlierRouteLine), both inside the ROUTE_BACK_MAX characters the head keeps. The earlier way is one
+ * short sentence and its room is taken first; the way gone now is packed into what is left (the stops beyond that give way, as routeBackLine always did), so neither is cut in the middle
+ * and the earlier way is not the one that goes when the way now is long. If the way now cannot be packed into what is left, it has the whole field and the earlier one is left out.
+ */
+export function composeRouteBack(bot: unknown): string | undefined {
+  const earlier = earlierRouteLine(bot);
+  if (!earlier) return routeBackLine(bot);
+  const room = ROUTE_BACK_MAX - earlier.length - 1;
+  const now = routeBackLine(bot, room);
+  if (!now) return earlier;
+  return now.length <= room ? `${now} ${earlier}` : routeBackLine(bot);
+}
 
 /** 1113 N2: the camp cells at a blaze spawner within this many metres, in sight (the block there is read as a spawner now). */
 const CAMP_SIGHT_M = 24;
@@ -598,7 +613,11 @@ export function captureWorldObservation(bot?: unknown, options: { threatReach?: 
     ...(live ? (() => {
       // 1113 N1, N2: the way back from the gate, and the camp cells at a blaze spawner in sight.
       const out: Pick<WorldObservation, 'routeBack' | 'campSites'> = {};
-      try { const line = routeBackLine(observedBot); if (line) out.routeBack = line; } catch { /* none */ }
+      try {
+        // 11/30: the way gone before (kept by placeMemory) follows the way back in the same field, within what the head keeps of it (ROUTE_BACK_MAX).
+        const said = composeRouteBack(observedBot);
+        if (said) out.routeBack = said;
+      } catch { /* none */ }
       try { const camp = campSitesLines(observedBot); if (camp.length) out.campSites = camp; } catch { /* none */ }
       return out;
     })() : {}),

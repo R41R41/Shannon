@@ -140,6 +140,10 @@ export class MinebotClient extends BaseClient {
       version,
       checkTimeoutInterval: CONFIG.CHECK_TIMEOUT_INTERVAL,
       skipValidation: true,
+      // 11/30: asked for 16 chunks (mineflayer's own default is 12, "far"). The server sends no more than its own distance (viewDistanceOf in
+      // utils/worldScan takes the smaller of the two), so at a server distance of 10 nothing reaches the body that did not before; a raise
+      // on the server reaches it without a change here.
+      viewDistance: 16,
     }) as CustomBot;
     // Each bot gets its plugins' listeners (spawn, physicsTick: about a dozen each), above the emitter's default of ten: raised before
     // the plugins load. The count is logged at each login, so a growth from one login to the next shows in the log.

@@ -2,6 +2,7 @@ import { createMotorPort, currentAction, executeAction, nativeActionHost } from 
 import { bedExplodesHere, isBedName, leaveBed } from '../bedRules.js';
 import { isThreatEntity, type ThreatBody } from '../hostileMobHints.js';
 import { lifeOf } from '../life.js';
+import { keptBedNear } from '../keptBeds.js';
 import type { Cell } from '../localMap.js';
 import { StepStopped, stopped, waitUntil, type StepContext, type StepOutcome } from './common.js';
 
@@ -82,7 +83,7 @@ export function enemyWords(enemies: Array<{ name: string; distance: number }>): 
 /** Ticks until the night window opens again (from day or from the morning past it). */
 const ticksToNight = (timeOfDay: number) => ((NIGHT_FROM - timeOfDay) % 24000 + 24000) % 24000;
 
-type SkillResult = { success?: boolean; result?: string; nightPassed?: boolean; bedLeft?: boolean; failureType?: string };
+type SkillResult = { success?: boolean; result?: string; nightPassed?: boolean; bedLeft?: boolean; bedKept?: string; /** The beds left before that were taken up or named (the words, or ''). */ bedOld?: string; failureType?: string };
 type SleepSkill = { bot: unknown; rootBot?: unknown; maxDurationMs?: number; runImpl(...args: unknown[]): Promise<SkillResult> };
 
 export interface SleepArgs { item?: string; seconds?: number; on?: boolean }
@@ -112,7 +113,7 @@ export async function sleep(ctx: StepContext, args: SleepArgs): Promise<StepOutc
     // hands once it is dark (`fireSleepDue`, before each hand of an act). So `sleep` is "sleep when it can be done", at any hour.
     let near: { position: Cell } | null = null;
     try { near = bot.findBlock?.({ matching: bot.isABed, maxDistance: BED_NEAR }) ?? null; } catch { near = null; }
-    if (!beds0.length && !near) return none('no_bed', `ベッドを持っていない（近く ${BED_NEAR}m にもベッドは無い）。夜まであと約 ${seconds} 秒`);
+    if (!beds0.length && !near && !keptBedNear(bot)) return none('no_bed', `ベッドを持っていない（近く ${BED_NEAR}m にもベッドは無い）。夜まであと約 ${seconds} 秒`);
     if (seconds <= SOON_SECONDS) {
       const dark = await waitUntil(ctx, () => { const t = Number(bot.time?.timeOfDay ?? -1); return isNight(t) || (!!bot.isRaining && Number(bot.thunderState ?? 0) > 0); }, (seconds + 2) * 1000, 100);
       if (!dark) return none('not_night', `夜まで約 ${seconds} 秒を待ったが、まだ夜にならない（今 ${Number(bot.time?.timeOfDay ?? -1)}）`);
@@ -127,8 +128,10 @@ export async function sleep(ctx: StepContext, args: SleepArgs): Promise<StepOutc
   const beds = ((bot.inventory?.items?.() ?? []) as Array<{ name: string; count: number }>).filter(item => isBedName(item.name));
   let standing: { position: Cell } | null = null;
   try { standing = bot.findBlock?.({ matching: bot.isABed, maxDistance: BED_NEAR }) ?? null; } catch { standing = null; }
-  if (args.item && !beds.some(item => item.name === args.item) && !standing) return none('no_bed', `${args.item} を持っていない（近く ${BED_NEAR}m にもベッドは無い）`);
-  if (!beds.length && !standing) return none('no_bed', `ベッドを持っていない（近く ${BED_NEAR}m にもベッドは無い）`);
+  // A bed the body left standing before (within the walk the skill makes to it) is somewhere to lie, as one standing near is.
+  const keptBed = keptBedNear(bot);
+  if (args.item && !beds.some(item => item.name === args.item) && !standing && !keptBed) return none('no_bed', `${args.item} を持っていない（近く ${BED_NEAR}m にもベッドは無い）`);
+  if (!beds.length && !standing && !keptBed) return none('no_bed', `ベッドを持っていない（近く ${BED_NEAR}m にもベッドは無い）`);
   const enemies = enemiesInSleepBox(bot);
   if (enemies.length) {
     return none('enemy_near', `${enemyWords(enemies)}。なのでこの場所では寝られない`, enemies[0].at);
@@ -188,11 +191,15 @@ export async function sleep(ctx: StepContext, args: SleepArgs): Promise<StepOutc
     return none(code, again.length ? `${enemyWords(again)}。なのでこの場所では寝られない` : `${bedName}で寝られなかった: ${text}`, again[0]?.at);
   }
   // A bed already standing near is used as it is: nothing was set down (the skill says nothing of a bed it took back).
-  const bed = result.bedLeft === undefined ? '近くのベッドを使った' : result.bedLeft ? `ベッドは置いたまま（${text.match(/\(-?\d+, -?\d+, -?\d+\)/u)?.[0] ?? ''}）` : 'ベッドは拾い直した';
-  if (!result.nightPassed) return none('night_went_on', `${bedName}で寝たが夜は明けなかった（起きているプレイヤーがいる）。起き上がった。${bed}`);
+  const where = text.match(/\(-?\d+, -?\d+, -?\d+\)/u)?.[0] ?? '';
+  const bed = result.bedLeft === undefined ? '近くのベッドを使った'
+    : result.bedKept ? `ベッドは復活用に置いたまま${where}（ここが復活地点。拾わない）`
+      : result.bedLeft ? `ベッドは置いたまま（${where}）` : 'ベッドは拾い直した';
+  const old = result.bedOld ?? '';
+  if (!result.nightPassed) return none('night_went_on', `${bedName}で寝たが夜は明けなかった（起きているプレイヤーがいる）。起き上がった。${bed}${old}`);
   // The server's time update comes a moment after the wake: the tick in the line is the morning's, not the night's last.
   await waitUntil(ctx, () => !isNight(Number(bot.time?.timeOfDay ?? 0)), 1500).catch(() => false);
-  return { ok: true, text: `${bedName}で寝て朝にした（今 ${Number(bot.time?.timeOfDay ?? 0)}）。${bed}` };
+  return { ok: true, text: `${bedName}で寝て朝にした（今 ${Number(bot.time?.timeOfDay ?? 0)}）。${bed}${old}` };
 }
 
 /**

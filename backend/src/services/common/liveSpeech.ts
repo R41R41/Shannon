@@ -33,6 +33,8 @@ export interface LiveRoom {
   voice: boolean; humanSpeaking: boolean; sinceHumanMs: number | null;
   /** How she speaks now (the owner's choice, held by the body), always sent: the head writes no monologue unless `chatty`, and at the pace of `speechRate`. */
   speechMode: SpeechMode; speechRate: SpeechRate;
+  /** When a person last chose how she speaks (ms), absent when nobody has since the body started: the head puts a choice made after a request above that request's own reading. */
+  speechChosenAt?: number;
 }
 
 export interface LiveSpeechSink {

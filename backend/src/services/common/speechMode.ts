@@ -73,19 +73,32 @@ export type SpeechListener = (state: SpeechState, by: string | undefined) => voi
 
 export class SpeechStore {
   private state: SpeechState = { ...DEFAULT_SPEECH };
+  /**
+   * When somebody last chose how she speaks (ms), or undefined when nobody has (or the file had no time: one written before the time was kept). Only a `set` that names who chose
+   * (`by`: the mod's button, `/voice_speech`, a voice request of the owner) moves it, and it moves when the same mode is chosen again too: the head puts a choice made after a
+   * request above the request's own reading of the voice. A `set` with no `by` (the body putting a value back itself) leaves it alone. It is kept in the file with the way she
+   * speaks (`chosenAt`), so a restart of the body does not lose it; the file's `at` is the write time, which a put-back moves too, and is not the choice.
+   */
+  private choseAt: number | undefined;
   private readonly listeners = new Set<SpeechListener>();
 
   /** `file`: where the value is kept (read now, written at every change); none keeps it in memory only. `now`: the clock (tests). */
   constructor(private readonly file?: string, private readonly warn?: (line: string) => void, private readonly now: () => number = Date.now) {
-    if (file) this.state = readSpeechFile(file, now());
+    if (file) { const read = readSpeechRecord(file, now()); this.state = read.state; this.choseAt = read.chosenAt; }
   }
 
   get(): SpeechState { return { ...this.state }; }
 
-  /** Returns whether anything changed. A listener never blocks the change. */
+  /** The time of the last choice by a person (ms), or undefined (see `choseAt`). */
+  chosenAt(): number | undefined { return this.choseAt; }
+
+  /** Returns whether anything changed (a choice made again is not a change, but it is still a choice: `chosenAt` moves). A listener never blocks the change. */
   set(change: { mode?: SpeechMode; rate?: SpeechRate }, by?: string): boolean {
+    const chose = by !== undefined && (change.mode !== undefined || change.rate !== undefined);
+    if (chose) this.choseAt = this.now();
     const next: SpeechState = { mode: change.mode ?? this.state.mode, rate: change.rate ?? this.state.rate };
-    if (next.mode === this.state.mode && next.rate === this.state.rate) return false;
+    // The same way chosen again changes nothing she does, but the time of the choice is kept all the same.
+    if (next.mode === this.state.mode && next.rate === this.state.rate) { if (chose) this.save(); return false; }
     this.state = next;
     this.save();
     for (const listener of [...this.listeners]) { try { listener({ ...next }, by); } catch { /* ignored */ } }
@@ -103,7 +116,7 @@ export class SpeechStore {
     const temp = `${this.file}.${process.pid}.tmp`;
     try {
       fs.mkdirSync(path.dirname(this.file), { recursive: true });
-      fs.writeFileSync(temp, JSON.stringify({ version: 1, mode: this.state.mode, rate: this.state.rate, at: this.now() }));
+      fs.writeFileSync(temp, JSON.stringify({ version: 1, mode: this.state.mode, rate: this.state.rate, at: this.now(), ...(this.choseAt !== undefined ? { chosenAt: this.choseAt } : {}) }));
       fs.renameSync(temp, this.file);
     } catch (error) {
       this.warn?.(`[Speech] could not save ${path.basename(this.file)}: ${error instanceof Error ? error.message : String(error)}`);
@@ -117,13 +130,19 @@ export class SpeechStore {
  * `now` (when it was written is `at` in the file, else the file's own time).
  */
 export function readSpeechFile(file: string, now: number = Date.now()): SpeechState {
+  return readSpeechRecord(file, now).state;
+}
+
+/** The same, with the time of the last choice by a person (`chosenAt`) when the file has one (not in a file written before it was kept, and not for a value that has run out). */
+export function readSpeechRecord(file: string, now: number = Date.now()): { state: SpeechState; chosenAt?: number } {
   try {
     const raw = JSON.parse(fs.readFileSync(file, 'utf8')) as Record<string, unknown>;
     const at = typeof raw.at === 'number' && Number.isFinite(raw.at) ? raw.at : fs.statSync(file).mtimeMs;
-    if (now - at > SPEECH_REMEMBER_MS) return { ...DEFAULT_SPEECH };
-    return { mode: speechModeFromName(raw.mode) ?? DEFAULT_SPEECH.mode, rate: speechRateFromName(raw.rate) ?? DEFAULT_SPEECH.rate };
+    if (now - at > SPEECH_REMEMBER_MS) return { state: { ...DEFAULT_SPEECH } };
+    const chosen = typeof raw.chosenAt === 'number' && Number.isFinite(raw.chosenAt) && raw.chosenAt <= now ? raw.chosenAt : undefined;
+    return { state: { mode: speechModeFromName(raw.mode) ?? DEFAULT_SPEECH.mode, rate: speechRateFromName(raw.rate) ?? DEFAULT_SPEECH.rate }, ...(chosen !== undefined ? { chosenAt: chosen } : {}) };
   } catch {
-    return { ...DEFAULT_SPEECH };
+    return { state: { ...DEFAULT_SPEECH } };
   }
 }
 

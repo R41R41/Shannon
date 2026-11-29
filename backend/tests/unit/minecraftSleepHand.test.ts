@@ -194,6 +194,14 @@ describe('sleep: sleep-in-bed run as a skill calls another, never digging a spot
     expect(skill.runImpl).toHaveBeenCalledWith(false, false, { leaveIfNight: true, noDig: true });
     expect(skill.bot).toBe('host');
   });
+  it('a bed left standing as the respawn point (11/30) is said as such, with where it stands, and is not "taken back"', async () => {
+    const bot = body();
+    skilled(bot, async () => ({ success: true, nightPassed: true, bedLeft: true, bedKept: 'gate', result: 'ベッドを設置して眠り、朝になりました。ベッド(5, 64, 2)はゲート（ネザーポータル）のそばなので、復活用のベッドとして置いたまま' }));
+    const out = await sleep(ctxOf(bot), {});
+    expect(out.ok).toBe(true);
+    expect(out.text).toMatch(/ベッドは復活用に置いたまま\(5, 64, 2\)（ここが復活地点。拾わない）$/u);
+    expect(out.text).not.toContain('拾い直した');
+  });
   it('the night goes on (someone awake): night_went_on, and the body got up', async () => {
     const bot = body();
     skilled(bot, async () => ({ success: true, nightPassed: false, bedLeft: false, result: '' }));
