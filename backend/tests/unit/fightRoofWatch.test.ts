@@ -10,7 +10,8 @@ const registry = { entitiesByName: { enderman: { metadataKeys: ['flags', 'carrie
 function body(roofed: boolean) {
   const blocks: Record<string, string> = {};
   // A wall of stems at x=6 (z -4..4, up to y 69) between the body and the one enderman: its eyes are hidden from the roof and its edge steps.
-  for (let y = 64; y <= 69; y++) for (let z = -4; z <= 4; z++) blocks[`6,${y},${z}`] = 'warped_stem';
+  // Wide enough (z -14..14) that no stand within a short walk off the roof sees round it either (huntEndermanCamp sightStand).
+  for (let y = 64; y <= 69; y++) for (let z = -14; z <= 14; z++) blocks[`6,${y},${z}`] = 'warped_stem';
   if (roofed) for (let x = -1; x <= 1; x++) for (let z = -1; z <= 1; z++) blocks[`${x},66,${z}`] = 'cobblestone';
   const bot: any = Object.assign(new EventEmitter(), {
     entity: { id: 1, position: new Vec3(0.5, 64, 0.5), height: 1.8, yaw: 0, pitch: 0, onGround: true },
@@ -179,14 +180,16 @@ describe('an angry enderman STUCK_BELOW or more below the feet, inside the box d
     return running;
   };
 
-  it('(a) 0 blows, angry, 15 s without the step shrinking: enderman_did_not_arrive, and it is marked', async () => {
+  // 11/29: an angry one in a hole below that the roof cannot strike is given up after BLIND_MS (5 s), not 15 s, and marked (the watch takes another).
+  it('(a) 0 blows, angry, 5 below and not struck for 5 s: enderman_did_not_arrive, and it is marked', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
     const bot = pit();
     const out: any = await run(bot, { target: 'enderman', seconds: 120 }, 24_000);
     expect(out.reason).toBe('enderman_did_not_arrive');
-    expect(out.tookMs).toBeGreaterThanOrEqual(15_000);
-    expect(out.tookMs).toBeLessThan(18_000);
+    expect(out.tookMs).toBeGreaterThanOrEqual(5_000);
+    expect(out.tookMs).toBeLessThan(8_000);
     expect(out.text).toContain('足元より 5 下');
+    expect(out.text).toContain('は穴の下で上がってこない。この屋根からは打てない');
   });
 
   it('(b) after the mark, target=enderman does not pick the same one (nothing else in sight: not visible at once)', async () => {

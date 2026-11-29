@@ -25,7 +25,8 @@ import { swimControls, swimPulse } from './swim.js';
 import { HOVERING_SHOOTERS, SHOT_HOLD_TICKS, ShooterWatch, StrikeGate, hoversAboveReach, nextShotTicks, strikeHold } from '../huntBlaze.js';
 import { itemIds, itemsSince } from '../huntBarter.js';
 import { itemFacts } from './pickup.js';
-import { EndermanCamp, endermanRoofSites, hiddenFromRoof, hiddenFromRoofWords, moveToRoofSite, roofHereSight } from '../huntEndermanCamp.js';
+import { clearRoofToReturn, EndermanCamp, endermanRoofSites, hiddenFromRoof, hiddenFromRoofWords, moveToRoofSite, resetSightTrips, roofHereSight, sightStandFor,
+  walkBackToOwnRoof } from '../huntEndermanCamp.js';
 import { huntCandidates } from '../huntEndermanProbe.js';
 import { ENDERMAN_EYE, endermanAngry, endermanLine } from '../huntEnderman.js';
 import { hideoutsFrom } from '../huntCamp.js';
@@ -423,7 +424,21 @@ export function pickEnderman(bot: any): any {
   // Under a roof already laid (the cap over the 3x3 at feet+2), one whose eyes only the cap hides is seen from the roof's edge step: the camp's exit takes it.
   try { const read = bodyReader(bot); const roof = roofOver(bot, read); laid = !!roof; band = huntCandidates(read, at, near, roof, undefined, 1); } catch { band = []; }
   if (band.length) return bot.entities?.[band[0].id] ?? null;
-  return laid ? null : roofHerePick(bot, near);
+  return laid ? sightStandPick(bot, near) : roofHerePick(bot, near);
+}
+/**
+ * Under a laid roof with no eyes in sight from it or its edge steps: the nearest one (of the SIGHT_PICK_MAX nearest) for which a stand within a short
+ * walk sees its eyes (the camp walks out there, stares and runs back). Null when none. Why: the owner's 11/29 trial (warped forest) waited about 255 s
+ * of 13 minutes under one roof for eyes that rarely came into its sight; two pearls.
+ */
+const SIGHT_PICK_MAX = 3;
+function sightStandPick(bot: any, near: any[]): any {
+  try {
+    const roof = roofOver(bot, bodyReader(bot));
+    if (!roof) return null;
+    for (const entity of near.slice(0, SIGHT_PICK_MAX)) if (sightStandFor(bot, roof, entity)) return entity;
+  } catch { /* none */ }
+  return null;
 }
 /** The least openness (probe kind=roofsite's, 0-100) at which a bare spot is worth a roof with no eyes in sight yet: sightSiteHint's own bar. */
 const OPEN_ROOF_MIN = 30;
@@ -489,7 +504,10 @@ export function watchesOnAfter(out: StepOutcome): boolean {
   return !out.ok && ['enderman_not_visible', 'not_visible', 'enderman_did_not_arrive'].includes(String((out as { reason?: string }).reason));
 }
 export async function fight(ctx: StepContext, args: FightArgs): Promise<StepOutcome> {
-  return withMissStreak(ctx.bot, await fightWatched(ctx, args));
+  // One fight's walks out to a stand that sees the eyes are counted per target from here; a roof left for drops is walked back to only in this fight.
+  resetSightTrips(ctx.bot);
+  try { return withMissStreak(ctx.bot, await fightWatched(ctx, args)); }
+  finally { clearRoofToReturn(ctx.bot); }
 }
 async function fightWatched(ctx: StepContext, args: FightArgs): Promise<StepOutcome> {
   const started = Date.now();
@@ -599,16 +617,20 @@ async function fightKindOn(ctx: StepContext, args: FightArgs, started: number, f
 /** Several kills of one hand in a few words: `fight 済 enderman 2 体倒した（#201・#200）・落とし物 ender_pearl×2・受けた体力 0`. */
 export function chainedKills(kills: readonly StepOutcome[], kind = 'enderman'): string {
   const ids: string[] = [], drops = new Map<string, number>();
-  let hurt = 0;
+  let hurt = 0, pearls = 0, pickups = 0;
   for (const kill of kills) {
     const text = kill.text ?? '';
     const id = new RegExp(`${kind} #(\\d+)`, 'u').exec(text)?.[1];
     if (id) ids.push(`#${id}`);
     for (const m of (/・落とし物 ([^・（]+)/u.exec(text)?.[1] ?? '').matchAll(/([a-z_]+)×(\d+)/gu)) drops.set(m[1], (drops.get(m[1]) ?? 0) + Number(m[2]));
     hurt += Number(/受けた体力 (\d+(?:\.\d+)?)/u.exec(text)?.[1] ?? 0);
+    // The roof camp's pickup after each kill (collectDrops' words).
+    const got = /パールを (\d+) 個拾って/u.exec(text);
+    if (got) { pearls += Number(got[1]); pickups++; } else if (/パールは拾えなかった|落とし物は拾わなかった/u.test(text)) pickups++;
   }
   const dropped = drops.size ? `・落とし物 ${[...drops].map(([name, count]) => `${name}×${count}`).join(' ')}` : '・落とし物 なし';
-  return `fight 済 ${kind} ${kills.length} 体倒した（${ids.join('・')}）${dropped}・受けた体力 ${Math.round(hurt * 10) / 10}`;
+  const picked = pickups ? `・その場で拾ったパール 計 ${pearls} 個` : '';
+  return `fight 済 ${kind} ${kills.length} 体倒した（${ids.join('・')}）${dropped}${picked}・受けた体力 ${Math.round(hurt * 10) / 10}`;
 }
 const WATCH_NEAR_M = 32;
 /** Whether an enderman other than the one just killed is within WATCH_NEAR_M. */
@@ -957,7 +979,14 @@ async function fightOnce(ctx: StepContext, args: FightArgs): Promise<StepOutcome
       const pickup = await endermanDen.collect(); sample();
       if (!pickup.ok) return { ...fail(pickup.code, `倒した（死んだ）が、回収中に ${pickup.reason}${drops}`), code: pickup.code };
     }
-    return finish('死んだ', '', drops);
+    // The roof camp picks up its drops too, at once (the owner's 11/29 trial: a pearl lay 2 m off for 95 s while the line only told of it).
+    let picked = '';
+    if (endermanCamp && !endermanDen) {
+      try { picked = `・${(await endermanCamp.collectDrops(itemsBefore)).words}`; }
+      catch (error) { if (error instanceof StepStopped || CUT.test(String((error as Error)?.message))) throw error; picked = '・落とし物を拾う途中で止まった'; }
+      sample();
+    }
+    return finish('死んだ', '', `${drops}${picked}`);
   };
   /** `at`: the creature's cell, only where the place is what the line is about (it cannot be reached). */
   const fail = (code: string, text: string, at?: Cell, cause?: string): StepOutcome => {
@@ -1082,6 +1111,9 @@ async function fightOnce(ctx: StepContext, args: FightArgs): Promise<StepOutcome
         } else if (ender) {
           // The hole it is fought from: the site and the blocks are looked at before anything is done.
           releaseRoof();
+          // The roof this hand left for drops and could not walk back to then: back under it, rather than a new roof here.
+          const back = await walkBackToOwnRoof(fightingCtx);
+          if (back) siteNote = back;
           endermanCamp = new EndermanCamp(roofCtx, target);
           let refusal = endermanCamp.check();
           // No roof can be made where the body stands (a step beside it that cannot be filled, a plant not to be built over, a hole): a cell within seven blocks where one can is walked to.
@@ -1237,9 +1269,21 @@ async function fightOnce(ctx: StepContext, args: FightArgs): Promise<StepOutcome
             if (turned && !reflexHeld(bot) && Date.now() - lastSwing >= cooldownMs(bot.heldItem?.name) && endermanCamp.strikePoint(live)) {
               lastSwing = Date.now(); blows++; swings.push(lastSwing); bot.attack(live);
             }
-          } else if (box <= REACH) {
+          } else if (box <= REACH || (belowNow >= STUCK_BELOW && endermanAngry(bot.registry, live))) {
             blindSince ||= now;
-            if (now - blindSince > BLIND_MS) return fail('unreachable', `は ${r1(box)}m の所にいるが間に壁がある（${BLIND_MS / 1000}秒見えない）。別の個体か、足場を変える`, lastAt);
+            if (now - blindSince > BLIND_MS) {
+              // An angry one the roof cannot strike (in a hole below, or its legs behind a block) that does not come: the hand does not end on it as
+              // "a wall" for the head to call again (11/29: #1852 angry in a hole 4 below at 4.3 m, the same hand four times). It is passed over by
+              // the kind's pick while it stays there (noteStuckAngry), and the watch takes another one (one in sight, or one a short walk out sees).
+              if (endermanAngry(bot.registry, live)) {
+                noteStuckAngry(bot, target.id, lastAt, now);
+                const down = Math.floor(bot.entity.position.y + 1e-3) - lastAt.y;
+                const words = down >= 1 ? `は穴の下で上がってこない。この屋根からは打てない（足元より ${down} 下・${r1(box)}m）` : `は脚を打てる所に来ない。この屋根からは打てない（脚の前に壁・${r1(box)}m）`;
+                return fail('enderman_did_not_arrive', `${words}。${down >= STUCK_BELOW ? lowSiteWords(bot, lastAt.y, lastAt) : ''}別の個体を fight target=enderman で呼ぶ（穴の縁は掘らず、相手の横へ降りない）`, lastAt,
+                  `怒っているが ${BLIND_MS / 1000} 秒、屋根の下から脚を打てる所に来ない${down >= STUCK_BELOW ? `（相手は足元より ${down} 下）${ANGRY_STAYS}` : ''}`);
+              }
+              return fail('unreachable', `は ${r1(box)}m の所にいるが間に壁がある（${BLIND_MS / 1000}秒見えない）。別の個体か、足場を変える`, lastAt);
+            }
           } else blindSince = 0;
           await wait(fightingCtx, TICK_MS);
           continue;

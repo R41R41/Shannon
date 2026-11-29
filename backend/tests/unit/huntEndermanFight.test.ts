@@ -205,7 +205,8 @@ describe('fight an enderman from a roofed hole', () => {
     field.stop();
     console.log('[ender 1]', result.failureType, lineOf(json), JSON.stringify({ ...field.stats, laid: field.stats.laid.length }), 'mob', field.mob.position.toString(), 'body', field.bot.entity.position.toString(), 'laid', field.stats.laid.join(' '), 'keys', field.stats.keys.slice(0, 12).join(' | '));
     expect(json.ok).toBe(true);
-    expect(lineOf(json)).toMatch(/^fight 済 enderman #200 死んだ・落とし物 ender_pearl×1・与えた打撃 \d+/u);
+    // 11/29: the roof camp then picks the pearl up (this field's walk does not move the feet, so it says it could not reach it).
+    expect(lineOf(json)).toMatch(/^fight 済 enderman #200 死んだ・落とし物 ender_pearl×1・パールは拾えなかった（[^）]+）・屋根の下へ戻った・与えた打撃 \d+/u);
     expect(lineOf(json)).toContain('屋根 11/11・怒らせた');
     expect(field.stats.laid).toHaveLength(11);
     // the roof is where the plan says: nine caps at the body's feet + 2
@@ -362,7 +363,7 @@ describe('fight an enderman from a roofed hole', () => {
     } finally { field.bot.removeListener('physicsTick', sample); field.stop(); }
   }, 90_000);
 
-  it('uses the existing five-second wall stop after anger, without switching from #200 to another enderman', async () => {
+  it('after anger, legs behind a wall for five seconds: says this roof cannot strike #200, without switching from #200 to another enderman', async () => {
     const walls: Array<[number, number, number]> = [[1, FLOOR + 1, 0]];
     for (let x = -1; x <= 1; x++) for (let z = -1; z <= 1; z++) walls.push([x, FLOOR + 2, z]);
     const field = makeField({ at: new Vec3(2.5, FLOOR, 0.5), angry: true, walls });
@@ -370,9 +371,11 @@ describe('fight an enderman from a roofed hole', () => {
     try {
       const { json } = await act(field, [{ do: 'fight', target: '#200', seconds: 20 }]);
       expect(json.ok).toBe(false);
-      expect(lineOf(json)).toContain('unreachable');
-      expect(lineOf(json)).toContain('間に壁がある（5秒見えない）');
-      expect(lineOf(json)).toContain('#200');
+      // 11/29: an angry one whose legs the roof cannot strike for 5 s is given up as one this roof cannot have (and marked, so the kind's
+      // watch takes another); named by its id, the hand still never switches to #201.
+      expect(lineOf(json)).toContain('enderman_did_not_arrive');
+      expect(lineOf(json)).toContain('#200 は脚を打てる所に来ない。この屋根からは打てない');
+      expect(lineOf(json)).not.toContain('#201');
       expect(field.stats.swings).toBe(0);
       expect(endermanCampObservation(field.bot)?.targetId).toBe(200);
       expect(endermanCampObservation(field.bot)?.recovery).toHaveLength(0);
@@ -632,7 +635,8 @@ describe('roof centre and short eye contact', () => {
     } finally { f.camp.release(); }
   });
 
-  it('returns when the outside stare loses sight, retries it only once, then stops not_visible with at most two exits', async () => {
+  // 11/29: past the two-cell exits, the hand now walks out to a stand that sees the eyes (huntEndermanCampSight.test) before it stops.
+  it('returns when the outside stare loses sight, retries it only once, then walks out to a stand instead of a third exit', async () => {
     const f = exitField(), blocker = `3,${FLOOR + 1},0`;
     try {
       await f.step(0); f.outside(); await f.step(100);
@@ -647,11 +651,11 @@ describe('roof centre and short eye contact', () => {
       expect(f.observation().exits).toHaveLength(2);
       expect(f.observation().exits.every(e => e.result === 'returned')).toBe(true);
       const result = await f.step(8_001);
-      expect(result.kind).toBe('stop');
-      if (result.kind === 'stop') {
-        expect(result.outcome.code).toBe('enderman_not_visible');
-        expect(result.outcome.text).toContain('屋根外の注視 2/2');
-      }
+      expect(result.kind).toBe('wait');
+      expect(f.observation().exits).toHaveLength(2);
+      expect(f.observation().sights.length).toBeGreaterThanOrEqual(1);
+      expect(f.observation().sights.length).toBeLessThanOrEqual(2);
+      expect(f.camp.describe(false)).toContain('屋根外の注視 2/2');
     } finally { f.camp.release(); }
   });
 

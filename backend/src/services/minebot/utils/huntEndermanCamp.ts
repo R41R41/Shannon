@@ -6,6 +6,11 @@ import { ENDERMAN_ANGRY_STRIKE_HEIGHTS, ENDERMAN_EYE, ENDERMAN_LEGS, endermanLin
   type EndermanLine, type EndermanView, type RoofPlan, type RoofWorld } from './huntEnderman.js';
 import { bodyReader, feetCell, type BlockReader, type Cell } from './localMap.js';
 import { huntCandidates } from './huntEndermanProbe.js';
+/** The item entities not in `baseline`, within `radius` of `near`, nearest first (huntBarter's, kept here so the camp does not pull in the walk's go). */
+function itemsSince(bot: any, baseline: ReadonlySet<number>, near: Vec3, radius: number): any[] {
+  return (Object.values(bot.entities ?? {}) as any[]).filter(entity => (entity?.name === 'item' || entity?.displayName === 'Item') && entity.position
+    && !baseline.has(entity.id) && entity.position.distanceTo(near) <= radius).sort((a, b) => a.position.distanceTo(near) - b.position.distanceTo(near));
+}
 import { nativeActionHost } from '../execution/ActionExecution.js';
 import { reflexHeld } from './floorReflexes.js';
 import { isHostileEntity } from './hostileMobHints.js';
@@ -75,6 +80,135 @@ const ROOF_EXIT_STEP_MS = 2 * RECOVERY_STEP_MS;
  * comes within EXIT_ABORT of the body. A way back that is blocked or pushed off is walked round once (HOME_WALK_MS) before the hand stops.
  */
 const EXIT_MIN_GAP = 10, EXIT_CLEAR = 8, EXIT_ABORT = 7, HOME_WALK_MS = 3_000;
+/**
+ * The walk out to a stand that sees the eyes (the owner's 11/29 trial, warped forest: 13 minutes, two pearls; about 255 s of it under one roof
+ * waiting for eyes that never came into its sight, and the two-cell exit saw none either). The roof centre is kept; a stand within SIGHT_STAND_STEPS
+ * walked cells (no dig, no block laid, no drop, nothing hot or wet near) whose line to the target's eyes is clear is walked to, the eyes are stared
+ * at until it is angry or ENDERMAN_STARE_MS, and the body runs back to the centre and holds. The exit's distances keep it safe. SIGHT_TRIPS a target
+ * in one fight (resetSightTrips at the fight's start).
+ */
+export const SIGHT_STAND_STEPS = 10;
+const SIGHT_TRIPS = 2, SIGHT_STEP_MS = 650, SIGHT_OUT_BASE_MS = 2_000, SIGHT_STARE_CAP_MS = 2_000, SIGHT_BACK_MS = 7_000;
+const sightTrips = new WeakMap<object, Map<number, number>>();
+/** The fight's start: every target may be walked out to SIGHT_TRIPS times again. */
+export function resetSightTrips(bot: object): void { sightTrips.delete(nativeActionHost(bot)); }
+function sightTripsOf(bot: object, id: number): number { return sightTrips.get(nativeActionHost(bot))?.get(id) ?? 0; }
+function countSightTrip(bot: object, id: number): void {
+  const host = nativeActionHost(bot);
+  let trips = sightTrips.get(host);
+  if (!trips) sightTrips.set(host, trips = new Map());
+  trips.set(id, (trips.get(id) ?? 0) + 1);
+}
+const SIGHT_UNSAFE = /lava|fire|magma|water|powder_snow|cactus|sweet_berry|wither_rose|campfire|cobweb/u;
+const passable = (read: BlockReader, x: number, y: number, z: number) => {
+  const b = read(x, y, z);
+  return !!b && b.solid === false && !SIGHT_UNSAFE.test(String(b.name ?? ''));
+};
+/** A cell the body may stand in on the walk: feet and head free, a solid floor, nothing hot or wet beside the feet or under the floor's sides. */
+function sightCellSafe(read: BlockReader, c: Cell): boolean {
+  if (!passable(read, c.x, c.y, c.z) || !passable(read, c.x, c.y + 1, c.z)) return false;
+  const floor = read(c.x, c.y - 1, c.z);
+  if (!floor || floor.solid !== true || SIGHT_UNSAFE.test(String(floor.name ?? ''))) return false;
+  for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) for (const dy of [-1, 0]) {
+    if (/lava|fire|magma/u.test(String(read(c.x + dx, c.y + dy, c.z + dz)?.name ?? ''))) return false;
+  }
+  return true;
+}
+/**
+ * The nearest stand (fewest walked cells, at most `limit`) from the roof centre `home` whose line to `target`'s eyes is clear and that `accept` takes.
+ * Walked cells are level or one up or down (a drop of one), never the roof's own 3x3 (the step inside it is the recovery's). Null when none.
+ */
+export function sightStand(read: BlockReader, home: Cell, target: { x: number; y: number; z: number }, limit = SIGHT_STAND_STEPS,
+  accept: (cell: Cell) => boolean = () => true): { cell: Cell; steps: number } | null {
+  const key = (c: Cell) => `${c.x},${c.y},${c.z}`;
+  const seen = new Set([key(home)]);
+  let frontier: Cell[] = [home];
+  for (let steps = 1; steps <= limit && frontier.length; steps++) {
+    const next: Cell[] = [];
+    for (const from of frontier) for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) for (const dy of [0, 1, -1]) {
+      const to = { x: from.x + dx, y: from.y + dy, z: from.z + dz };
+      if (seen.has(key(to))) continue;
+      // Up: room over the head where it stands; down: room over the head of the lower cell's column at the upper height.
+      if (dy === 1 && !passable(read, from.x, from.y + 2, from.z)) continue;
+      if (dy === -1 && !passable(read, to.x, to.y + 2, to.z)) continue;
+      if (!sightCellSafe(read, to)) continue;
+      seen.add(key(to));
+      next.push(to);
+    }
+    for (const c of next) {
+      if (c.y === home.y && Math.abs(c.x - home.x) <= 1 && Math.abs(c.z - home.z) <= 1) continue;
+      if (accept(c) && endermanLine(read, { x: c.x + 0.5, y: c.y, z: c.z + 0.5 }, target, ENDERMAN_EYE).clear) return { cell: c, steps };
+    }
+    frontier = next;
+  }
+  return null;
+}
+/** Whether walking out to `stand` is safe now: the target EXIT_MIN_GAP or more off it and no other enderman or hostile within EXIT_CLEAR. */
+function sightStandClear(bot: any, targetId: number, targetAt: Vec3, stand: Cell): boolean {
+  const at = new Vec3(stand.x + 0.5, stand.y, stand.z + 0.5);
+  if (targetAt.distanceTo(at) < EXIT_MIN_GAP) return false;
+  return !(Object.values(bot.entities ?? {}) as any[]).some(e => e && e.id !== targetId && e !== bot.entity && e.position && e.isValid !== false
+    && (e.name === 'enderman' || isHostileEntity(e, bot)) && e.position.distanceTo(at) < EXIT_CLEAR);
+}
+/** The stand a fight under the roof at `roof` would walk out to for `entity` (fight's pick, when no eyes are seen from the roof), or null. Cached 2 s. */
+const standCache = new WeakMap<object, Map<string, { at: number; stand: { cell: Cell; steps: number } | null }>>();
+export function sightStandFor(bot: any, roof: Cell, entity: any, now = Date.now()): { cell: Cell; steps: number } | null {
+  if (!entity?.position) return null;
+  const p = entity.position, k = `${roof.x},${roof.y},${roof.z}|${entity.id}|${Math.floor(p.x)},${Math.floor(p.y)},${Math.floor(p.z)}`;
+  let cache = standCache.get(bot);
+  if (!cache) standCache.set(bot, cache = new Map());
+  const hit = cache.get(k);
+  if (hit && now - hit.at < 2_000) return hit.stand;
+  for (const [key, value] of cache) if (now - value.at >= 2_000) cache.delete(key);
+  const all = Object.values(bot.entities ?? {});
+  const stand = sightStand(bodyReader(bot), roof, p, SIGHT_STAND_STEPS,
+    c => !roofCellOccupied(all, bot.entity.id, c) && sightStandClear(bot, entity.id, p, c));
+  cache.set(k, { at: now, stand });
+  return stand;
+}
+
+/**
+ * After a kill under the roof: the drops within PICKUP_RADIUS are picked up (pearls first) when nothing else hostile is within PICKUP_CLEAR, and the
+ * body walks back to the roof centre (the owner's 11/29 trial: a pearl lay 2 m off for 95 s, the line only told of it). PICKUP_MS for all of it.
+ */
+const PICKUP_RADIUS = 8, PICKUP_CLEAR = 6, PICKUP_MS = 9_000, PICKUP_ITEM_MS = 3_500;
+/** A roof the hand left for drops and could not walk back to: the next fight of the same hand walks to it first instead of laying another. */
+const roofToReturn = new WeakMap<object, { cell: Cell; until: number }>();
+export function clearRoofToReturn(bot: object): void { roofToReturn.delete(nativeActionHost(bot)); }
+/**
+ * The roof this hand left (for drops) whose nine caps still stand, within 12 m: walked back to (no dig, no block laid) before a new roof is laid.
+ * Null when there is none or the body already stands under a roof; else the words.
+ */
+export async function walkBackToOwnRoof(ctx: StepContext): Promise<string | null> {
+  const bot = ctx.bot, host = nativeActionHost(bot), mark = roofToReturn.get(host);
+  roofToReturn.delete(host);
+  const feet = feetCell(bot);
+  if (!mark || !feet || Date.now() > mark.until) return null;
+  const world = roofWorldOf(bot), c = mark.cell;
+  if (feet.x === c.x && feet.y === c.y && feet.z === c.z) return null;
+  if (Math.hypot(feet.x - c.x, feet.y - c.y, feet.z - c.z) > 12) return null;
+  for (let dx = -1; dx <= 1; dx++) for (let dz = -1; dz <= 1; dz++) if (world.solid(c.x + dx, c.y + 2, c.z + dz) !== true) return null;
+  const home = await walkTo(ctx, c, HOME_WALK_MS + 2_000, true);
+  return home ? `前に作った屋根 ${cellText(c)} へ戻った` : null;
+}
+async function walkTo(ctx: StepContext, cell: Cell, ms: number, sprint: boolean, near = 0): Promise<boolean> {
+  const bot = ctx.bot, navigator = bot.pathfinder, previous = navigator?.movements;
+  if (!navigator) return false;
+  try {
+    try {
+      const movements = walkMovements(bot, sprint);
+      movements.canDig = false; movements.maxDropDown = 2;
+      navigator.setMovements(movements);
+    } catch { /* the walk with the movements it has */ }
+    const goal = near > 0 ? new goals.GoalNear(cell.x, cell.y, cell.z, near) : new goals.GoalBlock(cell.x, cell.y, cell.z);
+    await goWith(ctx, goal, Math.min(ms, Math.max(300, ctx.deadline - Date.now())), { opened: [], leaves: 0 });
+  } catch { /* judged by where the feet are */ }
+  finally { letGo(bot); try { if (previous) navigator.setMovements(previous); } catch { /* kept */ } }
+  const feet = feetCell(bot);
+  if (!feet) return false;
+  if (near > 0) return Math.hypot(feet.x - cell.x, feet.y - cell.y, feet.z - cell.z) <= near + 0.5;
+  return feet.x === cell.x && feet.y === cell.y && feet.z === cell.z;
+}
 
 export interface CampObservation extends EndermanView {
   at: number;
@@ -91,6 +225,9 @@ export interface CampObservationRecord {
   recovery: Array<{ from: Cell; to: Cell; at: number; result: 'moving' | 'arrived' | 'stopped' }>;
   exits: Array<{ from: Cell; to: Cell; at: number; result: 'moving' | 'staring' | 'returning' | 'returned' | 'stopped';
     reason: 'angry' | 'stared' | 'not_visible' | 'near' | null; homeWalk?: 'arrived' | 'failed' }>;
+  /** The walks out to a stand that sees the eyes (SIGHT_STAND_STEPS), and back. */
+  sights: Array<{ from: Cell; to: Cell; steps: number; at: number; result: 'moving' | 'staring' | 'returning' | 'returned' | 'stopped';
+    reason: 'angry' | 'stared' | 'not_visible' | 'near' | 'not_reached' | null; homeWalk?: 'arrived' | 'failed' }>;
   stareAt: number | null;
   stareEndedAt: number | null;
   angryAt: number | null;
@@ -201,6 +338,8 @@ export class EndermanCamp {
   private exit: { to: Cell; stage: 'out' | 'stare' | 'back'; at: number } | null = null;
   private exitStare = -1;
   private exitRefused: string | null = null;
+  private sight: { to: Cell; steps: number; stage: 'out' | 'stare' | 'back'; at: number; centring: number; walked: boolean } | null = null;
+  private sightRefused: string | null = null;
   /** One sneaking step under the roof toward an angry enderman that stopped just out of a blow's reach (end1109p02: four fights of 20-40 s at 3.5-3.9 m, no swing). */
   private reach: { from: Cell; to: Cell; at: number } | null = null;
   private reachSteps = 0;
@@ -214,7 +353,7 @@ export class EndermanCamp {
     this.plan = this.planFrom(this.cell);
     this.block = roofBlockFor(bot, this.plan.placements.length);
     if (!this.plan.placements.length) this.phase = 'provoke';
-    this.observation = { targetId: this.targetId, roofCell: { ...this.cell }, afterBuild: null, latest: null, recovery: [], exits: [],
+    this.observation = { targetId: this.targetId, roofCell: { ...this.cell }, afterBuild: null, latest: null, recovery: [], exits: [], sights: [],
       stareAt: null, stareEndedAt: null, angryAt: null, legsAt: null, verifiedCaps: 0, capsPlaced: 0, supportsRemoved: 0 };
     observations.set(nativeActionHost(bot), this.observation);
   }
@@ -271,7 +410,7 @@ export class EndermanCamp {
     return true;
   }
   /** Put everything back (the hand's end). */
-  release(): void { this.stopShift(); this.stopReach(); this.stopExit(); this.guard(true); }
+  release(): void { this.stopShift(); this.stopReach(); this.stopExit(); this.stopSight(); this.guard(true); }
 
   private stopReach(): void {
     if (!this.reach) return;
@@ -375,7 +514,7 @@ export class EndermanCamp {
     const shifts = this.observation.recovery;
     const exits = this.observation.exits;
     const exitResult = { moving: '外へ移動中', staring: '注視中', returning: '中央へ戻り中', returned: '中央へ戻った', stopped: '中断' };
-    return `${roof}・${this.angeredAt ? '怒らせた' : angry ? '怒っている' : '怒っていない'}${verified}${shifts.length ? `・屋根内の微動 ${shifts.length}/${RECOVERY_LIMIT}（${shifts[shifts.length - 1].result}）` : ''}${exits.length ? `・屋根外の注視 ${exits.length}/${ROOF_EXIT_LIMIT}（${exitResult[exits[exits.length - 1].result]}）` : ''}`;
+    return `${roof}・${this.angeredAt ? '怒らせた' : angry ? '怒っている' : '怒っていない'}${verified}${shifts.length ? `・屋根内の微動 ${shifts.length}/${RECOVERY_LIMIT}（${shifts[shifts.length - 1].result}）` : ''}${exits.length ? `・屋根外の注視 ${exits.length}/${ROOF_EXIT_LIMIT}（${exitResult[exits[exits.length - 1].result]}）` : ''}${this.sightWords()}`;
   }
 
   private observe(live: any, now: number): CampObservation {
@@ -578,6 +717,210 @@ export class EndermanCamp {
     return { kind: 'wait' };
   }
 
+  private sightWords(): string {
+    const sights = this.observation.sights;
+    if (!sights.length) return '';
+    const last = sights[sights.length - 1];
+    const result = { moving: '歩いて出ている途中', staring: '目を見ている途中', returning: '屋根へ戻る途中', returned: '屋根の中央へ戻った', stopped: '中断' }[last.result];
+    const why = { angry: '怒った', stared: '目を見終えた', not_visible: '目が見えなくなった', near: '相手が近づいた', not_reached: '着けなかった' };
+    return `・目の見える所へ歩いて睨む ${sights.length}/${SIGHT_TRIPS}（${last.steps} マス先・${last.reason ? `${why[last.reason]}・` : ''}${result}）`;
+  }
+
+  /** Whether the walk out to a stand that sees the eyes may be taken (SIGHT_STAND_STEPS) and, when not, why in plain words. */
+  private sightRefusal(live: any, view: CampObservation): { why: string | null; stand?: { cell: Cell; steps: number } } {
+    const bot = this.ctx.bot;
+    if (this.angeredAt) return { why: '怒らせた後' };
+    if (this.exit || this.shift || this.reach) return { why: '屋根の中で動いている途中' };
+    if (sightTripsOf(bot, this.targetId) >= SIGHT_TRIPS) return { why: `この個体へは ${SIGHT_TRIPS} 回歩いて出た後` };
+    if (!bot.pathfinder?.setGoal) return { why: '歩く道具が無い' };
+    if (!atRoofCentre(bot.entity.position, this.cell)) return { why: '屋根の中央にいない' };
+    if (view.eyes.clear) return { why: '目は屋根の下から見えている' };
+    const read = bodyReader(bot), all = Object.values(bot.entities ?? {});
+    const free = (c: Cell) => !roofCellOccupied(all, bot.entity.id, c);
+    const stand = sightStand(read, this.cell, live.position, SIGHT_STAND_STEPS, c => free(c) && sightStandClear(bot, this.targetId, live.position, c));
+    if (stand) return { why: null, stand };
+    if (!sightStand(read, this.cell, live.position, SIGHT_STAND_STEPS, free)) return { why: `歩いて ${SIGHT_STAND_STEPS} マス内に目の見える立ち位置が無い` };
+    return { why: `目の見える立ち位置はあるが、相手がそこから ${EXIT_MIN_GAP}m 内か、${EXIT_CLEAR}m 内に別の敵がいる` };
+  }
+
+  private startSight(live: any, view: CampObservation, now: number): boolean {
+    const refusal = this.sightRefusal(live, view);
+    if (refusal.why !== null || !refusal.stand) { this.sightRefused = refusal.why; return false; }
+    this.sightRefused = null;
+    const { cell: to, steps } = refusal.stand;
+    countSightTrip(this.ctx.bot, this.targetId);
+    // A fresh stare at the stand: a cut or finished one under the roof does not hold this one back.
+    this.staredSince = 0; this.observation.stareEndedAt = null;
+    this.sight = { to, steps, stage: 'out', at: now, centring: 0, walked: false };
+    this.observation.sights.push({ from: { ...this.cell }, to, steps, at: now, result: 'moving', reason: null });
+    this.guard(true);
+    this.sightGoal(to, false);
+    return true;
+  }
+
+  private sightPrevious: any = undefined;
+  /** The walk's goal (no dig, a drop of one at most, no block laid), or none. */
+  private sightGoal(to: Cell | null, sprint: boolean): void {
+    const bot = this.ctx.bot, navigator = bot.pathfinder;
+    if (!navigator) return;
+    if (!to) { try { navigator.setGoal(null); } catch { /* stopped */ } return; }
+    try {
+      if (this.sightPrevious === undefined) this.sightPrevious = navigator.movements ?? null;
+      const movements = walkMovements(bot, sprint);
+      movements.canDig = false; movements.maxDropDown = 2;
+      navigator.setMovements(movements);
+    } catch { /* the goal with the movements it has */ }
+    try { navigator.setGoal(new goals.GoalBlock(to.x, to.y, to.z), false); } catch { /* the next tick judges by the feet */ }
+  }
+
+  private stopSight(): void {
+    if (!this.sight) return;
+    this.sightGoal(null, false);
+    try { if (this.sightPrevious) this.ctx.bot.pathfinder?.setMovements(this.sightPrevious); } catch { /* kept */ }
+    this.sightPrevious = undefined;
+    for (const name of ['forward', 'sneak', 'sprint']) { try { this.ctx.bot.setControlState(name, false); } catch { /* lease ended */ } }
+    const last = this.observation.sights[this.observation.sights.length - 1];
+    if (last && last.result !== 'returned') last.result = 'stopped';
+    this.sight = null;
+  }
+
+  private async advanceSight(live: any, now: number): Promise<CampStep | null> {
+    try { return await this.stepSight(live, now); }
+    catch { return this.sightStuck('目の見える所から屋根の中央へ戻る操作を続けられなかった'); }
+  }
+
+  /** Out to the stand, a stare until angry or ENDERMAN_STARE_MS, then a run back to the centre. Null: home again at the centre, the camp goes on. */
+  private async stepSight(live: any, now: number): Promise<CampStep | null> {
+    const sight = this.sight;
+    if (!sight) return null;
+    const bot = this.ctx.bot, p = bot.entity.position, last = this.observation.sights[this.observation.sights.length - 1];
+    const same = (a: Cell | null, b: Cell) => !!a && a.x === b.x && a.y === b.y && a.z === b.z;
+    const back = (reason: NonNullable<typeof last.reason>) => {
+      if (sight.stage === 'back') return;
+      sight.stage = 'back'; sight.at = now; sight.centring = 0;
+      last.result = 'returning'; last.reason = reason;
+      this.guard(true);
+      this.sightGoal(this.cell, true);
+    };
+    if (sight.stage !== 'back') {
+      if (this.angeredAt || endermanAngry(bot.registry, live)) back('angry');
+      // The target coming near while the body is out: back at once, angry or not.
+      else if (live.position.distanceTo(p) < EXIT_ABORT) back('near');
+    }
+    const feet = feetCell(bot);
+    if (sight.stage === 'out') {
+      if (same(feet, sight.to) && bot.entity.onGround === true) {
+        this.sightGoal(null, false);
+        sight.stage = 'stare'; sight.at = now; last.result = 'staring';
+      } else if (now - sight.at > SIGHT_OUT_BASE_MS + sight.steps * SIGHT_STEP_MS
+        || (feet && Math.hypot(feet.x - this.cell.x, feet.z - this.cell.z) > SIGHT_STAND_STEPS + 3)) back('not_reached');
+      else return { kind: 'wait' };
+    }
+    if (sight.stage === 'stare') {
+      const view = this.observe(live, now);
+      if (!view.eyes.clear) back('not_visible');
+      else if (this.staredSince && now - this.staredSince >= ENDERMAN_STARE_MS) back('stared');
+      else if (now - sight.at > SIGHT_STARE_CAP_MS || !this.guard(false)) back('not_visible');
+      else {
+        this.staredSince ||= now; this.observation.stareAt ??= now;
+        try { await guard(this.ctx, Promise.resolve(bot.lookAt(live.position.offset(0, ENDERMAN_EYE, 0), true)), 300); } catch { /* the next tick */ }
+        return { kind: 'wait' };
+      }
+    }
+    // Back: the walk to the centre's cell, then a short sneak onto its centre (the hold needs ±0.2 m).
+    const homeFeet = feetCell(bot);
+    if (same(homeFeet, this.cell) && bot.entity.onGround === true) {
+      const p = bot.entity.position;
+      if (atRoofCentre(p, this.cell)) return this.sightHome(live, now);
+      this.sightGoal(null, false);
+      sight.centring ||= now;
+      if (now - sight.centring > 1_500) return this.sightStuck('屋根の中央の±0.2m に戻れなかった');
+      const c = this.cell;
+      const turned = await guard(this.ctx, Promise.resolve(bot.lookAt(new Vec3(c.x + 0.5, p.y + 1.62, c.z + 0.5), true)), 300);
+      if (!turned) return this.sightStuck('屋根の中央へ向き直れなかった');
+      bot.setControlState('sprint', false); bot.setControlState('jump', false);
+      bot.setControlState('sneak', true); bot.setControlState('forward', true);
+      return { kind: 'wait' };
+    }
+    if (now - sight.at > SIGHT_BACK_MS) return this.sightStuck('目の見える所から屋根の中央へ走って戻れなかった');
+    return { kind: 'wait' };
+  }
+
+  private sightHome(live: any, now: number): null {
+    const last = this.observation.sights[this.observation.sights.length - 1];
+    last.result = 'returned';
+    const stared = last.reason === 'stared' && !!this.staredSince;
+    this.stopSight(); this.standing = this.cell;
+    if (!this.angeredAt) {
+      // A finished stare waits ANGER_ACK_MS for the anger from here (the walk back took its time); a cut one may be taken again.
+      if (stared) { this.staredSince = now - ENDERMAN_STARE_MS; this.observation.stareEndedAt = now; }
+      else { this.staredSince = 0; this.observation.stareEndedAt = null; }
+    }
+    this.observe(live, now);
+    return null;
+  }
+
+  /** The run back failed: the centre is walked to once (no dig, no block laid) before the hand stops, as the exit's way back. */
+  private async sightStuck(text: string): Promise<CampStep | null> {
+    const bot = this.ctx.bot, sight = this.sight, last = this.observation.sights[this.observation.sights.length - 1];
+    this.sightGoal(null, false);
+    for (const name of ['forward', 'sneak', 'sprint']) { try { bot.setControlState(name, false); } catch { /* lease ended */ } }
+    this.guard(true);
+    if (sight && !sight.walked && !reflexHeld(bot) && !this.ctx.stop.aborted && Date.now() + 500 < this.ctx.deadline) {
+      sight.walked = true;
+      if (await walkTo(this.ctx, this.cell, HOME_WALK_MS, true)) {
+        if (last) last.homeWalk = 'arrived';
+        sight.stage = 'back'; sight.at = Date.now(); sight.centring = 0;
+        return { kind: 'wait' };
+      }
+    }
+    if (last) last.homeWalk = 'failed';
+    return this.failure('roof_failed', 'moved', `${text}。屋根の中央 ${cellText(this.cell)} へ歩いても戻れなかった`, feetCell(bot) ?? this.cell);
+  }
+
+  /**
+   * After the kill: the fresh drops within PICKUP_RADIUS of the body (pearls first, at most three stacks) are walked to and picked up, unless an
+   * angry enderman or a hostile creature is within PICKUP_CLEAR; then back to the roof centre. The words are plain, for the head's line.
+   */
+  async collectDrops(baseline: ReadonlySet<number>): Promise<{ pearls: number; words: string }> {
+    const bot = this.ctx.bot, began = Date.now(), until = Math.min(this.ctx.deadline, began + PICKUP_MS);
+    const pearls0 = inventoryCount(bot, 'ender_pearl');
+    const picked = () => Math.max(0, inventoryCount(bot, 'ender_pearl') - pearls0);
+    this.release();
+    const threat = (): any => (Object.values(bot.entities ?? {}) as any[]).find(e => e && e.id !== this.targetId && e !== bot.entity && e.position && e.isValid !== false
+      && e.position.distanceTo(bot.entity.position) <= PICKUP_CLEAR
+      && ((e.name === 'enderman' && endermanAngry(bot.registry, e)) || (e.name !== 'enderman' && isHostileEntity(e, bot))));
+    const isPearl = (e: any) => { try { return e.getDroppedItem?.()?.name === 'ender_pearl'; } catch { return false; } };
+    const fresh = () => itemsSince(bot, baseline, bot.entity.position, PICKUP_RADIUS).sort((a, b) => Number(isPearl(b)) - Number(isPearl(a)));
+    let why = '';
+    let drops = fresh();
+    // The death's item packets come with it, but a pearl may trail a tick or two.
+    for (let i = 0; i < 3 && !drops.some(isPearl) && Date.now() + 200 < until; i++) { await wait(this.ctx, 100); drops = fresh(); }
+    if (!drops.length) return { pearls: 0, words: `落とし物は ${PICKUP_RADIUS}m 内に無かった` };
+    const near = threat();
+    if (near) return { pearls: 0, words: `落とし物は拾わなかった（${PICKUP_CLEAR}m 内に別の敵 ${near.name ?? '生き物'} #${near.id} がいる）` };
+    for (const drop of drops.slice(0, 3)) {
+      if (!bot.entities?.[drop.id]) continue;
+      if (Date.now() + 1_500 >= until) { why = '拾う時間が尽きた'; break; }
+      const other = threat();
+      if (other) { why = `${PICKUP_CLEAR}m 内に別の敵 ${other.name ?? '生き物'} #${other.id} が来た`; break; }
+      if (reflexHeld(bot) || this.ctx.stop.aborted) { why = '体を反射か停止が握った'; break; }
+      const at = { x: Math.floor(drop.position.x), y: Math.floor(drop.position.y + 1e-3), z: Math.floor(drop.position.z) };
+      await walkTo(this.ctx, at, Math.min(PICKUP_ITEM_MS, until - Date.now() - 1_000), false, 1);
+      for (let i = 0; i < 4 && bot.entities?.[drop.id] && Date.now() < until; i++) await wait(this.ctx, 50);
+      if (bot.entities?.[drop.id] && isPearl(drop)) why = `パールの所 ${cellText(at)} へ歩いて着けなかった`;
+    }
+    const n = picked();
+    // Back under the roof for the next one (the next fight of this hand starts there, with no roof to lay).
+    const feet = feetCell(bot);
+    let home = !!feet && feet.x === this.cell.x && feet.y === this.cell.y && feet.z === this.cell.z;
+    if (!home && !reflexHeld(bot) && !this.ctx.stop.aborted) home = await walkTo(this.ctx, this.cell, HOME_WALK_MS + 2_000, true);
+    if (!home) roofToReturn.set(nativeActionHost(bot), { cell: { ...this.cell }, until: Date.now() + 60_000 });
+    const back = home ? '屋根の下へ戻った' : `屋根 ${cellText(this.cell)} の下へ戻れなかった`;
+    if (n > 0) return { pearls: n, words: `パールを ${n} 個拾って${back}${why ? `（${why}）` : ''}` };
+    return { pearls: 0, words: `パールは拾えなかった（${why || '落とし物にパールが無かった'}）・${back}` };
+  }
+
   /** Starts only for a roof block on this target's eye ray and an already protected adjacent cell with a clear eye ray. */
   private recover(live: any, view: CampObservation, now: number): boolean {
     if (this.recoveryEnded || this.observation.recovery.length >= RECOVERY_LIMIT
@@ -632,6 +975,9 @@ export class EndermanCamp {
     this.guard(true); this.staredSince = 0; this.blindSince ||= now;
     const line = this.recoveryEnded && view.eyes.clear ? this.recoveryBlocker ?? view.eyes : view.eyes, first = line.between[0];
     if (now - this.blindSince > SIGHT_MS || this.recoveryEnded) {
+      // Before giving the target up: a walk out to a stand that sees its eyes (the step under the roof and the two-cell exit found none).
+      const liveNow = this.ctx.bot.entities?.[this.targetId] ?? this.target;
+      if (!this.sight && !view.eyes.clear && liveNow?.position) { try { if (this.startSight(liveNow, view, now)) return { kind: 'wait' }; } catch { /* stops below */ } }
       // The step out may never have been weighed (the recovery under the roof held every tick): weigh it now, for the words only.
       if (this.exitRefused === null && !this.observation.exits.length && !view.eyes.clear) {
         const live = this.ctx.bot.entities?.[this.targetId] ?? this.target;
@@ -644,10 +990,10 @@ export class EndermanCamp {
       if (capHides && this.exitRefused && !this.exitRefused.startsWith('出られた') && live?.position) {
         const at = { x: Math.floor(live.position.x), y: Math.floor(live.position.y + 1e-3), z: Math.floor(live.position.z) };
         noteHiddenFromRoof(this.ctx.bot, this.targetId, anchor, at, now);
-        const cause = `自分の屋根の蓋 ${cellText(first.at)} が #${this.targetId} の目（屋根の床より ${(live.position.y + ENDERMAN_EYE - anchor.y).toFixed(1)} 上・${box.toFixed(1)}m）を隠し、屋根の外へは: ${this.exitRefused}`;
+        const cause = `自分の屋根の蓋 ${cellText(first.at)} が #${this.targetId} の目（屋根の床より ${(live.position.y + ENDERMAN_EYE - anchor.y).toFixed(1)} 上・${box.toFixed(1)}m）を隠し、屋根の外へは: ${this.exitRefused}${this.sightRefused ? `。歩いて出る先は: ${this.sightRefused}` : ''}`;
         return { kind: 'stop', outcome: { ...this.failureOutcome('not_visible', hiddenFromRoofWords(this.targetId, anchor, `${now - this.blindSince}ms 見た・微動 ${this.observation.recovery.length}/${RECOVERY_LIMIT}・屋根外の注視 ${this.observation.exits.length}/${ROOF_EXIT_LIMIT}`), feetCell(this.ctx.bot) ?? anchor, cause), code: 'enderman_not_visible' } };
       }
-      return this.failure('enderman_not_visible', 'not_visible', `エンダーマンの目が見えない（${now - this.blindSince}ms/${SIGHT_MS}ms。間に ${first ? `${cellText(first.at)} ${first.name} ほか ${line.between.length - 1}` : 'なし'}。${box.toFixed(1)}m。対象 #${this.targetId}、微動 ${this.observation.recovery.length}/${RECOVERY_LIMIT}、屋根外の注視 ${this.observation.exits.length}/${ROOF_EXIT_LIMIT}${this.exitRefused ? `、出ない理由: ${this.exitRefused}` : ''}）。屋根内で線を戻せない`, feetCell(this.ctx.bot) ?? this.cell);
+      return this.failure('enderman_not_visible', 'not_visible', `エンダーマンの目が見えない（${now - this.blindSince}ms/${SIGHT_MS}ms。間に ${first ? `${cellText(first.at)} ${first.name} ほか ${line.between.length - 1}` : 'なし'}。${box.toFixed(1)}m。対象 #${this.targetId}、微動 ${this.observation.recovery.length}/${RECOVERY_LIMIT}、屋根外の注視 ${this.observation.exits.length}/${ROOF_EXIT_LIMIT}${this.exitRefused ? `、出ない理由: ${this.exitRefused}` : ''}${this.sightRefused ? `、歩いて出ない理由: ${this.sightRefused}` : ''}${this.observation.sights.length ? `、目の見える所へ歩いて出た ${this.observation.sights.length} 回` : ''}）。屋根内で線を戻せない`, feetCell(this.ctx.bot) ?? this.cell);
     }
     return { kind: 'wait' };
   }
@@ -657,7 +1003,7 @@ export class EndermanCamp {
   }
 
   private failureOutcome(reason: string, text: string, at?: Cell, cause?: string): StepOutcome {
-    this.stopShift(); this.stopExit(); this.guard(true);
+    this.stopShift(); this.stopExit(); this.stopSight(); this.guard(true);
     return stopped(this.ctx.bot, reason, text, at, undefined, cause);
   }
 
@@ -733,6 +1079,10 @@ export class EndermanCamp {
       const step = await this.advanceExit(live, now);
       if (step) return step;
     }
+    if (this.sight) {
+      const step = await this.advanceSight(live, now);
+      if (step) return step;
+    }
     // A missing/reset flag after confirmed anger is not permission to stare at this same nearby target again.
     let view = this.observe(live, now);
     // Once angered, stop the recovery turn immediately and hold the verified swept space.
@@ -781,6 +1131,8 @@ export class EndermanCamp {
         // Under the roof first (a step inside it), out past its edge only when that finds no line (Codex's pre-deploy review 5, 11/5).
         if (now - this.blindSince <= SIGHT_MS && this.recover(live, view, now)) this.moveShift(now);
         else if (now - this.blindSince <= SIGHT_MS && this.startExit(live, view, now)) return (await this.advanceExit(live, now)) ?? { kind: 'wait' };
+        // Neither finds a line: a walk out (SIGHT_STAND_STEPS at most) to a stand that sees the eyes, a stare there, and a run back to the centre.
+        else if (now - this.blindSince <= SIGHT_MS && this.startSight(live, view, now)) return (await this.advanceSight(live, now)) ?? { kind: 'wait' };
         return this.notVisible(view, now, box);
       }
       if (this.observation.stareEndedAt !== null || (this.staredSince && now - this.staredSince >= ENDERMAN_STARE_MS)) {
