@@ -141,9 +141,9 @@ describe('the head\'s fight holds the kind it names, not every other enemy (hunt
     expect(told.some(entry => /enderman/u.test(entry.detail) && entry.kind !== 'flee')).toBe(false);
     expect(bot.attack.mock.calls.every(([target]: [any]) => target.id !== 5)).toBe(true);
     // The fall of health of the record (blows of 3.7): the flee runs at 9.3, over the fixed 8.
-    struck(bot, handlers, 10, 16.3); bot.emit('physicsTick'); await idle(30);
-    struck(bot, handlers, 11, 12.6); bot.emit('physicsTick'); await idle(30);
-    struck(bot, handlers, 10, 9.3); bot.emit('physicsTick'); await idle(300);
+    // (the body reads its health at every tick, 50 ms apart; the test reads it the same way at each step)
+    for (const [by, health] of [[10, 16.3], [11, 12.6], [10, 9.3]] as Array<[number, number]>) { struck(bot, handlers, by, health); floor.fleeHealthLimit(bot); bot.emit('physicsTick'); await idle(60); }
+    await idle(250);
     expect(entries(bot).some(entry => entry.kind === 'flee')).toBe(true);
   });
   it('through the reflex entrance: only the named enderman near: nothing is struck by the reflexes (the hunt\'s hand strikes it); without the mark it would be', async () => {
@@ -237,6 +237,7 @@ describe('F2: the body breaks above the flee\'s line and gives way to other enem
   it('after a fall of health the flee\'s line rises: at 11 with a line of 12 the break does not start; the hold ends there too', async () => {
     scan.frames = frames; scan.spawner = SPAWNER;
     const { bot, handlers } = room([mob(30, 'zombie', 9)], 20);
+    floor.fleeHealthLimit(bot);
     for (const health of [16.3, 12.6, 9.3]) { struck(bot, handlers, 30, health); floor.fleeHealthLimit(bot); }
     bot.health = 11;
     expect(floor.fleeHealthLimit(bot)).toBeGreaterThan(8);
@@ -448,8 +449,10 @@ describe('the flee\'s line through the reflex entrance (the case llmcR9Body no l
   it('one blow of 6.5 (15.5 to 9) among three zombies: the flee runs at 9 (the line is 10 after it), not only at 8 or less', async () => {
     const crowd = [mob(10, 'zombie', 2.6, 0.5), mob(11, 'zombie', 3.0, 1.5), mob(12, 'zombie', 3.0, -0.5)];
     const { bot, handlers } = fixture(crowd, { items: [IRON_SWORD], health: 15.5 });
+    floor.fleeHealthLimit(bot);
     bot.emit('physicsTick'); await idle(50);
     struck(bot, handlers, 10, 9);
+    floor.fleeHealthLimit(bot);
     bot.emit('physicsTick'); await idle(300);
     expect(entries(bot).some(entry => entry.kind === 'flee')).toBe(true);
   });

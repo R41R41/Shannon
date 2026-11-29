@@ -4418,7 +4418,7 @@ export function installFloorReflexes(bot: FloorBody, config: FloorConfig = floor
       const cut = done?.failureType === 'interrupted' || control.signal.aborted;
       const lived = now() - mem.since;
       if (done?.success) { mem.quickCuts = 0; mem.tries = 0; mem.giveUps = 0; mem.nextAt = now() + 1000; }
-      else if (mem.yielded) {
+      else if (mem.yielded || (cut && ((bot.health ?? 20) <= fleeHealthLimit(bot) || otherEnemyBreaking(bot as never, now())))) {
         // Gave way to the flee or to another enemy: not a try that failed, not a cut by the room's own bites. It starts again when the body is calm.
         mem.tries = Math.max(0, mem.tries - 1); mem.nextAt = now() + 1500;
       } else {
