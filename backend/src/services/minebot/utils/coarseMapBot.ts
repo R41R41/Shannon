@@ -151,7 +151,9 @@ export function coarseMapOf(bot: BotLike, now: () => number = Date.now): CoarseH
       } catch { /* a save that failed is tried again at the next one */ }
     },
   };
-  const seed = () => { try { map.seedFromBiomes(bot.placeMemory?.state?.biomes?.overworld); } catch { /* no biome memory */ } };
+  // The place memory keeps a biome name per chunk and dimension; the overworld's (whatever the dimension is called there) is the first sketch of the map.
+  const seed = () => { try { for (const [where, columns] of Object.entries(bot.placeMemory?.state?.biomes ?? {})) if (!/nether|the_end/u.test(where)) map.seedFromBiomes(columns); } catch { /* no biome memory */ } };
+  seed();
   bot.coarseMap = handle;
   if (typeof bot.on === 'function') {
     bot.on('chunkColumnLoad', (corner: { x: number; z: number } | undefined) => { if (corner) enqueue(Math.floor(corner.x / 16), Math.floor(corner.z / 16)); });

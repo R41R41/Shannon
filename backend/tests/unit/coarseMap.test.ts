@@ -122,6 +122,15 @@ describe('the file', () => {
     expect(old.get(0, 0)!.y).toBe(60);
     expect(old.get(2, 0)!.y).toBe(75);
   });
+
+  it('a sketch from the biome memory does not cover a cell read from the file', () => {
+    const old = new CoarseMap(), sketch = new CoarseMap();
+    old.ingestChunk(0, 0, flat(60));
+    sketch.seedFromBiomes({ '0,0': 'ocean', '1,0': 'ocean' });
+    old.overlay(sketch);
+    expect(old.get(0, 0)).toMatchObject({ kind: K_LAND, hint: false });
+    expect(old.get(2, 0)).toMatchObject({ kind: K_WATER, hint: true });
+  });
 });
 
 describe('what the place memory already knows by chunk', () => {

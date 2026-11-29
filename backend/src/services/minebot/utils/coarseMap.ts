@@ -163,6 +163,8 @@ export class CoarseMap {
         const o = (j * PAGE_CELLS + i) * CELL_BYTES;
         if ((page.data[o]! & KIND_MASK) === 0) continue;
         const mine = this.page(page.px * PAGE_CELLS + i, page.pz * PAGE_CELLS + j, true)!;
+        // A sketch (a hint) never covers a cell that was really seen.
+        if ((page.data[o]! & F_HINT) !== 0 && (mine.data[o]! & KIND_MASK) !== 0 && (mine.data[o]! & F_HINT) === 0) continue;
         mine.data.set(page.data.subarray(o, o + CELL_BYTES), o);
       }
     }
