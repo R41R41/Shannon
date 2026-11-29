@@ -4,6 +4,8 @@
  * A boat costs a fixed part (put in `tBoard`, make one when none is held, get out and take it back `tOut`) and then 1/vBoat a metre. It pays over water when that is less than the best other way:
  * swimming (1/vSwim a metre), or walking round the water (the water's length plus the detour, at vWalk).
  */
+import { nativeActionHost } from '../execution/ActionExecution.js';
+
 export interface BoatSpeeds {
   vBoat: number; vSwim: number; vWalk: number;
   /** Seconds to put the boat in, to get out and strike it back into the pack, and to get a boat when none is held. */
@@ -44,22 +46,26 @@ export function boatBreakEvenM(landDetourM: number | null, speeds: Partial<BoatS
 
 // ---- the rowed pace, learned. Seeded with the trial's 5.2 m/s counted as 3 trips; each leg rowed (40 m or more) moves it, at most 20 trips count.
 const PRIOR_TRIPS = 3, MAX_TRIPS = 20;
+/** Only a leg about as long as the crossing's own (80 m) counts: a short one is mostly the wait for the MOD's answer and the turn, and would pull the pace down below the swim's, where no boat is planned and none could teach it back. */
+const LEARN_MIN_M = 70;
 export interface PaceBook { mps: number; trips: number }
+/** Kept on the native body (`nativeActionHost`): each action gets its own motor port, so a record keyed by the port would be lost at the next action. */
 const books = new WeakMap<object, PaceBook>();
 const fallback: PaceBook = { mps: BOAT_DEFAULTS.vBoat, trips: PRIOR_TRIPS };
 
 export function boatPaceOf(bot?: object | null): number {
-  return Math.round(((bot ? books.get(bot) : null) ?? fallback).mps * 100) / 100;
+  return Math.round(((bot ? books.get(nativeActionHost(bot)) : null) ?? fallback).mps * 100) / 100;
 }
 
 /**
- * A leg rowed: `metres` over the water in `seconds` (from the MOD's answer to its end). Counts only a leg long enough to say something (40 m, 5 s) and a pace a boat can have (2.5 to 9.5 m/s:
+ * A leg rowed: `metres` over the water in `seconds` (from the MOD's answer to its end). Counts only a leg long enough to say something (70 m, 5 s) and a pace a boat can have (2.5 to 9.5 m/s:
  * the trial's 4.0 over a short leg and 5.4 over a long one are in it; a boat stuck for a minute is not). Returns the pace now.
  */
 export function noteBoatTrip(bot: object, metres: number, seconds: number): number {
-  const book = books.get(bot) ?? { mps: BOAT_DEFAULTS.vBoat, trips: PRIOR_TRIPS };
-  books.set(bot, book);
-  if (metres >= 40 && seconds >= 5) {
+  const host = nativeActionHost(bot);
+  const book = books.get(host) ?? { mps: BOAT_DEFAULTS.vBoat, trips: PRIOR_TRIPS };
+  books.set(host, book);
+  if (metres >= LEARN_MIN_M && seconds >= 5) {
     const pace = metres / seconds;
     if (pace >= 2.5 && pace <= 9.5) {
       book.mps = (book.mps * book.trips + pace) / (book.trips + 1);

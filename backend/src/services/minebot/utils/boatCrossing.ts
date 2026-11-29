@@ -20,6 +20,7 @@ import { waitUntil, wait, type StepContext, type StepOutcome } from './primitive
 import { make } from './primitives/make.js';
 import { tableInReach } from './primitives/craft.js';
 import { noteBoatTrip } from './boatPlan.js';
+import { nativeActionHost } from '../execution/ActionExecution.js';
 
 export interface P2 { x: number; z: number }
 export interface P3 { x: number; y: number; z: number }
@@ -149,8 +150,9 @@ export function boatFailWords(reason: string | undefined): string {
 /** When the MOD was found missing on this connection: no boat is tried again until this passes. */
 const missingUntil = new WeakMap<object, number>();
 export const BOAT_MOD_MISSING_MS = 120_000;
-export const boatModMayBePresent = (bot: object, now = Date.now()) => now >= (missingUntil.get(bot) ?? 0);
-export const noteBoatModMissing = (bot: object, now = Date.now()) => { missingUntil.set(bot, now + BOAT_MOD_MISSING_MS); };
+// Kept on the native body: each action has its own motor port, and a record keyed by the port is not there for the next action.
+export const boatModMayBePresent = (bot: object, now = Date.now()) => now >= (missingUntil.get(nativeActionHost(bot)) ?? 0);
+export const noteBoatModMissing = (bot: object, now = Date.now()) => { missingUntil.set(nativeActionHost(bot), now + BOAT_MOD_MISSING_MS); };
 
 const BOAT_ITEM = /(?:^|_)(?:boat|raft)$/u;
 const BOAT_WOODS = ['oak', 'spruce', 'birch', 'jungle', 'acacia', 'dark_oak', 'mangrove', 'cherry', 'pale_oak'];

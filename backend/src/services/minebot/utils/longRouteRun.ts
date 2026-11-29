@@ -21,7 +21,7 @@ export const OFF_WAY_M = 20;
 export const CARRY_MS = 10 * 60_000;
 const PENALTY_STEP = 3, PENALTY_MAX = 27;
 
-export type EndReason = 'time' | 'leg_failed' | 'too_many' | 'no_route' | 'goal_not_reached' | 'act_time';
+export type EndReason = 'time' | 'leg_failed' | 'too_many' | 'no_route' | 'goal_not_reached' | 'act_time' | 'safety' | 'dimension';
 export type RunEnd = 'going' | 'arrived' | 'gave_up';
 
 /** What survives a trip cut from outside, for the go that follows it. */
@@ -214,13 +214,16 @@ const WHY: Record<EndReason, string> = {
   no_route: '地図の上で行き先までの道が見つからなかった',
   goal_not_reached: 'これ以上行き先に近づく道が地図に無かった',
   act_time: 'この指示に許された時間が尽きた',
+  safety: 'go が安全のために止まった（理由は go の言葉のとおり）',
+  dimension: '途中で別の次元へ移った',
 };
 
 /** The sentence for the head when a trip ends (the go's own words go after it). Empty when the trip went as planned and has nothing to add. */
 export function routeWords(s: RouteSummary): string {
   const boat = s.boardings > 0 ? `、ボートで水の上を ${s.kinds.boat}m` : '';
   if (s.end === 'arrived') return `遠くへの道を地図で決め、${s.progressM}m を ${s.actualSec} 秒で進んだ（予想 ${s.predictedSec} 秒、引き直し ${s.replans - 1} 回${boat}）`;
-  return `遠くへの道は ${s.progressM}m 進んだところで止めた（残り ${s.remainingM}m、${s.actualSec} 秒かかった）。理由：${WHY[s.reason ?? 'no_route']}`;
+  const next = s.reason === 'act_time' ? `。同じ行き先の go をもう一度出すと、今いる場所から道を引き直して続きから進む` : '';
+  return `遠くへの道は ${s.progressM}m 進んだところで止めた（残り ${s.remainingM}m、${s.actualSec} 秒かかった）。理由：${WHY[s.reason ?? 'no_route']}${next}`;
 }
 
 /** One line for the body's log, without a place in it: predicted and real seconds, what the way crossed, the redraws. */
