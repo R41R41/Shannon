@@ -10,6 +10,8 @@ import {
 } from '../../../modules/minecraftLearning/places.js';
 import { biomeFitsDimension } from './biomeNames.js';
 import { isBedName } from './bedRules.js';
+import { BED_CARRY_NOTE, BED_OLD_RESPAWN_NOTE, KEPT_RESPAWN_NOTES, RESPAWN_KEPT_GATE_NOTE, RESPAWN_KEPT_NOTE, RESPAWN_KEPT_STRONGHOLD_NOTE, RESPAWN_NOTE } from './bedNotes.js';
+export { BED_CARRY_NOTE, BED_OLD_RESPAWN_NOTE, RESPAWN_KEPT_GATE_NOTE, RESPAWN_KEPT_NOTE, RESPAWN_KEPT_STRONGHOLD_NOTE, RESPAWN_NOTE };
 
 const log = createLogger('Minebot:PlaceMemory');
 
@@ -35,12 +37,6 @@ export interface EarlierRoute {
   /** True when the way can be taken from where the body is: a stop within ROUTE_JOIN_M of the body, or the way began where the body's new way began. */
   joins: boolean;
 }
-/** The notes a bed carries for the head. The digest shows a note only up to 24 characters (places.ts SHORT_NOTE), so each is short. */
-export const RESPAWN_NOTE = 'リスポーン地点';
-export const RESPAWN_KEPT_GATE_NOTE = 'ゲート横に復活用・拾わない';
-export const RESPAWN_KEPT_STRONGHOLD_NOTE = '要塞前に復活用・拾わない';
-export const BED_OLD_RESPAWN_NOTE = '前の復活用・拾ってよい';
-export const BED_CARRY_NOTE = '後で拾うベッド';
 /** A lost respawn bed is said after the last death for this long. */
 export const RESPAWN_LOST_SHOWN_MS = 20 * 60_000;
 /** The most stops kept per dimension. */
@@ -803,8 +799,15 @@ export function installPlaceMemory(bot: MemoryBot, options: { file?: string } = 
     },
     noteBedLeft(position, kind, why) {
       const cell = new Vec3(Math.floor(position.x), Math.floor(position.y), Math.floor(position.z));
-      if (kind === 'carry') { memory.remember('bed', cell, { note: BED_CARRY_NOTE }); return; }
-      setRespawn(cell, why === 'stronghold' ? RESPAWN_KEPT_STRONGHOLD_NOTE : RESPAWN_KEPT_GATE_NOTE);
+      const standing = bedHere(cell);
+      if (kind === 'carry') {
+        // A bed that is the respawn point keeps its note: the head reads it as the point (not to be taken), not as a bed to take up later.
+        if (standing?.keep !== 'respawn') memory.remember('bed', cell, { note: BED_CARRY_NOTE });
+        return;
+      }
+      // Without a place named, a kept bed keeps what it said (slept in again: its note is not turned into a plain one).
+      setRespawn(cell, why === 'stronghold' ? RESPAWN_KEPT_STRONGHOLD_NOTE : why === 'gate' ? RESPAWN_KEPT_GATE_NOTE
+        : standing?.note && KEPT_RESPAWN_NOTES.includes(standing.note) ? standing.note : RESPAWN_KEPT_NOTE);
     },
     eyeThrow(throwing) {
       recordEyeThrow(memory.state, { ...throwing, atMs: Date.now(), dim: dimension().includes('nether') ? 'nether' : 'overworld' });
@@ -1037,20 +1040,29 @@ export function installPlaceMemory(bot: MemoryBot, options: { file?: string } = 
    */
   const setRespawn = (position: Vec3, note = RESPAWN_NOTE) => {
     if (/nether|the_end/u.test(dimension())) return;
+    // The server's word that the point was set (the plain note) at a bed this body left on purpose: it is still a kept bed (a bed that was told as an old one, slept in again, is kept again).
+    const standing = bedHere(position);
+    if (note === RESPAWN_NOTE && standing?.note) {
+      if (KEPT_RESPAWN_NOTES.includes(standing.note)) note = standing.note;
+      else if (standing.note === BED_OLD_RESPAWN_NOTE) note = RESPAWN_KEPT_NOTE;
+    }
     for (const place of memory.state.places) {
       if (place.keep !== 'respawn') continue;
-      const left = place.note === RESPAWN_KEPT_GATE_NOTE || place.note === RESPAWN_KEPT_STRONGHOLD_NOTE;
+      const left = !!place.note && KEPT_RESPAWN_NOTES.includes(place.note);
       delete place.keep;
       if (left) place.note = BED_OLD_RESPAWN_NOTE; else if (place.note === RESPAWN_NOTE) delete place.note;
     }
     respawnLost = null;
     memory.remember('bed', position, { keep: 'respawn', note });
   };
+  /** The bed place this memory has at (or within a bed's width of) a cell in this dimension. */
+  const bedHere = (cell: { x: number; y: number; z: number }) => memory.state.places.find(place => place.kind === 'bed' && place.dimension === dimension()
+    && Math.hypot(place.position.x - Math.floor(cell.x), place.position.y - Math.floor(cell.y), place.position.z - Math.floor(cell.z)) <= 1.5);
   /** The respawn bed that went (broken, taken, or not valid when the body came back), said after the last death for a while. */
   let respawnLost: { x: number; y: number; z: number; why: string; at: number } | null = null;
   /** The respawn bed is no bed any more: its place is dropped (it must not stand in the digest as a bed to take), and one that was left on purpose is told as lost. */
   const loseRespawn = (place: { position: { x: number; y: number; z: number }; note?: string }, why: string) => {
-    const left = place.note === RESPAWN_KEPT_GATE_NOTE || place.note === RESPAWN_KEPT_STRONGHOLD_NOTE;
+    const left = !!place.note && KEPT_RESPAWN_NOTES.includes(place.note);
     forgetPlaces(memory.state, other => other === place);
     if (left || why !== 'ベッドが無くなった') respawnLost = { ...place.position, why, at: Date.now() };
     dirty = true;
@@ -1058,9 +1070,13 @@ export function installPlaceMemory(bot: MemoryBot, options: { file?: string } = 
   bot.on('blockUpdate', (_old: unknown, block: { name?: string; position?: Vec3 } | null) => {
     try {
       if (!block?.position || isBedName(block.name)) return;
+      const at = block.position;
+      const is = (place: { position: { x: number; y: number; z: number } }) => at.x === place.position.x && at.y === place.position.y && at.z === place.position.z;
       const place = memory.state.places.find(one => one.keep === 'respawn' && one.dimension === dimension());
-      if (!place || block.position.x !== place.position.x || block.position.y !== place.position.y || block.position.z !== place.position.z) return;
-      loseRespawn(place, 'ベッドが無くなった');
+      if (place && is(place)) { loseRespawn(place, 'ベッドが無くなった'); return; }
+      // A bed left standing that is no longer the point (an old one, one to take up later) and goes (taken up, broken): it is no bed to take any more.
+      const own = memory.state.places.find(one => one.kind === 'bed' && one.dimension === dimension() && (one.note === BED_OLD_RESPAWN_NOTE || one.note === BED_CARRY_NOTE) && is(one));
+      if (own) { forgetPlaces(memory.state, other => other === own); dirty = true; }
     } catch { /* the memory is optional */ }
   });
   /**

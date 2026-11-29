@@ -9,7 +9,8 @@ import { planBedSpot, walkableCells } from '../utils/bedSpot.js';
 import { bodyInHazard, planBedApproach, planBedStand, whatHides, type BedStandBot } from '../utils/bedStand.js';
 import { STAND_USE_REACH } from '../utils/workstationAccess.js';
 import { hostileNear, PICKUP_SAFE_RANGE } from './craftOne.js';
-import { decideBedKeep, type BedKeepBot } from '../utils/bedKeep.js';
+import { anchorNear, decideBedKeep, type BedKeepBot } from '../utils/bedKeep.js';
+import { isRespawnAt, KEPT_WALK_MS, keptBedNear, oldBedsAround, ownBedsNear, REUSE_BED_M, RETAKE_BUDGET_MS, RETAKE_OLD_BED_M } from '../utils/keptBeds.js';
 
 const { goals } = pathfinder;
 const log = createLogger('Minebot:Skill:sleepInBed');
@@ -254,6 +255,79 @@ class SleepInBed extends InstantSkill {
     try { (this.bot as any).placeMemory?.noteBedLeft?.(at, kind, why ?? undefined); } catch { /* the memory is a help */ }
   }
 
+  /**
+   * 11/30: a bed this body left standing before (the respawn point, the one before it, one left to be carried) that is farther than the 16 blocks the search above looks, within REUSE_BED_M:
+   * walked to, so that the night is slept there and no new bed is set down (and the pack keeps its bed). The block has to be a bed there now (a chunk not loaded or a bed gone says no),
+   * and a stand in reach has to be found from where the walk ended; otherwise the next is tried, and then none (a new bed is set down as before).
+   */
+  private async approachKeptBed(near: any[], noDig: boolean): Promise<{ bed: any; approach: { stand: Vec3; here: boolean } } | null> {
+    const started = Date.now();
+    let tried = 0;
+    for (const entry of ownBedsNear(this.bot, REUSE_BED_M)) {
+      const left = KEPT_WALK_MS - (Date.now() - started);
+      if (tried >= 2 || left < 3_000) break;
+      const at = new Vec3(entry.position.x, entry.position.y, entry.position.z);
+      const block: any = this.bot.blockAt(at);
+      if (!isBedName(block?.name) || near.some(other => other.position.distanceTo(at) <= 1.5)) continue;
+      tried++;
+      try {
+        this.bot.pathfinder.stop();
+        await gotoSafe(this.bot, new goals.GoalNear(at.x, at.y, at.z, 2), { rockTravel: !noDig, timeoutMs: left });
+      } catch (error) { if (this.shouldInterrupt()) throw error; }
+      let walk: Map<string, number> | undefined;
+      try { walk = walkableCells(this.bot as any, this.bot.entity.position, BED_APPROACH_STEPS, BED_APPROACH_CELLS); } catch { walk = undefined; }
+      const approach = planBedApproach(this.bot as unknown as BedStandBot, block.position, otherHalfOf(this.bot, block), { walk });
+      if (approach) return { bed: block, approach };
+    }
+    return null;
+  }
+
+  /**
+   * Slept in a bed this body left before: it is the respawn point again (the server said so as the body lay down), told to the memory as a bed left on purpose, and said to the head
+   * the way a bed left after the night is. A bed the memory does not know as the body's own (a village's) is not touched, and the result is the plain one.
+   */
+  private ownBedSlept<T extends { success: boolean; result: string }>(bed: { position: { x: number; y: number; z: number } }, rested: T): T | (T & { bedLeft: true; bedKept: string }) {
+    if (!rested.success) return rested;
+    const at = bed.position;
+    if (!ownBedsNear(this.bot, 3).some(entry => Math.hypot(entry.position.x - at.x, entry.position.y - at.y, entry.position.z - at.z) <= 2)) return rested;
+    const why = anchorNear(this.bot as unknown as BedKeepBot, at);
+    this.noteBedLeft(at, 'respawn', why);
+    return { ...rested, bedLeft: true as const, bedKept: why ?? 'kept',
+      result: `${rested.result}。ベッド(${at.x}, ${at.y}, ${at.z})は復活用に置いたまま（拾わない。死んだらここに復活する）` };
+  }
+
+  /**
+   * A new bed was just left as the respawn point (the server's word that it is the point was heard, the memory says so): the beds this body left before, that are no longer the point,
+   * are taken up when it is quick (within RETAKE_OLD_BED_M, no enemy near, a few seconds in all); the rest are named to the head with where they stand. The respawn bed and a bed
+   * of another's are never taken: only a bed the memory notes as an old respawn bed or one left to carry. Words for the result ('' when there is none).
+   */
+  private async takeOldBeds(at: { x: number; y: number; z: number }): Promise<string> {
+    if (!isRespawnAt(this.bot, at)) return '';
+    const olds = oldBedsAround(this.bot, at);
+    if (!olds.length) return '';
+    const started = Date.now();
+    const taken: string[] = [], kept: string[] = [];
+    for (const old of olds.slice(0, 4)) {
+      const cell = new Vec3(old.position.x, old.position.y, old.position.z);
+      const where = `(${cell.x}, ${cell.y}, ${cell.z})`;
+      const block: any = this.bot.blockAt(cell);
+      if (!isBedName(block?.name)) continue;
+      const quick = Math.hypot(cell.x - at.x, cell.y - at.y, cell.z - at.z) <= RETAKE_OLD_BED_M && Date.now() - started < RETAKE_BUDGET_MS - 3_000 && !hostileNear(this.bot as any, PICKUP_SAFE_RANGE);
+      if (!quick) { kept.push(where); continue; }
+      try {
+        if (this.bot.entity.position.distanceTo(cell.offset(0.5, 0, 0.5)) > 4) {
+          this.bot.pathfinder.stop();
+          await gotoSafe(this.bot, new goals.GoalNear(cell.x, cell.y, cell.z, 3), { rockTravel: false, timeoutMs: Math.max(2_000, RETAKE_BUDGET_MS - (Date.now() - started)) });
+        }
+      } catch (error) { if (this.shouldInterrupt()) throw error; }
+      const got = await this.takeBedBack(cell, String(block.name));
+      (got.success ? taken : kept).push(where);
+    }
+    const bedsNow = this.bot.inventory.items().filter(item => isBedName(item.name)).reduce((sum, item) => sum + item.count, 0);
+    return (taken.length ? `。前の復活用ベッド ${taken.join('・')} を拾い直した（もう復活地点ではない。持ち物のベッドは今 ${bedsNow} 台）` : '')
+      + (kept.length ? `。前の復活用ベッド ${kept.join('・')} は残した（もう復活地点ではない。遠い・拾えなかったので。近くを通る時に拾ってよい）` : '');
+  }
+
   /** The nearest hostile mob within eight blocks, if any. */
   private hostileWithinEight(): { name?: string; distance: number } | null {
     const hostileMobs = ['zombie', 'skeleton', 'creeper', 'spider', 'enderman', 'witch', 'slime', 'phantom', 'blaze', 'ghast'];
@@ -352,7 +426,7 @@ class SleepInBed extends InstantSkill {
         matching: this.bot.isABed,
         maxDistance: 16,
       });
-      if (!bed && near.length && !this.bot.inventory.items().some((item) => isBedName(item.name))) {
+      if (!bed && near.length && !this.bot.inventory.items().some((item) => isBedName(item.name)) && !keptBedNear(this.bot)) {
         const p = near[0].position;
         return { success: false, failureType: 'bed_taken', recoverable: true,
           result: `16m 内のベッド ${near.length} 個は、どれも村人が寝ている（一番近いのは (${p.x},${p.y},${p.z})）。`
@@ -378,6 +452,12 @@ class SleepInBed extends InstantSkill {
           unreachable = `ベッド (${p.x},${p.y},${p.z}) は${hides ? `間に ${hides} があり` : ''}歩いて寄れない（寝る範囲で、見えて届く所に立てる場所へ ${BED_APPROACH_STEPS} 歩では行けない）`;
           bed = null;
         }
+      }
+
+      // 11/30: a bed this body left standing before, farther than the search above looks (and not behind the one that could not be reached): slept in, so no bed is set down for it.
+      if (!bed) {
+        const kept = await this.approachKeptBed(near, !!options.noDig);
+        if (kept) { bed = kept.bed; approach = kept.approach; }
       }
 
       if (bed) {
@@ -459,9 +539,9 @@ class SleepInBed extends InstantSkill {
             this.bot.once('wake', onWake);
           });
           if (!rested.nightPassed && options.leaveIfNight && await this.getUpIfNight(true)) {
-            return { ...rested, result: `${rested.result}が、夜は明けませんでした（ほかに起きているプレイヤーがいます）。起き上がりました` };
+            return this.ownBedSlept(bed, { ...rested, result: `${rested.result}が、夜は明けませんでした（ほかに起きているプレイヤーがいます）。起き上がりました` });
           }
-          return rested;
+          return this.ownBedSlept(bed, rested);
         } catch (error: any) {
           // エラーを詳細化して返す
           let errorDetail = error.message;
@@ -623,7 +703,9 @@ class SleepInBed extends InstantSkill {
         const keep = decideBedKeep(this.bot as unknown as BedKeepBot, at);
         if (keep.keep) {
           this.noteBedLeft(at, 'respawn', keep.why);
-          return { success: true, nightPassed, bedLeft: true, bedKept: keep.why ?? undefined, result: `${slept.result}。ベッド(${at.x}, ${at.y}, ${at.z})は${keep.text}` };
+          // The one before it is no longer the point: taken up when it is quick, named when it is not (so the pack does not lose a bed a night).
+          const before = await this.takeOldBeds(at);
+          return { success: true, nightPassed, bedLeft: true, bedKept: keep.why ?? undefined, bedOld: before, result: `${slept.result}。ベッド(${at.x}, ${at.y}, ${at.z})は${keep.text}${before}` };
         }
         const taken = await this.takeBedBack(at, placedBed.name);
         if (!taken.success) this.noteBedLeft(at, 'carry');
