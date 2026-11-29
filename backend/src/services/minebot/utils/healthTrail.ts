@@ -9,15 +9,53 @@ export const LOSS_LOOKAHEAD_S = 3;
 export const LOSS_MIN_S = 2;
 export const FLEE_FLOOR = 8;
 export const FLEE_CEILING = 12;
+import { isThreatEntity } from './hostileMobHints.js';
+import { recentHitsOf } from './hitRecord.js';
 type Sample = { at: number; health: number };
+/** 11/30 (F3): health that fell for a reason that is not a fight is not read as one: a fall of 9 must not lift the flee's line to 12 for the next four seconds. */
+const NOT_A_FIGHT = /^(lava|in_fire|on_fire|hot_floor|wither|poison|starve|drown|suffocation|own_bed_explosion)/u;
+/** A blow is read for this long after the fall of health it caused (the server's damage packet comes just before the health update). */
+const BLOW_READ_MS = 2000;
+/** An unnamed fall (no record of who, or 'environment') counts only with an enemy this near. */
+export const UNNAMED_FALL_ENEMY_M = 8;
+interface TrailBody {
+  health?: number;
+  entity?: { position?: { distanceTo(other: unknown): number } } | null;
+  entities?: Record<string, { name?: string | null; type?: string | null; metadata?: unknown[]; position?: unknown; isValid?: boolean } | undefined>;
+  registry?: { entitiesByName?: Record<string, { type?: string } | undefined> } | null;
+}
+/**
+ * Whether a fall of health just now counts toward the flee's line (a fight): a blow with an attacker (a creature, an arrow's shooter) does; a fall that the record names as lava, fire, a burn, poison, hunger, drowning, a
+ * suffocation or the body's own bed blast does not; one with no record or only 'environment' (a fall, which reads so) counts only with a threat within UNNAMED_FALL_ENEMY_M. Read-only over `hitRecord`.
+ */
+export function fallIsAFight(bot: TrailBody, now = Date.now()): boolean {
+  let recent: Array<{ at: string; attackerId: number | null; attackerType: string }> = [];
+  try { recent = recentHitsOf(bot as object).filter(hit => Math.abs(Date.now() - Date.parse(hit.at)) <= BLOW_READ_MS); } catch { recent = []; }
+  if (recent.some(hit => hit.attackerId !== null)) return true;
+  if (recent.length && recent.every(hit => NOT_A_FIGHT.test(hit.attackerType))) return false;
+  const at = bot.entity?.position;
+  if (!at) return false;
+  for (const entity of Object.values(bot.entities ?? {})) {
+    if (!entity?.position || entity.isValid === false) continue;
+    const name = String(entity.name ?? '').toLowerCase();
+    if (!name || !isThreatEntity({ name, type: entity.type, metadata: entity.metadata }, bot.registry?.entitiesByName?.[name]?.type, now, bot as never)) continue;
+    try { if (at.distanceTo(entity.position) <= UNNAMED_FALL_ENEMY_M) return true; } catch { /* a position that cannot be measured is not near */ }
+  }
+  return false;
+}
 const trails = new WeakMap<object, Sample[]>();
 
 /** Notes the body's health now (once per change); the flee asks every tick, so no listener is needed. */
-export function noteHealth(bot: { health?: number }, now = Date.now()): void {
+export function noteHealth(bot: TrailBody, now = Date.now()): void {
   const health = Number(bot.health);
   if (!Number.isFinite(health)) return;
   let trail = trails.get(bot);
   if (!trail) trails.set(bot, trail = []);
+  // A fall that was not a fight is taken out of the trail: the samples before it come down by it, so that no fall is seen between them and now.
+  if (trail.length && health < trail[trail.length - 1].health && !fallIsAFight(bot, now)) {
+    const drop = trail[trail.length - 1].health - health;
+    for (const sample of trail) sample.health -= drop;
+  }
   if (!trail.length || trail[trail.length - 1].health !== health) trail.push({ at: now, health });
   while (trail.length > 1 && now - trail[1].at > LOSS_WINDOW_MS) trail.shift();
 }
@@ -40,7 +78,7 @@ export function fleeLimitFromLoss(samples: readonly Sample[], health: number, no
   return Math.min(FLEE_CEILING, Math.max(FLEE_FLOOR, wanted));
 }
 
-export function dynamicFleeHealth(bot: { health?: number }, now = Date.now()): number {
+export function dynamicFleeHealth(bot: TrailBody, now = Date.now()): number {
   noteHealth(bot, now);
   return fleeLimitFromLoss(trails.get(bot) ?? [], Number(bot.health ?? 20), now);
 }
