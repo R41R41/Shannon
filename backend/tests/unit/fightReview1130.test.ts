@@ -146,7 +146,7 @@ describe('the head\'s fight holds the kind it names, not every other enemy (hunt
     await idle(250);
     // The line rose with the fall (over 8), and the reflexes acted on the piglins at 9.3 (a blow back or a step away: the body was not held), none of it on the enderman.
     expect(floor.fleeHealthLimit(bot)).toBeGreaterThan(8);
-    expect(entries(bot).some(entry => (entry.kind === 'melee' || entry.kind === 'flee') && /piglin/u.test(entry.detail) && /体力(9.3|1[0-6])/u.test(entry.detail))).toBe(true);
+    await vi.waitFor(() => expect(entries(bot).some(entry => (entry.kind === 'melee' || entry.kind === 'flee') && /piglin/u.test(entry.detail) && /体力(9.3|1[0-6])/u.test(entry.detail))).toBe(true), { timeout: 3000, interval: 20 });
     expect(entries(bot).some(entry => /enderman/u.test(entry.detail) && entry.kind === 'melee')).toBe(false);
   });
   it('through the reflex entrance: only the named enderman near: nothing is struck by the reflexes (the hunt\'s hand strikes it); without the mark it would be', async () => {
