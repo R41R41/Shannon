@@ -76,7 +76,7 @@ export function routeActMs(hands: readonly Hand[], bot: any): number {
     const places = Array.isArray(hand.goals) ? hand.goals : [hand.to];
     const place = places.length === 1 ? places[0] as Record<string, unknown> | undefined : undefined;
     if (!place || typeof place.x !== 'number' || typeof place.z !== 'number' || ['front', 'right', 'up'].some(key => place[key] !== undefined)) continue;
-    if (Math.hypot(place.x - at.x, place.z - at.z) >= LONG_ROUTE_MIN_M) return FAR_ACT_MS;
+    if (Math.hypot(place.x - at.x, place.z - at.z) >= LONG_ROUTE_MIN_M || carried.has(nativeActionHost(bot))) return FAR_ACT_MS;
   }
   return 0;
 }
@@ -86,7 +86,8 @@ export async function goByLongRoute(ctx: StepContext, goal: { x: number; y?: num
   const host = nativeActionHost(bot);
   const feet = bot.entity?.position as Pose | undefined;
   if (!feet || !inOverworld(bot) || typeof bot.world?.getColumns !== 'function') return null;
-  if (Math.hypot(goal.x - feet.x, goal.z - feet.z) < LONG_ROUTE_MIN_M) return null;
+  // A trip that was cut (the act's time, a reflex) goes on from where it is even when what is left is under the distance a trip is begun for.
+  if (Math.hypot(goal.x - feet.x, goal.z - feet.z) < LONG_ROUTE_MIN_M && !carried.has(host)) return null;
   const handle = coarseMapOf(bot, deps.now);
   await settleMap(handle);
   const now = deps.now ?? Date.now;

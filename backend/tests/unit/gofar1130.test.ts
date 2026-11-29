@@ -66,6 +66,7 @@ const x = (sim: Sim) => sim.bot.entity.position.x as number;
 describe('which go takes the far route', () => {
   it('a go of the act 150 m or more off takes it, and arrives', async () => {
     const sim = body(flat);
+    await act(sim, [{ do: 'go', to: { x: 3, y: 64, z: 0 }, seconds: 20 }]); // what the body installs for good on its first act is not a leak of the go
     const baseline = { tick: sim.bot.listenerCount('physicsTick') };
     const result = await act(sim, [{ do: 'go', to: { x: 200, y: 64, z: 0 } }]);
     expect(json(result).ok).toBe(true);
@@ -178,6 +179,7 @@ describe('the act\'s time', () => {
 
   it('a reflex that cuts the trip leaves no key held, no goal and no listener, and the same go goes on from there', async () => {
     const sim = body(flat);
+    await act(sim, [{ do: 'go', to: { x: 3, y: 64, z: 0 }, seconds: 20 }]);
     const baseline = { tick: sim.bot.listenerCount('physicsTick'), messages: sim.bot.listenerCount('messagestr') };
     const first = await act(sim, [{ do: 'go', to: { x: 300, y: 64, z: 0 } }], elapsed => { if (elapsed === 6_000) cancelActiveActions(sim.bot, 'reflex'); });
     expect(first.success).toBe(false);
@@ -207,7 +209,8 @@ describe('the act\'s time', () => {
 
 describe('the sea in the way', () => {
   // A sea 100 m across (water to y 62, the bank 1 higher), a stone floor under it.
-  const sea: Ground = over(flat, (px, y) => (px >= 60 && px <= 160 ? (y <= 56 ? 'stone' : y <= 62 ? 'water' : 'air') : undefined));
+  // The far bank has a beach (3 cells whose top is the water's own level) so that a swimmer comes out on foot, as at a real shore.
+  const sea: Ground = over(flat, (px, y) => (px >= 60 && px <= 160 ? (y <= 56 ? 'stone' : y <= 62 ? 'water' : 'air') : px >= 161 && px <= 163 ? (y <= 62 ? 'stone' : 'air') : undefined));
 
   it('with no boat in the pack the body swims or walks the sea and arrives', async () => {
     const sim = body(sea);
