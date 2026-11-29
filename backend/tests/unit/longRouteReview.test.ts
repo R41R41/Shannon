@@ -121,8 +121,7 @@ describe('what a trip says and does (M2, M3, L3, L4, L5, L6, L11)', () => {
     expect(result?.text).toMatch(/残り \d+m.*同じ行き先の go をもう一度出すと.*続きから進む/u);
     expect(carryOf(bot)).toBeDefined();
     const next = await goByLongRoute(ctxOf(bot, t + 3_600_000), { x: 404, z: 4 }, mover(bot), { emit: () => {}, now });
-    expect(next?.summary.resumed).toBe(true);
-    expect(next?.arrived).toBe(true);
+    expect(next?.summary).toMatchObject({ resumed: true, end: "arrived" });
   });
 
   it('an act with one far absolute go in it is given 300 s; a near one, a relative one and two places are not', () => {
