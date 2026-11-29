@@ -12,7 +12,7 @@ import { eyeOf, probeSight } from '../probeTools.js';
 import { equipToHandVerified } from '../equipVerified.js';
 import { itemFoodPoints } from '../foodPoints.js';
 import { creeperLit } from '../creeperFuse.js';
-import { bestBlade, fleeKeys, isThreat, reflexHeld, sweepFreeWeapon } from '../floorReflexes.js';
+import { bestBlade, fleeKeys, isThreat, reflexHeld, SWEEP_GUARD_M, SWEEP_RELEASE_M, sweepFreeWeapon } from '../floorReflexes.js';
 import { alreadyDead, cooldownMs, creatureIdOf } from './attack.js';
 import { deathLedgerOf } from '../deathLedger.js';
 import type { Progress } from '../../integration/commonFca/continueContract.js';
@@ -869,6 +869,7 @@ async function fightOnce(ctx: StepContext, args: FightArgs): Promise<StepOutcome
   };
   bot.on?.('health', checkRetreat); bot.on?.('physicsTick', checkRetreat);
 
+  let heldForPiglin = false;
   const equipWeapon = async () => {
     if (!weaponName) return;
     // 11/29: a sword's sweep angers a calm zombified piglin near the target; unless the planner named the weapon, an axe (or another tool) is held while one is near.
@@ -876,8 +877,10 @@ async function fightOnce(ctx: StepContext, args: FightArgs): Promise<StepOutcome
     if (!args.item) {
       try {
         const base = findItem(bot, weaponName);
-        const swapped = base ? sweepFreeWeapon(bot as never, base as never, (bot.inventory?.items?.() ?? []) as never[], target as never) : null;
+        // In at SWEEP_GUARD_M, out only past SWEEP_RELEASE_M: a piglin on the edge does not swap sword and axe back and forth.
+        const swapped = base ? sweepFreeWeapon(bot as never, base as never, (bot.inventory?.items?.() ?? []) as never[], target as never, heldForPiglin ? SWEEP_RELEASE_M : SWEEP_GUARD_M) : null;
         if (swapped?.name) wanted = String(swapped.name);
+        heldForPiglin = wanted !== weaponName;
       } catch { wanted = weaponName; }
     }
     if (bot.heldItem?.name === wanted) return;

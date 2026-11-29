@@ -5,12 +5,17 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 // three times (the pack woke and killed the body). Four small changes of the floor: (E) a meal under fire, (B) an earlier retreat in a blaze spawner's room, (C) a blaze before the
 // nearest as the last stand's target, (D) no sword's sweep near a calm zombified piglin.
 const spawner: { at: Vec3 | null } = { at: null };
+const exposureReads = { count: 0 };
+vi.mock('../../src/services/minebot/utils/threatExposure.js', async importOriginal => {
+  const actual = await importOriginal<typeof import('../../src/services/minebot/utils/threatExposure.js')>();
+  return { ...actual, threatExposure: vi.fn((...args: Parameters<typeof actual.threatExposure>) => { exposureReads.count++; return actual.threatExposure(...args); }) };
+});
 vi.mock('../../src/services/minebot/utils/loadedBlockScan.js', async importOriginal => {
   const actual = await importOriginal<typeof import('../../src/services/minebot/utils/loadedBlockScan.js')>();
   return { ...actual, scanLoadedBlocks: vi.fn(() => ({ hits: spawner.at ? [{ name: 'spawner', position: spawner.at, distance: 3 }] : [], columns: 1, reachMetres: 8, sectionsScanned: 1 })) };
 });
 const {
-  floorEatChoice, underFireMeal, eatingWalksAway, spawnerRetreatZone, fleeHealthLimit, fleeThreat, lastStandChoice, sweepFreeWeapon, calmPiglinNear, FLEE_HEALTH, SPAWNER_RETREAT_HEALTH,
+  floorEatChoice, underFireMeal, underFireMayCutAct, burningInSight, eatingWalksAway, spawnerRetreatZone, fleeHealthLimit, fleeThreat, lastStandChoice, sweepFreeWeapon, calmPiglinNear, SWEEP_RELEASE_M, FLEE_HEALTH, SPAWNER_RETREAT_HEALTH,
 } = await import('../../src/services/minebot/utils/floorReflexes.js');
 
 type Cell = { name: string; boundingBox: string };
@@ -33,7 +38,7 @@ function room(options: { health?: number; food?: number; items?: any[]; mobs?: a
     equip: vi.fn(), consume: vi.fn(), on: vi.fn(), ...(options.noShield ? {} : { activateItem: vi.fn() }),
   };
 }
-afterEach(() => { spawner.at = null; vi.useRealTimers(); });
+afterEach(() => { exposureReads.count = 0; spawner.at = null; vi.useRealTimers(); });
 
 describe('E: a meal under fire', () => {
   const crowd = [mob(2, 'zombie', new Vec3(1.5, 65, 0.5)), mob(3, 'blaze', new Vec3(4.5, 66, 0.5))];
@@ -51,6 +56,37 @@ describe('E: a meal under fire', () => {
   it('cooked food only under fire (raw meat is not worth 1.6 s there); nothing carried is nothing chosen', () => {
     expect(floorEatChoice(room({ health: 8, food: 17, items: [RAW], mobs: crowd }))).toBeNull();
     expect(floorEatChoice(room({ health: 8, food: 17, items: [], mobs: crowd }))).toBeNull();
+  });
+  it('burning in a shooter's line (the blaze room): the meal under fire is still chosen at 8 health; the old rule (no meal above 5 health there) stays for a meal that is not under fire', () => {
+    const burning = room({ health: 8, food: 17, items: [BEEF], mobs: [mob(3, 'blaze', new Vec3(3.5, 66, 0.5))] });
+    burning.entity.metadata = [1];
+    expect(burningInSight(burning)).toBe(true);
+    expect(floorEatChoice(burning)?.name).toBe('cooked_beef');
+    const quiet = room({ health: 8, food: 17, items: [BEEF], mobs: [mob(3, 'blaze', new Vec3(14.5, 66, 0.5))] });
+    quiet.entity.metadata = [1];
+    expect(underFireMeal(quiet)).toBe(true);
+  });
+  it('the threats are read last and once in a quarter second: no cooked food, or a health above 10, or food 18, reads none; a second ask in the window reads none more', () => {
+    const noFood = room({ health: 8, food: 17, items: [RAW], mobs: crowd });
+    expect(underFireMeal(noFood)).toBe(false);
+    expect(underFireMeal(room({ health: 12, food: 17, items: [BEEF], mobs: crowd }))).toBe(false);
+    expect(underFireMeal(room({ health: 8, food: 18, items: [BEEF], mobs: crowd }))).toBe(false);
+    expect(exposureReads.count).toBe(0);
+    const bot = room({ health: 8, food: 17, items: [BEEF], mobs: crowd });
+    expect(underFireMeal(bot)).toBe(true);
+    const first = exposureReads.count;
+    expect(first).toBeGreaterThan(0);
+    expect(underFireMeal(bot)).toBe(true); expect(floorEatChoice(bot)?.name).toBe('cooked_beef');
+    expect(exposureReads.count).toBe(first);
+  });
+  it('in the End a booked bed blast (bed_reserve or bed_burst hand) is not cut by a meal under fire; elsewhere, and in the End with no bed hand, it may be', () => {
+    const end = room({ health: 8, food: 17, items: [BEEF], mobs: crowd }); end.game = { dimension: 'minecraft:the_end' };
+    expect(underFireMayCutAct(end)).toBe(true);
+    end.actHandNow = 'bed_reserve'; expect(underFireMayCutAct(end)).toBe(false);
+    end.actHandNow = 'bed_burst'; expect(underFireMayCutAct(end)).toBe(false);
+    end.actHandNow = 'walk'; expect(underFireMayCutAct(end)).toBe(true);
+    const nether = room({ health: 8, food: 17, items: [BEEF], mobs: crowd }); nether.actHandNow = 'bed_reserve';
+    expect(underFireMayCutAct(nether)).toBe(true);
   });
   it('the body backs away while it eats: forward, no sprint, and the keys are let go when the meal ends', () => {
     vi.useFakeTimers();
@@ -113,17 +149,21 @@ describe('C: the last stand strikes a blaze in reach before the nearest', () => 
 describe('D: no sword\'s sweep near a calm zombified piglin', () => {
   const target = mob(2, 'blaze', new Vec3(2.5, 65, 0.5));
   const piglin = (at: Vec3) => mob(3, 'zombified_piglin', at);
-  it('a calm piglin within 3 m of the target: the axe (an axe before a pickaxe) instead of the sword; the sword when none is carried', () => {
+  it('a calm piglin within 3 m of the target: the axe instead of the sword; the sword when no axe is carried (a pickaxe is a weaker blow, not a swap)', () => {
     const bot = room({ mobs: [target, piglin(new Vec3(3.5, 65, 1.5))] });
     expect(calmPiglinNear(bot, target as never)).toBe(true);
     expect(sweepFreeWeapon(bot, SWORD, [SWORD, PICK, AXE], target as never)?.name).toBe('stone_axe');
-    expect(sweepFreeWeapon(bot, SWORD, [SWORD, PICK], target as never)?.name).toBe('iron_pickaxe');
+    expect(sweepFreeWeapon(bot, SWORD, [SWORD, PICK], target as never)?.name).toBe('iron_sword');
     expect(sweepFreeWeapon(bot, SWORD, [SWORD], target as never)?.name).toBe('iron_sword');
   });
   it('no piglin near the target (or only one far from it): the sword stays; an axe in hand stays; the target itself does not count', () => {
     expect(sweepFreeWeapon(room({ mobs: [target] }), SWORD, [SWORD, AXE], target as never)?.name).toBe('iron_sword');
     expect(sweepFreeWeapon(room({ mobs: [target, piglin(new Vec3(8.5, 65, 0.5))] }), SWORD, [SWORD, AXE], target as never)?.name).toBe('iron_sword');
     expect(sweepFreeWeapon(room({ mobs: [target, piglin(new Vec3(3.5, 65, 1.5))] }), AXE, [SWORD, AXE], target as never)?.name).toBe('stone_axe');
+    // The widths: a piglin 4 m off the target is outside the way in (3 m) and inside the way out (4.5 m).
+    const edge = room({ mobs: [target, piglin(new Vec3(6.5, 65, 0.5))] });
+    expect(sweepFreeWeapon(edge, SWORD, [SWORD, AXE], target as never)?.name).toBe('iron_sword');
+    expect(sweepFreeWeapon(edge, SWORD, [SWORD, AXE], target as never, SWEEP_RELEASE_M)?.name).toBe('stone_axe');
     const piglinTarget = piglin(new Vec3(2.5, 65, 0.5));
     expect(calmPiglinNear(room({ mobs: [piglinTarget] }), piglinTarget as never)).toBe(false);
   });

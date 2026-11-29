@@ -554,7 +554,30 @@ export const UNDER_FIRE_EAT_HEALTH = 10;
 export function underFireMeal(bot: FloorBody, wide = true): boolean {
   const health = bot.health ?? 20, food = bot.food ?? 20;
   if (!wide || !(health > 0 && health <= UNDER_FIRE_EAT_HEALTH) || food > CRITICAL_BY_HEALTH_MAX_FOOD || bot.entity?.isInLava) return false;
-  try { return reachingThreats(bot).length > 0; } catch { return false; }
+  // The cheap tests first: cooked food carried (the meal under fire is cooked food only); the threats (a fresh flood fill each) are read last, and shared for REACHING_CACHE_MS.
+  if (!(bot.inventory?.items() ?? []).some(item => (FALLBACK_FOOD_POINTS[item.name] ?? 0) > 0 && !NEVER_EAT.has(item.name) && !RAW_FOOD.has(item.name) && item.name !== 'rotten_flesh')) return false;
+  try { return reachingNow(bot).length > 0; } catch { return false; }
+}
+/** The threats that reach the body, read at most once in REACHING_CACHE_MS (the meal's choice, its tick and the step back while it is eaten ask every tick or 50 ms: a fresh read costs up to 15 ms per enemy). */
+const REACHING_CACHE_MS = 250;
+const reachingCache = new WeakMap<object, { at: number; entities: FloorEntity[] }>();
+function reachingNow(bot: FloorBody): FloorEntity[] {
+  const at = Date.now(), cached = reachingCache.get(bot);
+  if (cached && at >= cached.at && at - cached.at < REACHING_CACHE_MS) return cached.entities;
+  const entities = reachingThreats(bot).map(entry => entry.entity);
+  reachingCache.set(bot, { at, entities });
+  return entities;
+}
+/**
+ * In the End a meal under fire does not cut the booked bed blast (bed_reserve / bed_burst: the dragon's landing window is short, and the body's own blast is what takes the health down there):
+ * a hand of the planner that holds the bed, or a handover reserved for it, is left to run; the meal then waits for the ordinary rule (health 6 or less).
+ */
+export function underFireMayCutAct(bot: FloorBody): boolean {
+  try {
+    if (!isEnd(bot as never)) return true;
+    const hand = String((bot as { actHandNow?: string }).actHandNow ?? '');
+    return !(hand === 'bed_reserve' || hand === 'bed_burst' || reservationOf(bot));
+  } catch { return true; }
 }
 /** 燃えて射線の中でも床が食べる体力（これ以下は、食べないと次の 1 発で死ぬ）。 */
 const BURNING_MEAL_HEALTH = 5;
@@ -593,7 +616,8 @@ export function floorEatChoice(bot: FloorBody, wide = true): Item | null {
   // 印は敵対の相手との戦いの時だけ立つ（combatOwner の fightsAHostile）ので、豚や羊の狩りの間の食事は止めない。
   if (!underFire && isHeadCombatActive(bot)) return null;
   // run62 #14（03:39:28〜30）: 燃えて射手の射線の中で 1.6 秒立ち止まって食べ、4.95→2.95。燃えて見られている間は、体力 5 以下を除いて食べない（射線を切るのが先）。
-  if (health > BURNING_MEAL_HEALTH && burningInSight(bot)) return null;
+  // 11/29: not under fire (a blaze room is where the body burns in a shooter's line; the meal there is what the regeneration waits for).
+  if (!underFire && health > BURNING_MEAL_HEALTH && burningInSight(bot)) return null;
   if (bot.entity?.isInLava || (!underFire && hostileWithin(bot, mend ? MEND_HOSTILE_NEAR : HOSTILE_NEAR, wide, wide))) return null;
   // A mending or under-fire meal that is not critical is cooked food only: raw meat and rotten flesh are not worth 1.6 s in front of an enemy.
   const cookedOnly = !critical && (mend || underFire);
@@ -620,7 +644,7 @@ export function eatingWalksAway(bot: FloorBody, port: FloorBody, tickMs = 50): (
   const memory: { heading?: number } = {};
   const step = () => {
     try {
-      const threats = reachingThreats(bot).map(entry => entry.entity.position);
+      const threats = reachingNow(bot).map(entity => entity.position);
       const keys = threats.length ? fleeKeys(bot, threats, memory) : null;
       if (!keys) { releaseKeys(port); return; }
       Promise.resolve(port.look?.(keys.yaw, 0, true)).catch(() => undefined);
@@ -1657,20 +1681,22 @@ const blowRank = (entity: FloorEntity): number => String(entity.name ?? '').toLo
 
 /**
  * 11/29: a sword's sweep (on the ground, not sprinting, a full swing) hits the creatures round the target too, and a zombified piglin it touches is angry with the body and the pack. The far side of that is
- * an axe, a pickaxe or a shovel, which do not sweep: with a calm zombified piglin within SWEEP_GUARD_M of the target, a sword is swapped for the best of those carried (an axe first), or kept when there is
- * none (the blow is worth more than the risk then). Any other weapon is returned as it is.
+ * an axe, which does not sweep: with a calm zombified piglin within SWEEP_GUARD_M of the target, a sword is swapped for the best axe carried, or kept when there is
+ * none (a pickaxe is a far weaker blow: the blow is worth more than the risk then). Any other weapon is returned as it is.
  */
 export const SWEEP_GUARD_M = 3;
-export function calmPiglinNear(bot: FloorBody, target: FloorEntity): boolean {
+export const SWEEP_RELEASE_M = 4.5;
+export function calmPiglinNear(bot: FloorBody, target: FloorEntity, within = SWEEP_GUARD_M): boolean {
   const around = target.position; if (!around) return false;
   return others(bot).some(entity => entity !== target && (target.id === undefined || entity.id !== target.id)
-    && String(entity.name ?? '').toLowerCase() === 'zombified_piglin' && entity.position.distanceTo(around) <= SWEEP_GUARD_M && !isThreat(bot, entity));
+    && String(entity.name ?? '').toLowerCase() === 'zombified_piglin' && entity.position.distanceTo(around) <= within && !isThreat(bot, entity));
 }
-export function sweepFreeWeapon<T extends Item | null>(bot: FloorBody, weapon: T, items: Item[], target: FloorEntity | undefined): T | Item {
+export function sweepFreeWeapon<T extends Item | null>(bot: FloorBody, weapon: T, items: Item[], target: FloorEntity | undefined, within = SWEEP_GUARD_M): T | Item {
   if (!weapon || !target || !weapon.name.endsWith('_sword')) return weapon;
   try {
-    if (!calmPiglinNear(bot, target)) return weapon;
-    return bestMeleeWeapon(items.filter(item => !item.name.endsWith('_sword'))) ?? weapon;
+    if (!calmPiglinNear(bot, target, within)) return weapon;
+    // An axe only: a pickaxe or a shovel is a far weaker blow than the sword's, and is not worth the swap.
+    return bestMeleeWeapon(items.filter(item => item.name.endsWith('_axe'))) ?? weapon;
   } catch { return weapon; }
 }
 
@@ -4182,7 +4208,7 @@ export function installFloorReflexes(bot: FloorBody, config: FloorConfig = floor
         // Default mode: the API's own escape and shelter commands (flee-from, dig-shelter, build-around-self) are never cut for a meal;
         // the one exception is starvation (food 3 or less), when the meal cannot wait for the escape to end.
         if (config.wideThreats && (bot.food ?? 20) > 3 && escapeRunning(bot)) return false;
-        if ((bot.food ?? 20) > 3 && (bot.health ?? 20) > 6 && !underFire) return false;
+        if ((bot.food ?? 20) > 3 && (bot.health ?? 20) > 6 && !(underFire && underFireMayCutAct(bot))) return false;
       }
       // Starving or at 6 health or less the meal is not metered (floorBudget.ts): only a short backoff after one that failed.
       if (budget && !budget.allow('eat', bot.health ?? 20, bot.food ?? 20)) return false;
@@ -4198,8 +4224,9 @@ export function installFloorReflexes(bot: FloorBody, config: FloorConfig = floor
         // eat before 5d516dc9. The shield comes down first and stays down until the meal is over, as for the hand's eat and the bow's draw.
         const shield = holdShieldForDraw(bot, 4500);
         // 11/29: under fire the body backs away from the threats while it eats (the meal itself does not wait for it).
-        const stopWalking = underFire ? eatingWalksAway(bot, createMotorPort(bot)) : null;
+        let stopWalking: (() => void) | null = null;
         try {
+          if (underFire) stopWalking = eatingWalksAway(bot, createMotorPort(bot));
           await bot.equip!(food!, 'hand');
           if (shield.lowered) await new Promise(resolve => setTimeout(resolve, 100));
           // A cut meal lets go of the body at once (the abort lowers the food: deactivateItem), not when mineflayer's consume times out 2.5 s later.
