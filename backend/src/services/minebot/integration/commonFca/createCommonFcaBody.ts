@@ -4,6 +4,7 @@ import path from 'node:path';
 import { createBodyImageCapture } from './imageCapture.js';
 import { minecraftMemoryContext } from '../../runtime/memoryContext.js';
 import { logger } from '../../../../utils/logger.js';
+import { bindCoarseMapFile } from '../../utils/coarseMapBot.js';
 
 import { resolvePlacesWorldId, serverDirectory } from '../../../minecraft/freshWorld.js';
 
@@ -30,7 +31,10 @@ export function createCommonFcaBody(bot: any, settings: { url: string; serverId:
     const worldId = resolvePlacesWorldId(serverDir, process.env.MINEBOT_PLACES_WORLD_ID, world?.worldId,
       reason => logger.warn(`world-id file in ${settings.serverName ?? bot.connectedServerName ?? 'the server directory'} is not usable (${reason}); falling back to MINEBOT_PLACES_WORLD_ID or the memory context's world id`));
     if (!worldId || typeof bot.placeMemory?.persistTo !== 'function') return;
-    bot.placeMemory.persistTo(path.resolve('saves/minecraft/places', placesFile(world?.serverId ?? settings.serverId, worldId)));
+    const placesPath = path.resolve('saves/minecraft/places', placesFile(world?.serverId ?? settings.serverId, worldId));
+    bot.placeMemory.persistTo(placesPath);
+    // 11/30: the long-route map is kept in a file beside the places, so that the next connection to the same world uses it too.
+    void bindCoarseMapFile(bot, placesPath.replace(/\.json$/u, '.coarse.z'), `${world?.serverId ?? settings.serverId}--${worldId}`);
   };
   // Read from the file at every spawn (a login, a respawn, a new dimension), not once: what was written to it meanwhile (a restored world's seeded spikes) is taken.
   if (bot.entity && (bot.health ?? 0) > 0) persistPlaces();
