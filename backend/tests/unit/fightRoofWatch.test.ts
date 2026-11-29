@@ -68,6 +68,27 @@ describe('fight target=enderman under a roof waits for eyes to come into sight',
     expect(out.text).toMatch(/その場で [56]\.\d 秒見張ったが、目の見える個体は来なかった/u);
   });
 
+  // 11/30: a hunt with a pearl goal tells the numbers of the hunt whole, also when it ends with nothing in sight (and the count is the head's to read).
+  it('a hunt with a pearl goal ends with its numbers: kills, pearls against the goal, anger, blows, moves, seconds waited', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const bot = body(true);
+    const running = fight(ctx(bot) as any, { target: 'enderman', seconds: 12, pearls: 2 } as any);
+    await vi.advanceTimersByTimeAsync(10_000);
+    const out = await running;
+    expect((out as any).reason).toBe('enderman_not_visible');
+    expect(out.text).toMatch(/・倒した 0 体・パール 0 個（目標 2 個）・怒らせた 0 体・打った 0 回・場所を替えた 0 回・待った [56] 秒$/u);
+  });
+
+  it('a call without a goal is told as before: no hunt numbers on a stop with no kill and no blow', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const bot = body(true);
+    const running = fight(ctx(bot) as any, { target: 'enderman', seconds: 12 } as any);
+    await vi.advanceTimersByTimeAsync(10_000);
+    const out = await running;
+    expect(out.text).not.toContain('目標');
+    expect(out.text).not.toContain('場所を替えた');
+  });
+
   it('not under a roof: an enderman that walks into sight while it watches is the one fought', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
     const bot = body(false);

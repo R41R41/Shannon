@@ -28,7 +28,7 @@ import { itemFacts } from './pickup.js';
 import { clearRoofToReturn, EndermanCamp, endermanRoofSites, hiddenFromRoof, hiddenFromRoofWords, moveToRoofSite, resetSightTrips, roofHereSight, sightStandFor,
   walkBackToOwnRoof, pickUpRemembered } from '../huntEndermanCamp.js';
 import { huntCandidates } from '../huntEndermanProbe.js';
-import { ANGRY_STUCK_MS, BLIND_WATCH_MS, HuntTally, PICK_DY_MAX, STARE_RANGE_MAX, STARE_RANGE_MIN } from '../huntEndermanStare.js';
+import { ANGRY_STUCK_MS, BLIND_WATCH_MS, HuntTally, PICK_DY_MAX, roofWalkable, STARE_RANGE_MAX, STARE_RANGE_MIN, TELEPORT_TO_M } from '../huntEndermanStare.js';
 import { accountFight, moveTarget, moveToGroup, moveToSightOf, pearlsHeld, piglinNear } from '../huntEndermanMove.js';
 import { ENDERMAN_EYE, endermanAngry, endermanLine } from '../huntEnderman.js';
 import { hideoutsFrom } from '../huntCamp.js';
@@ -431,7 +431,12 @@ export function pickEnderman(bot: any): any {
   let band: Array<{ id: number }> = [];
   let laid = true;
   // Under a roof already laid (the cap over the 3x3 at feet+2), one whose eyes only the cap hides is seen from the roof's edge step: the camp's exit takes it.
-  try { const read = bodyReader(bot); const roof = roofOver(bot, read); laid = !!roof; band = huntCandidates(read, at, near, roof, undefined, 1); } catch { band = []; }
+  try {
+    const read = bodyReader(bot); const roof = roofOver(bot, read); laid = !!roof;
+    band = huntCandidates(read, at, near, roof, undefined, roof ? 6 : 1);
+    // 11/30: one within 16 m of the roof must stand where the endermen can walk to it (no cliff between: a near one walks, it does not jump); farther ones jump to 16 m first.
+    if (roof) band = band.filter(e => { const p = bot.entities?.[e.id]?.position; return !p || Math.hypot(p.x - roof.x - 0.5, p.z - roof.z - 0.5) > TELEPORT_TO_M || roofWalkable(read, roof, p); });
+  } catch { band = []; }
   if (band.length) return bot.entities?.[band[0].id] ?? null;
   return laid ? sightStandPick(bot, near) : roofHerePick(bot, near);
 }

@@ -40,7 +40,11 @@ function field(extra: Record<string, string> = {}, wall = 3) {
       const name = blocks[`${x},${y},${z}`] ?? (y < 0 ? 'stone' : y === 2 && Math.abs(x) <= 1 && Math.abs(z) <= 1 ? 'cobblestone' : 'air');
       return { name, position: new Vec3(x, y, z), boundingBox: name === 'air' || name === 'lava' || name === 'water' ? 'empty' : 'block' };
     },
-    lookAt: vi.fn(async () => {}),
+    lookAt: vi.fn(async (p: Vec3) => {
+      // The body turns to the point (the look the stare is counted from: its yaw and pitch).
+      const d = p.minus(bot.entity.position.offset(0, 1.62, 0));
+      bot.entity.yaw = Math.atan2(-d.x, -d.z); bot.entity.pitch = Math.atan2(d.y, Math.hypot(d.x, d.z));
+    }),
     setControlState: vi.fn(),
     pathfinder: {
       movements: null, goals: [] as any[],

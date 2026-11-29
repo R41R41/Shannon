@@ -1,5 +1,5 @@
 import { gazeLeaseIds, gazeSuspendRefusal, resumeGaze, suspendGaze } from './gazeGuard.js';
-import { goOutOk, inCone, PICK_DY_MAX, roofWalkable, sidestepCells, StareClock, STARE_CONE_MS, STARE_TRIES, BLIND_WATCH_MS } from './huntEndermanStare.js';
+import { goOutOk, inCone, mutualSight, PICK_DY_MAX, roofWalkable, sidestepCells, StareClock, STARE_CONE_MS, STARE_TRIES, BLIND_WATCH_MS } from './huntEndermanStare.js';
 import { Vec3 } from 'vec3';
 import pathfinder from 'mineflayer-pathfinder';
 import { ENDERMAN_ANGRY_STRIKE_HEIGHTS, ENDERMAN_EYE, ENDERMAN_LEGS, endermanLine, atRoofCentre, endermanAngry, endermanStrikePoint, endermanView,
@@ -689,6 +689,7 @@ export class EndermanCamp {
     if ((Object.values(bot.entities ?? {}) as any[]).some(e => e && e.id !== this.targetId && e !== bot.entity && e.position && e.isValid !== false
       && (e.name === 'enderman' || isHostileEntity(e, bot) || PIGLIN_KIND.test(String(e.name ?? ''))) && e.position.distanceTo(at) < EXIT_CLEAR)) return false;
     this.sideExits++;
+    this.blindSince = now;
     this.restares++; this.exitStare = this.restares;
     this.exit = { to, stage: 'out', at: now };
     this.observation.exits.push({ from: { ...this.cell }, to, at: now, result: 'moving', reason: null });
@@ -780,14 +781,16 @@ export class EndermanCamp {
       else {
         if (!this.guard(false)) { await this.returnFromExit(live, now, 'not_visible'); return { kind: 'wait' }; }
         this.staredSince ||= now; this.observation.stareAt ??= now;
+        let stay = true;
         try {
           const turned = await guard(this.ctx, Promise.resolve(bot.lookAt(live.position.offset(0, ENDERMAN_EYE, 0), true)), 300);
           this.stareSample(live, now);
-          if (this.stareDone()) await this.returnFromExit(live, now, 'stared');
+          // The stare that reaches STARE_CONE_MS is over at once: the way back begins in this same step (as the check at its top does).
+          if (this.stareDone()) { await this.returnFromExit(live, now, 'stared'); stay = false; }
           else if (!turned) await this.returnFromExit(live, now, 'not_visible');
         }
         catch { await this.returnFromExit(live, now, 'not_visible'); }
-        return { kind: 'wait' };
+        if (stay) return { kind: 'wait' };
       }
     }
     destination = exit.stage === 'back' ? this.cell : exit.to;
@@ -826,7 +829,10 @@ export class EndermanCamp {
     if (view.eyes.clear) return { why: '目は屋根の下から見えている' };
     const read = bodyReader(bot), all = Object.values(bot.entities ?? {});
     const free = (c: Cell) => !roofCellOccupied(all, bot.entity.id, c);
-    const stand = sightStand(read, this.cell, live.position, SIGHT_STAND_STEPS, c => free(c) && sightStandClear(bot, this.targetId, live.position, c));
+    const fromRoof = Math.hypot(live.position.x - (this.cell.x + 0.5), live.position.z - (this.cell.z + 0.5));
+    // Out only when the run back (stand to the roof) is 1 s shorter than the time the enderman takes to come (it jumps to 16 m first when farther), at most 15 m out.
+    const stand = sightStand(read, this.cell, live.position, SIGHT_STAND_STEPS, c => free(c) && sightStandClear(bot, this.targetId, live.position, c)
+      && goOutOk(Math.hypot(c.x - this.cell.x, c.z - this.cell.z) + 1, fromRoof));
     if (stand) return { why: null, stand };
     if (!sightStand(read, this.cell, live.position, SIGHT_STAND_STEPS, free)) return { why: `歩いて ${SIGHT_STAND_STEPS} マス内に目の見える立ち位置が無い` };
     return { why: `目の見える立ち位置はあるが、相手がそこから ${EXIT_MIN_GAP}m 内か、${EXIT_CLEAR}m 内に別の敵がいる` };
@@ -914,8 +920,8 @@ export class EndermanCamp {
         this.staredSince ||= now; this.observation.stareAt ??= now;
         try { await guard(this.ctx, Promise.resolve(bot.lookAt(live.position.offset(0, ENDERMAN_EYE, 0), true)), 300); } catch { /* the next tick */ }
         this.stareSample(live, now);
-        if (this.stareDone()) back('stared');
-        return { kind: 'wait' };
+        if (!this.stareDone()) return { kind: 'wait' };
+        back('stared');
       }
     }
     // Back: the walk to the centre's cell, then a short sneak onto its centre (the hold needs ±0.2 m).
@@ -1288,7 +1294,9 @@ export class EndermanCamp {
       // 11/30: a stare is counted in ms in the cone and succeeds only when the anger flag shows (advance() has moved to hold by then); STARE_CONE_MS in the
       // cone with no anger is a miss, followed by one step sideways inside the roof and a new stare; STARE_TRIES misses and the hand gives this one up.
       if (this.stareTries >= STARE_TRIES) return this.failure('enderman_not_angry', 'not_provoked', `${STARE_TRIES} 回目を見ても敵対を確認できない（${box.toFixed(1)}m・各 ${STARE_CONE_MS}ms）。この個体は諦める`, this.cell);
-      if (!view.eyes.clear) {
+      // Before and during the stare: the eye line is clear (the roof's own caps are in it), both ways, within the gaze's reach (64 m; the body stands, 51 sneaking).
+      const sees = view.eyes.clear && mutualSight(bodyReader(bot), bot.entity.position, live.position).clear;
+      if (!sees) {
         // Losing sight ends the stare, but must not consume the branch for the bounded recovery (including its return step).
         if (this.staredSince) {
           await this.legs(live, now);
