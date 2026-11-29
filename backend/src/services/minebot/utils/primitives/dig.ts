@@ -1,6 +1,5 @@
 import { Vec3 } from 'vec3';
 import { digBlockVerified, ServerDigUnconfirmedError } from '../digBlockVerified.js';
-import { equipToHandVerified } from '../equipVerified.js';
 import { threatsExposedBy, ThreatExposedError, type ExposingThreat } from '../exposureGuard.js';
 import { LavaReleaseError, lavaReleasedBy } from '../lavaSafety.js';
 import { fallIsDangerous, stepOffDrop } from '../edgeGuard.js';
@@ -16,6 +15,7 @@ import { pickup } from './pickup.js';
 import { withProgress } from './progressUnits.js';
 import { assessBreathingDig, assessBreathingWork, breathingWorkWords } from '../breathingWork.js';
 import { digSlowed, installVanillaDigTime } from '../digTimeIn.js';
+import { emptyTheHand, junkInHand, takeTool, worthSwitching } from '../holdForDig.js';
 import { steadyInWater } from './footing.js';
 import { noteDugCell } from './dugCells.js';
 import { growthOf } from './growthReading.js';
@@ -193,10 +193,22 @@ async function holdTool(ctx: StepContext, block: any, asked: string | undefined,
       return { held: '', fail: stopped(bot, 'no_harvest_tool', `${block.name} は持っている道具では何も落ちない（掘る道具が無い）。何も落ちなくても掘るなら tool:"hand"`) };
     }
   }
-  if (!item) return { held: bot.heldItem?.name ?? '素手' };
+  if (!item) {
+    // The bare hand is the best there is for this block (no tool does it better, or none is carried): food or a block left in the hand (a meal, a place) is put away, so the film shows no mutton chopping logs.
+    if (!asked && !fast && junkInHand(bot)) { try { await guard(ctx, emptyTheHand(bot), 3000); } catch (error) { if (error instanceof StepStopped) throw error; } }
+    return { held: bot.heldItem?.name ?? '素手' };
+  }
   if (bot.heldItem?.type === item.type) return { held: `${item.name}${kept}` };
-  const outcome = await guard(ctx, equipToHandVerified(bot, item), 5000);
-  if (!outcome?.value.held) return { held: '', fail: stopped(bot, 'equip_failed', `${item.name} を手に持てなかった（${outcome?.value.detail ?? '時間切れ'}）`) };
+  // A tool the head named is taken as named. The tool the choice names is taken when the change pays (what it saves in time and wear is more than the change takes) or the block drops nothing without it;
+  // a held tool that is as good stays (a hand that dug logs, then a stone, then a log does not change three times for a tenth of a second).
+  const needed = !!block.harvestTools && !canHarvest(block, bot.heldItem) && canHarvest(block, item);
+  if (!asked && !needed && !worthSwitching(bot, block, item, { fast })) return { held: bot.heldItem?.name ?? '素手' };
+  const outcome = await guard(ctx, takeTool(bot, item, { needed: needed || !!asked }), 5000);
+  if (outcome?.value.did !== 'switched') {
+    // A change that does not come stops the dig only when the dig cannot do its work without it: the head named the tool, or the block drops nothing without it. Otherwise the block is dug with the hand as it is.
+    if (asked || (block.harvestTools && !canHarvest(block, bot.heldItem))) return { held: '', fail: stopped(bot, 'equip_failed', `${item.name} を手に持てなかった（${outcome?.value.detail ?? '時間切れ'}）`) };
+    return { held: bot.heldItem?.name ?? '素手' };
+  }
   return { held: `${item.name}${kept}` };
 }
 
@@ -408,7 +420,7 @@ async function digCells(ctx: StepContext, args: DigArgs, tally: DigTally): Promi
       stopWatching = () => clearInterval(timer);
     });
     try {
-      const digging = digBlockVerified(bot, block);
+      const digging = digBlockVerified(bot, block, undefined, { keepHeld: true });
       digging.catch(() => undefined);
       const dug = await guard(ctx, Promise.race([digging, drift]), expected * 2 + 12_000);
       stopWatching();

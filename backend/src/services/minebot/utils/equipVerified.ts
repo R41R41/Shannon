@@ -66,7 +66,17 @@ function hotbarTarget(bot: any, tool: ToolLike): number {
   return best;
 }
 
-export async function equipToHandVerified(bot: any, tool: ToolLike): Promise<EquipOutcome> {
+export interface EquipOptions {
+  /**
+   * How long the tries may take in all (ms). A change that only saves a few seconds of digging gives up when this is spent (the later tries are skipped) and the dig goes on with the hand
+   * as it is; a tool the block needs is given every try (no budget).
+   */
+  budgetMs?: number;
+}
+
+export async function equipToHandVerified(bot: any, tool: ToolLike, options: EquipOptions = {}): Promise<EquipOutcome> {
+  const startedAt = Date.now();
+  const spent = (): boolean => options.budgetMs !== undefined && Date.now() - startedAt >= options.budgetMs;
   let firstError = '';
   // A tool in the pack comes into the hand through the selected hotbar slot, and what that slot held goes to the pack: when it holds the water bucket (the clutch's, left selected after a fall), another slot is selected first.
   if (typeof tool.slot === 'number' && (tool.slot < HOTBAR_START || tool.slot >= HOTBAR_START + HOTBAR_SLOTS)) {
@@ -79,6 +89,7 @@ export async function equipToHandVerified(bot: any, tool: ToolLike): Promise<Equ
   }
   try { await bot.equip(tool, 'hand'); } catch (error: any) { firstError = error?.message ?? String(error); }
   if (await settled(bot, tool)) return { held: true, retried: false, detail: 'equip' };
+  if (spent()) return { held: false, retried: false, detail: `held=${bot.heldItem?.name ?? 'none'} (${options.budgetMs} ms の枠を使い切った${firstError ? `: equip: ${firstError}` : ''})` };
 
   // Retry once with the tool as the inventory has it now (the object passed in may be stale).
   const fresh: ToolLike = bot.inventory?.items?.().find((item: ToolLike) => item.type === tool.type) ?? tool;
@@ -91,6 +102,7 @@ export async function equipToHandVerified(bot: any, tool: ToolLike): Promise<Equ
   if (await settled(bot, tool)) {
     return { held: true, retried: true, detail: `slot ${fresh.slot ?? '?'} -> hotbar ${target - HOTBAR_START}` };
   }
+  if (spent()) return { held: false, retried: true, detail: `held=${bot.heldItem?.name ?? 'none'} (${options.budgetMs} ms の枠を使い切った)` };
 
   // Still not in the hand, the tool outside the hotbar (a full pack: the move above can leave an item on the cursor or be refused):
   // one swap click with the hotbar slot, then that slot selected. Nothing is dropped, so no tool is ever lost to it.

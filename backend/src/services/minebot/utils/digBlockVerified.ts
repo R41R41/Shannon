@@ -6,6 +6,7 @@ import { holdBlockUntilConfirmed, listenFirst } from './digConfirmation.js';
 import { holdsWater } from './waterBlocks.js';
 import { assertNoLavaRelease } from './lavaSafety.js';
 import { assertNoThreatExposure } from './exposureGuard.js';
+import { holdForDig } from './holdForDig.js';
 
 /**
  * Mineflayer's dig() predicts air locally when its dig timer expires. Its
@@ -132,16 +133,29 @@ export function slowDigStateIsPassing(bot: Pick<CustomBot, 'entity' | 'blockAt'>
  * block type. A state-only change to the same block (e.g. crop age) is not a
  * confirmed break. On missing proof, undo Mineflayer's local ghost-air write.
  */
+export interface VerifiedDigOptions {
+  /**
+   * The caller has put the tool in the hand itself and means it (a tool the head named, the bare hand): the hand is not checked. Every other caller gets the
+   * check (utils/holdForDig) right before the dig, so what a place, a meal or a reflex left in the hand is not what breaks the block.
+   */
+  keepHeld?: boolean;
+}
+
 export async function digBlockVerified(
   bot: CustomBot,
   block: Block,
   timeoutMs = 2500,
+  options: VerifiedDigOptions = {},
 ): Promise<ServerConfirmedDig> {
   // What the dig would let loose is asked before anything else (this path calls the library's dig directly).
   assertNoLavaRelease(bot as any, block);
   // The verified dig goes round the body's own `dig` (it waits for the server's word itself), so the other
   // rule every dig is held to is asked here too.
   assertNoThreatExposure(bot as any, block);
+  // 11/30: the hand is looked at last of all the guards (a dig they refuse changes nothing in it). A change that does not come never stops the dig.
+  if (!options.keepHeld) {
+    try { await holdForDig(bot, block as any); } catch (error) { if (/interrupt/iu.test(String((error as Error)?.message))) throw error; }
+  }
   const client = bot._client as unknown as PacketClient | undefined;
   if (!client?.on || !client?.removeListener) {
     throw new ServerDigUnconfirmedError(block.position, []);

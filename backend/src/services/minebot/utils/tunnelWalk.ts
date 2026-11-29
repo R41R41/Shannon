@@ -305,8 +305,8 @@ export async function digCell(bot: CustomBot, cell: Cell): Promise<boolean> {
   const block = blockOf(bot, cell);
   if (!block || block.boundingBox === 'empty') return true;
   const tool = chooseTool(block as never, bot.inventory.items() as never[], { requireHarvest: !!block.harvestTools, effects: (bot.entity as unknown as { effects?: unknown })?.effects ?? {} }) as { type: number; slot: number } | null;
-  if (tool && (bot.heldItem?.type !== tool.type || bot.heldItem?.slot !== tool.slot)) await bot.equip(tool as never, 'hand');
-  else if (!tool && block.harvestTools && !handDigForWay(block as never, bot.inventory.items() as never[])) return false;
+  // The tool is put in the hand by the verified dig itself (utils/holdForDig, checked once the dig is about to start: bot.equip alone resolved with the hand unchanged in run 14).
+  if (!tool && block.harvestTools && !handDigForWay(block as never, bot.inventory.items() as never[])) return false;
   await digBlockVerified(bot, block as never);
   return blockOf(bot, cell)?.boundingBox === 'empty';
 }
