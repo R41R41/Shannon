@@ -31,10 +31,20 @@ describe('limits: a way a few cells over is walked, a way far over is walked as 
   it('a wall that needs 6 digs with maxDig 3 (3 short): the limit is widened, the go arrives, and the line says how much', async () => {
     const wall = over(flat, box('stone', 3, 5, FLOOR, FLOOR + 6, -R - 1, R + 1));
     const sim = makeSim(wall, { items: [PICK] });
-    const outcome = await drive(sim, run(sim, { canDig: ['stone'], maxDig: 3 }));
+    const outcome = await drive(sim, run(sim, { canDig: ['stone'], maxDig: 3, routeOk: true }));
     expect(outcome.ok).toBe(true);
     expect(outcome.text).toMatch(/上限を自動で延ばした: 掘 \+\d+（3→\d+）/u);
     expect(sim.bot.dugBlocks.length).toBeGreaterThan(3);
+  });
+
+  it('the same wall for a go the body calls inside another action (no routeOk): its small limit is its own, and is not widened', async () => {
+    const wall = over(flat, box('stone', 3, 5, FLOOR, FLOOR + 6, -R - 1, R + 1));
+    const sim = makeSim(wall, { items: [PICK] });
+    const outcome = await drive(sim, run(sim, { canDig: ['stone'], maxDig: 3 }));
+    expect(outcome.ok).toBe(false);
+    expect(outcome.reason).toBe('limit_dig');
+    expect(outcome.text).not.toContain('上限を自動で延ばした');
+    expect(sim.bot.dugBlocks.length).toBeLessThanOrEqual(3);
   });
 
   it('a wall of 21 columns with maxDig 3: not widened (far over), the body walks up to the wall and the limit_dig line says so', async () => {

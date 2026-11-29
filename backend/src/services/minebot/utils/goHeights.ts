@@ -40,14 +40,14 @@ export function pickNearbyStand(opts: { nearY: number; stands: (y: number) => bo
   return null;
 }
 
-/** The words for a height that was filled in (said first in a go's line); a height far from the body's own says how far. */
+/** The words for a height that was filled in (said first in a go's line, so short: about 20 characters, 40 at most); a height far from the body's own says how far. */
 export function filledHeightWords(x: number, z: number, y: number, nearY: number, how: string): string {
-  const far = Math.abs(y - nearY) >= FAR_HEIGHT_SAY_M ? `（今の高さより ${Math.abs(y - nearY)} ブロック${y > nearY ? '上' : '下'}）` : '';
-  const why = how === 'fortress' ? '（要塞の通路の床）' : how === 'surface' ? '（立てる所が近くに無いので地表の高さ）' : how === 'here' ? '（その列が読めないので今の高さ）' : '';
+  const far = Math.abs(y - nearY) >= FAR_HEIGHT_SAY_M ? `（今より ${Math.abs(y - nearY)} ${y > nearY ? '上' : '下'}）` : '';
+  const why = how === 'fortress' ? '（要塞の床）' : how === 'surface' ? '（地表）' : how === 'here' ? '（列が読めず今の高さ）' : '';
   return `(${x},${z}) の高さは y=${y} に補った${why}${far}`;
 }
 
 /** The words for a place whose height was left open: the go ends within `AROUND_XZ_M` of it. */
 export function openHeightWords(x: number, z: number): string {
-  return `(${x},${z}) は今の高さの上下 ${STAND_NEAR_M} ブロック以内に立てる所が無いので、高さを決めず ${AROUND_XZ_M} ブロック以内（横の距離）まで進む`;
+  return `(${x},${z}) は上下 ${STAND_NEAR_M} 以内に立てる所が無く、高さは決めず横 ${AROUND_XZ_M} 以内まで進む`;
 }

@@ -29,10 +29,10 @@ describe('pickNearbyStand: a height within reach of the body, never at the roof'
   });
   it('says the height filled in first, with how far from the body when 8 or more, and the open one in plain words', () => {
     expect(filledHeightWords(5, 0, 64, 64, 'stand')).toBe('(5,0) の高さは y=64 に補った');
-    expect(filledHeightWords(5, 0, 75, 64, 'fortress')).toBe('(5,0) の高さは y=75 に補った（要塞の通路の床）（今の高さより 11 ブロック上）');
-    expect(filledHeightWords(5, 0, 50, 64, 'stand')).toContain('今の高さより 14 ブロック下');
-    expect(filledHeightWords(5, 0, 71, 64, 'stand')).not.toContain('今の高さより');
-    expect(openHeightWords(5, 0)).toContain('高さを決めず 5 ブロック以内');
+    expect(filledHeightWords(5, 0, 75, 64, 'fortress')).toBe('(5,0) の高さは y=75 に補った（要塞の床）（今より 11 上）');
+    expect(filledHeightWords(5, 0, 50, 64, 'stand')).toContain('今より 14 下');
+    expect(filledHeightWords(5, 0, 71, 64, 'stand')).not.toContain('今より');
+    expect(openHeightWords(5, 0)).toContain('高さは決めず横 5 以内まで進む');
   });
 });
 

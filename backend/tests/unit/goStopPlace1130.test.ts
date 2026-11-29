@@ -79,7 +79,7 @@ describe('a dig limit in a wall', () => {
     const sim = makeSim(wall, { items: [PICK] });
     const reached: number[] = [];
     for (let call = 0; call < 3; call++) {
-      const outcome = await drive(sim, run(sim, { canDig: ['stone'], maxDig: 3 }, { x: 36, y: FLOOR, z: 0 }));
+      const outcome = await drive(sim, run(sim, { canDig: ['stone'], maxDig: 8 }, { x: 36, y: FLOOR, z: 0 }));
       reached.push(sim.bot.entity.position.x);
       if (outcome.ok) break;
       expect(outcome.reason).toBe('limit_dig');

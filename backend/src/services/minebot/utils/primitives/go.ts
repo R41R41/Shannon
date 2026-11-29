@@ -218,6 +218,8 @@ export interface GoArgs {
   routeOk?: boolean;
   /** 11/30: the height under which a walk is going down a cave (a far route's leg sets it; a tip of the way lower than this is not the way). */
   floorY?: number;
+  /** 11/30: words go() puts before the line of this go's stop (the heights it filled in); the stop's line keeps its reason and hint within the 160 that are left. Internal. */
+  leadWords?: string;
 }
 
 export const GO_DEFAULTS = { range: 0.5, maxDrop: 3, seconds: 60, maxDig: 40, maxPlace: 24 } as const;
@@ -1462,26 +1464,43 @@ export async function go(ctx: StepContext, input: Omit<GoArgs, 'goals'> & { goal
         const leg = besidePortals(ctx.bot, { ...moved, goals: filled.goals }).args;
         return goOnce(ctx, { ...leg, range: 3, seconds, waterOk: true, floorY: cell.floorY ?? undefined });
       });
-      if (far?.stopped) return { ...far.stopped, text: `遠くへの道の途中（残り ${far.summary.remainingM}m）で止まった。${far.stopped.text}` };
+      if (far?.stopped) {
+        // The stop's own line stays first (the head reads "go 止まった <code>" at its start); where the trip was is added after it when the 160 of the line have room.
+        const where = `遠くへの道の途中（残り ${far.summary.remainingM}m）`;
+        return far.stopped.text.length + 1 + where.length <= 160 ? { ...far.stopped, text: `${far.stopped.text}。${where}` } : far.stopped;
+      }
     }
     if (far && far.summary.reason === 'act_time') {
       // The act's time is spent: another go from here would only start a search it has no time to walk. The line says where it is and that the same go goes on from here.
-      return { ok: false, reason: 'timeout', text: far.text, ...(feetCell(ctx.bot) ? { at: feetCell(ctx.bot)! } : {}) };
+      const here = feetCell(ctx.bot);
+      const line = `go 止まった timeout: ${heights?.said ? `${heights.said}。` : ''}${far.text}`;
+      return { ok: false, reason: 'timeout', text: here && line.length + 1 + cellText(here).length <= 160 ? `${line} ${cellText(here)}` : line, ...(here ? { at: here } : {}) };
     }
     // 11/29: a long stretch of water on the way (the sea, a big lake) is rowed across in a boat by the server-side MOD; the walk below goes on from the far shore.
     // A line with no long water, no wood for a boat, or a server without the MOD: as before (the boat part says nothing, or one sentence). The far route does its own boat legs.
     if (!far && goal && !big) boat = await crossByBoat(ctx, goal, cell => goOnce(ctx, { ...moved, goals: [cell], range: 2, seconds: Math.min(moved.seconds ?? GO_DEFAULTS.seconds, 30) }));
-    outcome = await goOnce(ctx, moved);
+    outcome = await goOnce(ctx, heights?.said ? { ...moved, leadWords: heights.said } : moved);
   } catch (error) {
     // 11/30: cut from outside (a reflex, the command's end, a lost connection) inside the far route or the boat part: no key held, no goal kept for the next hand.
     letGo(ctx.bot);
     throw error;
   } finally { unhookSprintSwim(); }
   if (outcome.ok) noteRouteStops(ctx.bot, startedAt, outcome);
-  // 11/30: the heights filled in come first (the head reads the start of a line; a height 40 cells off was cut away at the end of a long stop's line).
-  // A far route that did not get there says so first (the head reads the start of a line); one that did says it after the go's own words.
-  const farFirst = far && !far.arrived ? far.text : '';
-  let text = [heights?.said, farFirst, outcome.text, far?.arrived ? far.text : '', boat?.said, takeSprintSwimWords(actionHost), takeFlowFloorWords(actionHost), said].filter(Boolean).join('。');
+  // The heights filled in come first (the head reads the start of a line; a height 40 cells off was cut away at the end of a long stop's line). A stop's line keeps its reason and hint (the heights'
+  // words are given to it as `leadWords`); a far route that did not get there says so before a go that arrived, and after the words of a go that stopped, where the 160 of the line have room.
+  const rest = [takeSprintSwimWords(actionHost), takeFlowFloorWords(actionHost), said];
+  let text: string;
+  if (outcome.ok) {
+    text = [heights?.said, far && !far.arrived ? far.text : '', outcome.text, far?.arrived ? far.text : '', boat?.said, ...rest].filter(Boolean).join('。');
+  } else {
+    text = [heights?.said, outcome.text].filter(Boolean).join('。');
+    for (const extra of [far?.text, boat?.said, ...rest]) if (extra && text.length + 1 + extra.length <= 160) text += `。${extra}`;
+  }
+  // A place given without a height that has none within reach is ended within a few metres across, at whatever height the body is: said, so "arrived" is read with it (the review).
+  if (outcome.ok && heights?.goals.some(place => (place as AroundCell).around)) {
+    const here = feetCell(ctx.bot);
+    if (here) text += `。高さは決めなかったので y=${here.y} で止まった`;
+  }
   if (big && outcome.ok) {
     const landed = feetCell(ctx.bot);
     if (startedAt && landed && startedAt.y - landed.y > BIG_DROP_PLAIN_MAX) text += `。着水で止まる見込みで降りた（落差 ${startedAt.y - landed.y}・体力 ${Math.round(health * 10) / 10}→${Math.round((ctx.bot.health ?? 0) * 10) / 10}）`;
@@ -1804,6 +1823,8 @@ export async function goWalk(ctx: StepContext, args: GoArgs): Promise<StepOutcom
   /** The limits as the go was given them, and how much of each the body has widened (budgetOf). */
   const original = { dig: limits.maxDig, place: limits.maxPlace };
   const stretched = { dig: 0, place: 0 };
+  /** 11/30 (the review): a limit is widened for the head's own go (act.ts marks it `routeOk`), not for the go the body calls inside another action with a small limit of its own (a pickup's ledger, a mine's budget). */
+  const stretchOk = args.routeOk === true;
   /** Water behind a cell the route digs is sealed first (wetWall): how many faces held and how many were left, said in the result. */
   const wet = { sealed: 0, left: 0 };
   const start = feetCell(bot)!;
@@ -1864,6 +1885,8 @@ export async function goWalk(ctx: StepContext, args: GoArgs): Promise<StepOutcom
   const fail = (code: string, reason: string, hint: string): StepOutcome => {
     const at = feetCell(bot) ?? start;
     const head = `go 止まった ${code}: `;
+    // 11/30: what the go put before this line (the heights it filled in) takes its room of the 160 first, so the reason and the next thing to do are cut, not the line's start.
+    const cap = 160 - (args.leadWords ? args.leadWords.length + 1 : 0);
     // S2 lab (a Nether walk of 244 m on 64 stones, 63 of them laid in the leg before): the stop said "not_loaded" while the real reason was the stones being gone.
     // When the go laid blocks and the pack holds none of the kinds it was given to lay, the stop says so (whatever else it says), so the head fetches more.
     const spent = place.held.length > 0 && state.placed > 0 && code !== 'limit_place' && code !== 'no_blocks' && place.held.every(name => inventoryCount(bot, name) === 0);
@@ -1879,24 +1902,24 @@ export async function goWalk(ctx: StepContext, args: GoArgs): Promise<StepOutcom
     const advice = spent && (code === 'not_loaded' || code === 'dead_end') ? noBlocksHint(gather) : perch ? (perchOnly || !hint ? perch : `${perch}。${hint}`) : hint;
     const full = packNote();
     const fixed = ` ${tail()}${doused ? `。火を ${doused} 個消した` : ''}${full ? `。${full}` : ''}`;
-    // The contract's line: the code, the reason, where and the counts, then the hint; what does not fit of the 160 is cut from the back (the hint first).
-    const room = 160 - head.length - fixed.length;
+    // The contract's line: the code, the reason, where and the counts, then the hint; what does not fit of the cap is cut from the back (the hint first).
+    const room = cap - head.length - fixed.length;
     const withHint = advice ? `。${advice}` : '';
     // With the blocks used up the advice is what moves the head on, so the reason is cut to keep it (the line names the used-up blocks first, so only the reason's tail goes).
     // On a perch the way down goes before the counts (what the act cuts from the back is then the counts, not the way down).
-    const plain = perch && why.length + withHint.length > room ? clip(`${head}${clip(why, 48)}${withHint}${fixed}`, 160)
+    const plain = perch && why.length + withHint.length > room ? clip(`${head}${clip(why, 48)}${withHint}${fixed}`, cap)
       : why.length + withHint.length <= room ? `${head}${why}${fixed}${withHint}`
       : spent && room - withHint.length >= 24 ? `${head}${clip(why, room - withHint.length)}${fixed}${withHint}`
         : `${head}${clip(why, Math.max(24, room))}${fixed}`;
     // 1113 N6: a refusal about the place (no_floor, dead_end) ends with where the body could stand nearby. It never costs the reason or the hint: it is added when the line still fits the
-    // 160, in the second place with the counts of the way (道 n 歩…) left out for it (the cell stays; the counts are in the result's work), in the third (a hint the line had no room for anyway) in place of that hint, and else not said.
+    // cap, in the second place with the counts of the way (道 n 歩…) left out for it (the cell stays; the counts are in the result's work), in the third (a hint the line had no room for anyway) in place of that hint, and else not said.
     const stand = code === 'no_floor' || code === 'dead_end' ? standNearestWords(bot, aims[0] ?? cells[0]) : '';
     const standTail = stand && !why.includes('立てる最寄り') ? `。${stand}` : '';
     const shortFixed = ` ${cellText(feetCell(bot) ?? start)}${doused ? `。火を ${doused} 個消した` : ''}${full ? `。${full}` : ''}`;
     const text = !standTail ? plain
-      : plain.length + standTail.length <= 160 ? `${plain}${standTail}`
-        : !perch && head.length + why.length + shortFixed.length + withHint.length + standTail.length <= 160 ? `${head}${why}${shortFixed}${withHint}${standTail}`
-          : !perch && withHint && !plain.includes(withHint) && head.length + why.length + shortFixed.length + standTail.length <= 160 ? `${head}${why}${shortFixed}${standTail}`
+      : plain.length + standTail.length <= cap ? `${plain}${standTail}`
+        : !perch && head.length + why.length + shortFixed.length + withHint.length + standTail.length <= cap ? `${head}${why}${shortFixed}${withHint}${standTail}`
+          : !perch && withHint && !plain.includes(withHint) && head.length + why.length + shortFixed.length + standTail.length <= cap ? `${head}${why}${shortFixed}${standTail}`
             : plain;
     return { ...stopped(bot, code, text, at, start), progress: progressNow(), data: { work: { dug: state.dug, placed: state.placed, steps: state.steps, redraws: state.redraws } } };
   };
@@ -1949,11 +1972,18 @@ export async function goWalk(ctx: StepContext, args: GoArgs): Promise<StepOutcom
     if (!roof && AIR.test(nameAt(bot, cell.x, cell.y, cell.z) ?? '') && AIR.test(nameAt(bot, cell.x, cell.y + 1, cell.z) ?? '')) {
       let depth = 0;
       while (depth < NEAR_FAR_SNAP_M && AIR.test(nameAt(bot, cell.x, cell.y - depth - 1, cell.z) ?? '')) depth++;
-      air = depth >= (place.held.length > 0 ? 8 : AIR_LAY_DROP);
+      // 11/30 (the review): with blocks to lay a place in the air is a stair or a pillar the search builds (to a tower's top too, and the End's): it is not moved; with none (or on the way up
+      // being short of them) it is moved to the nearest stand. The End's place is never moved.
+      air = place.held.length === 0 && !isEnd(bot) && depth >= AIR_LAY_DROP;
     }
     if (!roof && !air) return;
-    const near = standNearest(bot, cell, NEAR_FAR_SNAP_M);
-    if (!near) return;
+    // The Nether's roof from bedrock up (y 127 and over) has a floor under the feet and air over the head: no place there is a stand to be moved to.
+    const near = standNearest(bot, cell, NEAR_FAR_SNAP_M, (_x, y) => !isNether(bot) || y < NETHER_ROOF_Y);
+    if (!near) {
+      // None to move to: for a place over the roof only the x and z are asked for (within AROUND_XZ_M), not a cell the search cannot end in.
+      if (roof) { snapped.push(`${cellText(cell)}→高さは決めず横 ${AROUND_XZ_M} 以内（ネザーの天井の上）`); cells[i] = { ...cell, y: NETHER_ROOF_Y - 1, around: AROUND_XZ_M } as AroundCell; }
+      return;
+    }
     snapped.push(`${cellText(cell)}→${cellText(near.cell)}${roof ? '（ネザーの天井の上）' : '（宙）'}`);
     cells[i] = near.cell;
   });
@@ -2337,12 +2367,12 @@ export async function goWalk(ctx: StepContext, args: GoArgs): Promise<StepOutcom
     // 11/30: a way only a few cells over a limit (8 or fewer, or a quarter of the limit) is walked, the limit widened here and said in the line (the 11/29 shoot: 11 of 13 readable shortfalls were that small).
     // Only a way that is complete counts: a part of a way (a search that ran out) is over the limit by less than the whole of it, and widening for each part walks a wall's whole depth.
     const digShort = state.dug + digs - limits.maxDig;
-    if (complete && digShort > 0) {
+    if (complete && stretchOk && digShort > 0) {
       const by = stretchBy(digShort, original.dig, stretched.dig);
       if (by > 0) { limits.maxDig += by; stretched.dig += by; blackBoxOf(host)?.note('limit_stretched', { kind: 'dig', by, now: limits.maxDig }); }
     }
     const placeShort = state.placed + places - limits.maxPlace;
-    if (complete && placeShort > 0) {
+    if (complete && stretchOk && placeShort > 0) {
       const by = stretchBy(placeShort, original.place, stretched.place);
       if (by > 0) { limits.maxPlace += by; stretched.place += by; blackBoxOf(host)?.note('limit_stretched', { kind: 'place', by, now: limits.maxPlace }); }
     }
@@ -3041,7 +3071,7 @@ export async function goWalk(ctx: StepContext, args: GoArgs): Promise<StepOutcom
         }
         // 11/30 (q521: the standard search solved in 1.73 s what this one cut at 1.5 s, and the body stood 3.2 s): when nothing above moved the body, the walk is handed once to the standard search
         // (it gives up by itself when the body stands 3 s with no route); the way is checked against the limits as it is given (watchRoute).
-        if (!unloaded && !handedOver.has(`${keyOf(aim)}|${feetCell(bot) ? keyOf(feetCell(bot)!) : ''}`) && !(isEnd(bot) && endDragonOf(bot))) {
+        if (!unloaded && timeLeft() > 500 && !handedOver.has(`${keyOf(aim)}|${feetCell(bot) ? keyOf(feetCell(bot)!) : ''}`) && !(isEnd(bot) && endDragonOf(bot))) {
           handedOver.add(`${keyOf(aim)}|${feetCell(bot) ? keyOf(feetCell(bot)!) : ''}`);
           const routesBefore = routesSeen, was = bot.entity.position.clone();
           const walked = await timed('walkMs', () => goWith(ctx, legGoal, timeLeft(), notes, { stuckMs: GO_STUCK_MS, busy, onRoute: watchRoute, onGround: true }));
