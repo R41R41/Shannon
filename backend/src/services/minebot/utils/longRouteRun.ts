@@ -58,7 +58,6 @@ export class RouteRun {
   private now: () => number;
   private replanM: number;
   private goal = { x: 0, z: 0, y: null as number | null };
-  private start = { x: 0, z: 0 };
   private plan: RoutePlan | null = null;
   private idx = 0;
   private sinceReplanM = 0;
@@ -87,7 +86,6 @@ export class RouteRun {
 
   /** Draws the first way from `from` to `goal`. A trip cut earlier for the same place (`carry`) goes on with its clock and what it learned. */
   async begin(from: { x: number; z: number }, goal: { x: number; z: number; y?: number | null }, carry?: Carry | null): Promise<RoutePlan> {
-    this.start = { x: from.x, z: from.z };
     this.goal = { x: goal.x, z: goal.z, y: typeof goal.y === 'number' ? goal.y : null };
     this.startedAt = this.now();
     if (carry && carry.goalCell === goalKey(goal) && this.startedAt - carry.at < CARRY_MS) {

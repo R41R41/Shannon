@@ -103,17 +103,13 @@ export class RouteSearch {
   private heap = new Heap();
   private expanded = 0; private slices = 0; private ms = 0;
   private startId: number; private goalId: number;
-  private goalCell: { cx: number; cz: number };
-  private startCell: { cx: number; cz: number };
   private found = -1; private finished = false; private bestH = Infinity; private bestSt = -1;
   private vmax: number;
   private goalNote: string | undefined;
   private horizon: boolean;
   private goalY: number | null;
 
-  private map: CoarseMap;
   constructor(map: CoarseMap, start: { x: number; z: number }, goal: { x: number; z: number; y?: number | null }, params: Partial<RouteParams> = {}) {
-    this.map = map;
     const p = this.params = { ...ROUTE_DEFAULTS, ...params };
     let gx = goal.x, gz = goal.z;
     const total = Math.hypot(gx - start.x, gz - start.z);
@@ -121,7 +117,6 @@ export class RouteSearch {
     if (this.horizon) { gx = start.x + ((gx - start.x) / total) * p.horizonM; gz = start.z + ((gz - start.z) / total) * p.horizonM; }
     this.goalY = this.horizon ? null : (typeof goal.y === 'number' ? goal.y : null);
     const sc = { cx: Math.floor(start.x / CELL), cz: Math.floor(start.z / CELL) }, gc = { cx: Math.floor(gx / CELL), cz: Math.floor(gz / CELL) };
-    this.startCell = sc; this.goalCell = gc;
     const cx0 = Math.min(sc.cx, gc.cx) - p.marginCells, cz0 = Math.min(sc.cz, gc.cz) - p.marginCells;
     const w = Math.abs(sc.cx - gc.cx) + 1 + 2 * p.marginCells, h = Math.abs(sc.cz - gc.cz) + 1 + 2 * p.marginCells;
     this.win = map.window(cx0, cz0, w, h);
