@@ -6,7 +6,7 @@ import { drop } from './body.js';
  * wither skull lay on the floor at 16:52, a warped nylium at 17:01). Before, the planner threw things away by hand, 14 drop hands and 33 s.
  *
  * What may be thrown is a list (never "everything but a list of keeps"): scraps, soil and rock that is not the scaffold, netherrack, and the
- * scaffold (cobblestone, cobbled deepslate) above what a Nether trip uses (about 90 a trip in the shoot, so 100 stay). A blaze rod, a pearl, an eye,
+ * scaffold (cobblestone, cobbled deepslate) above what a Nether trip uses (about 90 a trip in the shoot, so 100 stay), and gravel last (flint for arrows). A blaze rod, a pearl, an eye,
  * a bed, food, a tool, armour, ore, a table are not in the list and are never thrown. Whole slots go first from the smallest heap, so one or two
  * slots are freed with the fewest items.
  */
@@ -47,7 +47,7 @@ export function planRoom(stacks: RoomStack[], facts: RoomPlanFacts, forItem?: st
     out.push({ item, count });
   };
   const names = (test: (name: string) => boolean) => [...held.keys()].filter(test).sort((a, b) => (held.get(a) ?? 0) - (held.get(b) ?? 0));
-  for (const group of [names(name => SCRAPS.test(name)), names(name => ROCK.has(name)), names(name => name === 'netherrack'), names(name => name === 'gravel')]) {
+  for (const group of [names(name => SCRAPS.test(name)), names(name => ROCK.has(name)), names(name => name === 'netherrack')]) {
     for (const item of group) { if (freed >= facts.slots) break; take(item, held.get(item) ?? 0); }
     if (freed >= facts.slots) break;
   }
@@ -63,6 +63,8 @@ export function planRoom(stacks: RoomStack[], facts: RoomPlanFacts, forItem?: st
       spare -= count;
     }
   }
+  // Gravel last: the flint for arrows comes out of it.
+  for (const item of names(name => name === 'gravel')) { if (freed >= facts.slots) break; take(item, held.get(item) ?? 0); }
   return freed >= 1 ? out : [];
 }
 

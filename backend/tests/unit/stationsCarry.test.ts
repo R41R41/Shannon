@@ -23,10 +23,11 @@ const facts = (over: Partial<StationFacts> = {}, block = 'furnace'): StationFact
 });
 
 describe('judgeStation: what stays and what is taken', () => {
-  it('a furnace left behind (target past the leave distance) is taken with a pickaxe; a crafting table is taken only past 24 m and when it cannot be made again cheaply (11/30)', () => {
+  it('a furnace left behind (target past the leave distance) is taken with a pickaxe; a crafting table only when it cannot be made again cheaply (11/30)', () => {
     expect(judgeStation(facts())).toEqual({ do: 'take' });
-    // 15 m from a table: the work goes on there (make walks 16 m to a table), left standing and kept.
-    expect(judgeStation(facts({}, 'crafting_table'))).toMatchObject({ do: 'keep', why: 'near', forget: false });
+    // A hand 15 m off: with no wood for another it is taken now, while the body is beside it; with wood and trees near the work goes on there, left standing and kept.
+    expect(judgeStation(facts({}, 'crafting_table'))).toEqual({ do: 'take' });
+    expect(judgeStation(facts({ woodEquivalent: 12, logsNear: 30 }, 'crafting_table'))).toMatchObject({ do: 'keep', why: 'near', forget: false });
     const far = { targets: [cell(10 + TABLE_LEAVE_M + 5, 64, 8)] };
     // No wood to make another: taken. Plenty of wood and trees near on the surface: left and forgotten (a new table is a log and 2 s).
     expect(judgeStation(facts({ ...far, woodEquivalent: 2, logsNear: 30 }, 'crafting_table'))).toEqual({ do: 'take' });
@@ -108,17 +109,17 @@ describe('the stations a body set down, through the act', () => {
     expect(stationsOf(g.bot)).toHaveLength(1);
   }, 60_000);
 
-  it('a crafting table is taken by a far go when the body has no wood to make another (11/30), and left standing by a go within 24 m', async () => {
+  it('a crafting table the body cannot make again is left standing by a go within 10 m, and taken by the first go past that (20 m here), not only by one past 24 m (11/30)', async () => {
     const g = open();
     g.give('crafting_table', 1);
     const put = await place(stepContext(g.bot), { block: 'crafting_table', at: [cell(10, 64, 8)] });
     expect(put.ok, put.text).toBe(true);
     expect(stationsOf(g.bot)).toHaveLength(1);
-    const stay = parse(await runAct(g.bot, ACT_HANDS.parse([{ do: 'go', to: { x: 30, y: 64, z: 8 } }])));
+    const stay = parse(await runAct(g.bot, ACT_HANDS.parse([{ do: 'go', to: { x: 17, y: 64, z: 8 } }])));
     expect(stay.lines[0].line).not.toContain('拾って持った');
     expect(g.nameAt(10, 64, 8)).toBe('crafting_table');
     g.bot.entity.position = new Vec3(9.5, 64, 9.5);
-    const taken = parse(await runAct(g.bot, ACT_HANDS.parse([{ do: 'go', to: { x: 40, y: 64, z: 8 } }])));
+    const taken = parse(await runAct(g.bot, ACT_HANDS.parse([{ do: 'go', to: { x: 30, y: 64, z: 8 } }])));
     expect(taken.lines[0].line).toContain('拾って持った');
     expect(g.nameAt(10, 64, 8)).toBe('air');
     expect(g.countOf('crafting_table')).toBe(1);

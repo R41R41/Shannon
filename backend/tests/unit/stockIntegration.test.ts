@@ -126,6 +126,18 @@ describe('before the body walks off a table: a spare stone pickaxe, then the tab
     expect(g.countOf('crafting_table')).toBe(1);
   }, 90_000);
 
+  it('with only the carried table and no pickaxe, a go 11 m off makes the spares and has the table in the pack again', async () => {
+    const g = open();
+    g.give('crafting_table', 1); g.give('cobblestone', 10); g.give('oak_planks', 2);
+    g.bot.entity.position = new Vec3(9.5, 64, 9.5);
+    const act = parse(await runAct(g.bot, ACT_HANDS.parse([{ do: 'go', to: { x: 20, y: 64, z: 9 } }])));
+    const line: string = act.lines[0].line;
+    expect(line).toContain('石のツルハシを 2 本まで作った');
+    expect(g.countOf('stone_pickaxe')).toBe(2);
+    expect(line).toContain('拾って持った');
+    expect(g.countOf('crafting_table')).toBe(1);
+  }, 90_000);
+
   it('with the materials short for even one, nothing is made and the table is still taken', async () => {
     const g = open();
     g.give('crafting_table', 1); g.give('cobblestone', 2); g.give('oak_planks', 2);

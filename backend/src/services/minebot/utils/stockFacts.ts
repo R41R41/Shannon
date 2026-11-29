@@ -17,7 +17,7 @@ export const SPARE_STONE_PICKAXES = 2;
 /** Blocks that make a stone pickaxe (the head and the tool's recipe takes any of these). */
 export const STONE_TOOL_BLOCKS = ['cobblestone', 'cobbled_deepslate', 'blackstone'];
 
-const LOG = /_(log|stem)$/u;
+const LOG = /_log$|(?:crimson|warped)_stem$/u;
 const STRIPPED_OR_WOOD = /_(wood|hyphae)$/u;
 const PLANKS = /_planks$/u;
 const TIERS = ['wooden', 'stone', 'golden', 'iron', 'diamond', 'netherite'] as const;

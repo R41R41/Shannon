@@ -6,7 +6,7 @@ import { pickaxeCount, spareDueOf, spareKit, stockFacts, woodCount, STONE_PICKAX
 import { isLowValue, planRoom, SCAFFOLD_KEEP } from '../../src/services/minebot/utils/primitives/packRoom.js';
 import { ingotCounts, planFurnaceTake, smeltsTo, FURNACE_WAIT_S } from '../../src/services/minebot/utils/primitives/makeFurnace.js';
 import { heldCount, wornCount } from '../../src/services/minebot/utils/primitives/wornArmour.js';
-import { judgeStation, tableWantedBack, MAX_SKIPS, TABLE_LEAVE_M, TABLE_LOGS_NEAR, TABLE_WOOD_ENOUGH, type StationFacts } from '../../src/services/minebot/utils/primitives/stations.js';
+import { judgeStation, tableWantedBack, LEAVE_M, MAX_SKIPS, TABLE_LEAVE_M, TABLE_LOGS_NEAR, TABLE_WOOD_ENOUGH, type StationFacts } from '../../src/services/minebot/utils/primitives/stations.js';
 import { noteStation, peopleNear, peopleUsing, stationsOf, PEOPLE_MS } from '../../src/services/minebot/utils/primitives/stationLedger.js';
 
 // The 11/29 shoot (the stock owner, 11/30): 14 crafting tables made and none taken back, three trips into the Nether with 0 to 4 logs and no table, the iron pickaxe
@@ -25,6 +25,8 @@ describe('wood is counted in logs, the Nether stems too (the head leaves them ou
   it('log or stem 1, four planks 1, eight sticks 1', () => {
     const wood = woodCount([stack('oak_log', 2), stack('crimson_stem', 1), stack('warped_stem', 1), stack('birch_planks', 8), stack('stick', 4)]);
     expect(wood).toMatchObject({ logs: 4, planks: 8, sticks: 4, equivalent: 6.5 });
+    // A mushroom stem makes no planks.
+    expect(woodCount([stack('mushroom_stem', 5), stack('stripped_oak_log', 1)])).toMatchObject({ logs: 1, equivalent: 1 });
   });
 });
 
@@ -84,19 +86,46 @@ describe('a table left behind: taken when the body leaves for good and has no wo
     expect(tableWantedBack(base({ logsNear: TABLE_LOGS_NEAR }))).toBe(false);
   });
 
-  it('judged in order: named, near (24 m), a later use, plenty (forgotten), far from the body, people, enemy, health or air, a full pack', () => {
+  it('judged in order: named, near (10 m when wanted back, else 24 m), a later use, plenty (forgotten), far from the body (kept), people, enemy, health or air, a full pack', () => {
     expect(judgeStation(base({ nether: true, targets: [cell(10, 64, 8)] }))).toMatchObject({ why: 'named' });
-    expect(judgeStation(base({ nether: true, targets: [cell(10 + TABLE_LEAVE_M, 64, 8)] }))).toMatchObject({ why: 'near', forget: false });
+    expect(judgeStation(base({ nether: true, targets: [cell(10 + LEAVE_M, 64, 8)] }))).toMatchObject({ why: 'near', forget: false });
+    expect(judgeStation(base({ targets: [cell(10 + TABLE_LEAVE_M, 64, 8)] }))).toMatchObject({ why: 'near', forget: false });
     expect(judgeStation(base({ nether: true, laterUsesTable: true }))).toMatchObject({ why: 'later_use', forget: false });
     expect(judgeStation(base())).toMatchObject({ why: 'recraft', forget: true });
-    expect(judgeStation(base({ nether: true, fromBody: 9 }))).toMatchObject({ why: 'far', forget: true });
+    expect(judgeStation(base({ nether: true, fromBody: 9 }))).toEqual({ do: 'keep', why: 'far', forget: false });
     expect(judgeStation(base({ nether: true, peopleUsing: true }))).toMatchObject({ why: 'people', forget: false, defer: true });
-    expect(judgeStation(base({ nether: true, hostileNear: true }))).toMatchObject({ why: 'hostile', forget: false, defer: true });
-    expect(judgeStation(base({ nether: true, lowHealth: true }))).toMatchObject({ why: 'unsafe', defer: true });
-    expect(judgeStation(base({ nether: true, inLiquidOrAir: true }))).toMatchObject({ why: 'unsafe', defer: true });
+    // A passing danger never makes the body forget the table (defer counts toward forgetting).
+    for (const [over, why] of [[{ hostileNear: true }, 'hostile'], [{ lowHealth: true }, 'unsafe'], [{ inLiquidOrAir: true }, 'unsafe']] as const) {
+      const verdict = judgeStation(base({ nether: true, ...over }));
+      expect(verdict).toMatchObject({ do: 'keep', why, forget: false });
+      expect(verdict).not.toHaveProperty('defer');
+    }
     expect(judgeStation(base({ nether: true }))).toEqual({ do: 'take' });
     expect(judgeStation(base({ nether: true, packFull: true }))).toEqual({ do: 'take', room: true });
     expect(MAX_SKIPS).toBe(2);
+  });
+
+  it('is not lost by a walk in two legs: the first leg past 10 m takes it, and one that is already out of reach is not forgotten (the review of 11/30)', () => {
+    expect(judgeStation(base({ nether: true, fromBody: 2, targets: [cell(10 + 15, 64, 8)] }))).toEqual({ do: 'take' });
+    expect(judgeStation(base({ nether: true, fromBody: 15, targets: [cell(10 + 40, 64, 8)] }))).toEqual({ do: 'keep', why: 'far', forget: false });
+  });
+
+  it('through a gate beside the table it is taken, whatever a later hand makes', () => {
+    expect(judgeStation(base({ gate: true, targets: [cell(10 + 4, 64, 8)] }))).toEqual({ do: 'take' });
+    expect(judgeStation(base({ gate: true, laterUsesTable: true, targets: [cell(10 + 4, 64, 8)] }))).toEqual({ do: 'take' });
+  });
+
+  it('put down only for a spare pickaxe, it is taken again near or far and with wood on hand; a later hand that makes still keeps it, an enemy too', () => {
+    expect(judgeStation(base({ justPlaced: true, targets: [cell(10 + 9, 64, 8)] }))).toEqual({ do: 'take' });
+    expect(judgeStation(base({ justPlaced: true }))).toEqual({ do: 'take' });
+    expect(judgeStation(base({ justPlaced: true, laterUsesTable: true }))).toMatchObject({ why: 'later_use', forget: false });
+    expect(judgeStation(base({ justPlaced: true, hostileNear: true }))).toMatchObject({ why: 'hostile', forget: false });
+  });
+
+  it('a furnace beside an enemy is kept for later, not counted toward forgetting (as before 11/30)', () => {
+    const furnace = base({ station: { block: 'furnace', x: 10, y: 64, z: 8, dim: 'overworld', life: null, told: false }, targets: [cell(40, 64, 8)], hostileNear: true });
+    expect(judgeStation(furnace)).toMatchObject({ why: 'hostile', forget: false });
+    expect(judgeStation(furnace)).not.toHaveProperty('defer');
   });
 
   it('a furnace someone is using is left, with the batch and the pickaxe rules as before', () => {
@@ -137,6 +166,9 @@ describe('packRoom: one slot of the lowest value, never a rod, a pearl, a bed or
     expect(planRoom([...held, stack('cobblestone', 100)], { slots: 1, scaffoldKeep: SCAFFOLD_KEEP })).toEqual([]);
     expect(planRoom([...held, stack('cobblestone', 136)], { slots: 1, scaffoldKeep: SCAFFOLD_KEEP })).toEqual([{ item: 'cobblestone', count: 8 }]);
     expect(planRoom([stack('blaze_rod', 3), stack('wither_skeleton_skull', 1), stack('iron_boots', 1)], { slots: 1, scaffoldKeep: SCAFFOLD_KEEP })).toEqual([]);
+    // Gravel (the flint for arrows) goes only when nothing else on the list can.
+    expect(planRoom([stack('gravel', 20), stack('cobblestone', 136)], { slots: 1, scaffoldKeep: SCAFFOLD_KEEP })).toEqual([{ item: 'cobblestone', count: 8 }]);
+    expect(planRoom([stack('gravel', 20), stack('cobblestone', 100)], { slots: 1, scaffoldKeep: SCAFFOLD_KEEP })).toEqual([{ item: 'gravel', count: 20 }]);
   });
 
   it('never throws the thing being made room for; a drop of scrap is not worth the room', () => {
