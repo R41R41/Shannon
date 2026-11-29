@@ -210,7 +210,7 @@ describe('VoiceManager: the owner at the mod asks her body to go in or out', () 
     expect(hoisted.logged.some(line => line.includes('request logout via=mod name=Yummy34 role=companion result=allowed'))).toBe(true);
   });
 
-  it('writes down a stranger's refusal with the name, and sends nothing to the head', async () => {
+  it('writes down the refusal of a stranger with the name, and sends nothing to the head', async () => {
     hoisted.table['ヤミー'] = 'yummy34';
     hoisted.configuredClient.value = headFor(() => true);
     const driven = drivenLifecycle();
