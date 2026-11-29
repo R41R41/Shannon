@@ -5,7 +5,7 @@ import { PROTECTED_UTILITY_BLOCKS } from '../../constants.js';
 import { nativeActionHost } from '../../execution/ActionExecution.js';
 import { buildMovements } from '../setMovements.js';
 import { installGroundSprint } from '../groundSprint.js';
-import { airborneGround, buriedSurface, BURIED_FAR_M, dipsBelowLine, dropsBelowGoLine, FAR_LEG_M, inOverworld, LINE_DROP_MAX_M, netherOf, nextLeg, OVERWORLD_LINE_DROP_MAX_M, surfaceFirst, SURFACE_FIRST_HINT, surfaceY } from '../farLegs.js';
+import { airborneGround, buriedSurface, BURIED_FAR_M, dipsBelowLine, dropsBelowGoLine, FAR_LEG_M, inOverworld, LINE_DROP_MAX_M, netherOf, nextLeg, OVERWORLD_LINE_DROP_MAX_M, surfaceFirst, SURFACE_FIRST_HINT, surfaceY, underSky } from '../farLegs.js';
 import { bodyReader, feetCell, type BlockReader, type Cell } from '../localMap.js';
 import { chooseTool, canHarvest, nearlyBroken, handDigForWay } from '../toolChoice.js';
 import { installDoorRules, isDoorlike, isPortal, mapBlockOf, nodeCell, NO_ENTER, standable, standableBeside } from '../walkRules.js';
@@ -43,6 +43,13 @@ import { framesAround, FRAME_SEARCH_MAX } from '../huntFrameSearch.js';
 import { ROOF_KEEP, roofBlocksKeptFromGo } from '../huntEnderman.js';
 import { laidSneaking } from './placeFaces.js';
 import { crossByBoat } from '../boatCrossing.js';
+import { equipToHandVerified } from '../equipVerified.js';
+import { shoreControls } from '../shoreExit.js';
+import { searchWeight, weightedGoal } from '../goSearchWeight.js';
+import { lastNodeWithin, stretchBy } from '../goBudget.js';
+import { dropFoeCost, edgeStepCost, EDGE_FOE_M, foesOf, foeWithin } from '../goStepCosts.js';
+import { isThreatEntity } from '../hostileMobHints.js';
+import { AROUND_XZ_M, filledHeightWords, NETHER_ROOF_Y, openHeightWords, pickNearbyStand } from '../goHeights.js';
 
 const waterExitText = (bot: any, feet: Cell) => { const exit = waterExitWords(bot, feet); return exit ? `。${exit}` : ''; };
 
@@ -435,7 +442,7 @@ export function standNearestWords(bot: any, goal: Cell | undefined, within = 6):
   return found ? `立てる最寄り ${cellText(found.cell)}（行き先から ${Math.round(found.distance * 10) / 10} m）` : '';
 }
 /** The cell `standNearestWords` names, with its distance from the place; null when none or the world is not readable. */
-export function standNearest(bot: any, goal: Cell | undefined, within = 6): { cell: Cell; distance: number } | null {
+export function standNearest(bot: any, goal: Cell | undefined, within = 6, accept?: (x: number, y: number, z: number) => boolean): { cell: Cell; distance: number } | null {
   if (!goal) return null;
   try {
     const read = bodyReader(bot);
@@ -444,7 +451,7 @@ export function standNearest(bot: any, goal: Cell | undefined, within = 6): { ce
       const d = Math.hypot(dx, dy, dz);
       if (d > within || d >= bestD) continue;
       const x = goal.x + dx, y = goal.y + dy, z = goal.z + dz;
-      if (!standable(read, x, y, z) || hazardAtFeet(bot, x, y, z)) continue;
+      if (!standable(read, x, y, z) || hazardAtFeet(bot, x, y, z) || (accept && !accept(x, y, z))) continue;
       best = { x, y, z }; bestD = d;
     }
     return best ? { cell: best, distance: bestD } : null;
@@ -456,6 +463,8 @@ export function standNearest(bot: any, goal: Cell | undefined, within = 6): { ce
  * for a floor) with no blocks to lay is walked to the nearest cell one stands in within this many metres, and the line says so (「立てない行き先を最寄りの立てる所へ寄せた」).
  */
 export const SNAP_STAND_M = 2;
+/** 11/30: how far (m) a place inside rock the go may not dig is moved to a cell one stands in (before this it was a dead_end with the cell named). */
+export const SNAP_SEALED_M = 3;
 
 /** Why a body must not stand with its feet at this cell (the contract's hazards that cannot be lifted), or null. */
 export function hazardAtFeet(bot: any, x: number, y: number, z: number): string | null {
@@ -654,8 +663,31 @@ const FORTRESS_FLOOR = /^(?:nether_bricks|cracked_nether_bricks|chiseled_nether_
  * skeleton (2.4 tall) does not follow and a blaze cannot shoot; a go that may dig (netherrack, nether_bricks) takes that way when it is not much longer. A cost, not a
  * ban: a go that may not dig walks the corridor still.
  */
-export const FORTRESS_OPEN_COST = 6;
-export function fortressOpenAt(read: (x: number, y: number, z: number) => string | null, x: number, y: number, z: number): boolean {
+export const FORTRESS_OPEN_COST = 0.5;
+/**
+ * 11/30 (the 11/29 shoot: a 20-cell fortress corridor was crossed on 10 to 13 laid stones, and the search ran 1.3 to 1.8 s): the penalty above is the router's own exclusion list, asked twice for a step (its cell and
+ * the cell as a thing to break or pass), so it was 13 for a step against 1; a step onto a stone laid and down again cost 5. Measured on a three wide corridor of 20 and of 40 cells with the body's real digging and
+ * laying costs: 6 gives 11 and 21 stones laid (or, with laying shut, 16 dug and 3.7 s); 3 gives 1.8 s with none laid; 1 gives 591 and 5,302 nodes; 0.5 gives 172 and 1,119 nodes, nothing laid, nothing dug. It is
+ * charged only while a wither skeleton is in sight (the run 62 death: with none about, a corridor is walked as any floor); while it is, a stone is laid over a fortress floor only when no other way is open
+ * (`FORTRESS_PLACE_COST`; with 6, laying also on the cell above the floor made it 19 stones, and shut outright a gap in the floor could not be crossed).
+ */
+export const FORTRESS_PLACE_COST = 30;
+/** A wither skeleton within this many metres counts as in sight (the entities the body holds are the ones it can see). */
+export const WITHER_SIGHT_M = 48;
+export function witherSkeletonSeen(bot: any): boolean {
+  const at = bot.entity?.position;
+  if (!at) return false;
+  for (const entity of Object.values(bot.entities ?? {}) as any[]) {
+    if (entity?.name !== 'wither_skeleton' || !entity.position) continue;
+    if (Math.hypot(entity.position.x - at.x, entity.position.y - at.y, entity.position.z - at.z) <= WITHER_SIGHT_M) return true;
+  }
+  return false;
+}
+/** Whether a cell has a fortress floor one or two under it (a stone laid there makes a floor over the corridor's own). */
+export function overFortressFloor(read: (x: number, y: number, z: number) => string | null, x: number, y: number, z: number): boolean {
+  for (const down of [1, 2]) { const name = read(x, y - down, z); if (name && FORTRESS_FLOOR.test(name)) return true; }
+  return false;
+}export function fortressOpenAt(read: (x: number, y: number, z: number) => string | null, x: number, y: number, z: number): boolean {
   const floor = read(x, y - 1, z);
   if (!floor || !FORTRESS_FLOOR.test(floor)) return false;
   let open = 0;
@@ -807,9 +839,18 @@ export function goMovements(bot: any, args: Required<Pick<GoArgs, 'maxDrop' | 'w
     movements.exclusionAreasStep = [...(movements.exclusionAreasStep ?? []), avoided];
     movements.exclusionAreasPlace = [...(movements.exclusionAreasPlace ?? []), avoided];
   }
-  // Run 62 (#22): the open floor of a fortress costs more than a tunnel a level under it.
-  if (nether && !relax.hazards) {
+  // Run 62 (#22): the open floor of a fortress costs more than a tunnel a level under it. 11/30: only while a wither skeleton is in sight, and no stone is laid over a fortress floor then unless nothing else is open.
+  if (nether && !relax.hazards && witherSkeletonSeen(bot)) {
     const kept = new Map<string, number>();
+    const keptPlace = new Map<string, number>();
+    (movements as any).exclusionAreasPlace = [...((movements as any).exclusionAreasPlace ?? []), (block: any) => {
+      const p = block?.position;
+      if (!p) return 0;
+      const key = `${p.x},${p.y},${p.z}`;
+      let cost = keptPlace.get(key);
+      if (cost === undefined) { cost = overFortressFloor(read, p.x, p.y, p.z) ? FORTRESS_PLACE_COST : 0; keptPlace.set(key, cost); }
+      return cost;
+    }];
     (movements as any).exclusionAreasStep = [...((movements as any).exclusionAreasStep ?? []), (block: any) => {
       const p = block?.position;
       if (!p) return 0;
@@ -875,6 +916,17 @@ export function goMovements(bot: any, args: Required<Pick<GoArgs, 'maxDrop' | 'w
   };
   // Moves that end in a hazard (beside lava, on magma...), or in water when it is not allowed, are not moves.
   if (relax.upstream) (movements as { __upstream?: boolean }).__upstream = true;
+  // 11/30: what a step costs for the edge it stands on, and a fall onto strong creatures costs for where it lands (utils/goStepCosts); added once to a move. The End is left as it was (the dragon fight stands at its rim on purpose).
+  const stepCosts = !relax.hazards && !isEnd(bot) && bot.entity?.position
+    ? (() => { const seen = foesOf(Object.values(bot.entities ?? {}), bot.entity.position, 48, (entity: any) => isThreatEntity(entity, undefined, Date.now(), bot)); return { ...seen, edges: new Map<string, number>() }; })()
+    : null;
+  const stepCostOf = (node: any, move: any): number => {
+    if (!stepCosts) return 0;
+    const key = `${move.x},${move.y},${move.z}`;
+    let edge = stepCosts.edges.get(key);
+    if (edge === undefined) { edge = edgeStepCost(read, move.x, move.y, move.z, foeWithin(stepCosts.hostile, move.x, move.y, move.z, EDGE_FOE_M)); stepCosts.edges.set(key, edge); }
+    return edge + dropFoeCost(node, move, stepCosts.strong);
+  };
   const getNeighbors = movements.getNeighbors.bind(movements);
   const inWater = isWaterName(nameAt(bot, Math.floor(bot.entity.position.x), Math.floor(bot.entity.position.y), Math.floor(bot.entity.position.z)));
   movements.getNeighbors = (node: any) => {
@@ -897,6 +949,7 @@ export function goMovements(bot: any, args: Required<Pick<GoArgs, 'maxDrop' | 'w
       if (clearPerch && shut(clearPerch, insidePerch, node, move)) return false;
       if (clearLanding && shut(clearLanding, insideLanding, node, move)) return false;
       if (!args.waterOk && !inWater && (isWaterName(read(move.x, move.y, move.z)) || isWaterName(read(move.x, move.y + 1, move.z)))) return false;
+      move.cost += stepCostOf(node, move);
       return true;
     });
   };
@@ -953,7 +1006,10 @@ export function goWalkRouteChecker(bot: any, deadline = Infinity): (route: Cell[
 
 
 const distanceTo = (bot: any, cell: Cell) => Math.hypot(bot.entity.position.x - (cell.x + 0.5), bot.entity.position.y - cell.y, bot.entity.position.z - (cell.z + 0.5));
-const goalOf = (cell: Cell, range: number) => range > 0 ? new goals.GoalNear(cell.x + 0.5, cell.y, cell.z + 0.5, range) : new goals.GoalBlock(cell.x, cell.y, cell.z);
+/** A go place whose height was left open (11/30): the cell carries `around` (metres across), its `y` is the body's own and means nothing; it is reached within that across, at any height. */
+export type AroundCell = Cell & { around?: number };
+const aroundOf = (cell: Cell): number => Number((cell as AroundCell).around ?? 0);
+const goalOf = (cell: Cell, range: number) => aroundOf(cell) > 0 ? new goals.GoalNearXZ(cell.x + 0.5, cell.z + 0.5, aroundOf(cell)) : range > 0 ? new goals.GoalNear(cell.x + 0.5, cell.y, cell.z + 0.5, range) : new goals.GoalBlock(cell.x, cell.y, cell.z);
 const compositeOf = (cells: Cell[], range: number) => cells.length === 1 ? goalOf(cells[0], range) : new goals.GoalCompositeAny(cells.map(cell => goalOf(cell, range)));
 const keyOf = (cell: Cell) => `${cell.x},${cell.y},${cell.z}`;
 /**
@@ -1313,12 +1369,19 @@ export const COLUMN_STAND_REACH = 64;
  * feet that `hazardAtFeet` names, nearest the body's own height (the one above first when two are as near). A column with no such cell in reach, or not loaded: the top of the
  * ground (`surfaceY`); when that is not known either, the body's own height (the go's own checks then say what is there).
  */
-export function columnStandY(bot: any, x: number, z: number, nearY: number): { y: number; how: 'stand' | 'surface' | 'here' } {
+export function columnStandY(bot: any, x: number, z: number, nearY: number, strict = strictHeights(bot)): { y: number; how: 'stand' | 'fortress' | 'surface' | 'here' | 'open' } {
   try {
     const read = bodyReader(bot);
+    const standsAt = (y: number) => standable(read, x, y, z) && !isWaterName(nameAt(bot, x, y, z)) && !hazardAtFeet(bot, x, y, z);
+    if (strict) {
+      // 11/30: in the Nether and under the ground the height is one within STAND_NEAR_M of the body's own (a fortress's corridor floor first; never at or over the Nether roof);
+      // none: left open, the go walks to within AROUND_XZ_M across of the place.
+      const found = pickNearbyStand({ nearY, stands: standsAt, roofY: isNether(bot) ? NETHER_ROOF_Y : null, fortressYs: isNether(bot) ? fortressFloorsIn(read, x, z) : [] });
+      return found ? { y: found.y, how: found.how } : { y: nearY, how: 'open' };
+    }
     for (let d = 0; d <= COLUMN_STAND_REACH; d++) {
       for (const y of d === 0 ? [nearY] : [nearY + d, nearY - d]) {
-        if (!standable(read, x, y, z) || isWaterName(nameAt(bot, x, y, z)) || hazardAtFeet(bot, x, y, z)) continue;
+        if (!standsAt(y)) continue;
         return { y, how: 'stand' };
       }
     }
@@ -1326,15 +1389,33 @@ export function columnStandY(bot: any, x: number, z: number, nearY: number): { y
   const ground = surfaceY(bot, x, z);
   return ground !== null ? { y: ground, how: 'surface' } : { y: nearY, how: 'here' };
 }
+/** 11/30: where the Nether and the ground under the sky are told apart for a height left out (the Nether, and a body with rock over its head in the overworld). */
+export function strictHeights(bot: any): boolean {
+  try { return isNether(bot) || (inOverworld(bot) && !underSky(bot)); } catch { return false; }
+}
+/** The heights of the fortress floors one stands on in the column (x, z), from the Nether's floor up to under its roof. */
+function fortressFloorsIn(read: BlockReader, x: number, z: number): number[] {
+  const found: number[] = [];
+  for (let y = 32; y < NETHER_ROOF_Y; y++) {
+    const floor = read(x, y - 1, z)?.name;
+    if (floor && FORTRESS_FLOOR.test(floor) && standable(read, x, y, z)) found.push(y);
+  }
+  return found;
+}
 /** The go's places with every left-out height filled (`columnStandY`), and the words that say so (empty when every place had its height). */
 export function fillGoHeights(bot: any, goals: GoPlace[]): { goals: Cell[]; said: string } {
   const said: string[] = [];
   const nearY = feetCell(bot)?.y ?? Math.floor(bot.entity?.position?.y ?? 64);
-  const filled = goals.map(place => {
+  const strict = strictHeights(bot);
+  const filled = goals.map((place): Cell => {
     if (typeof place.y === 'number' && Number.isFinite(place.y)) return place as Cell;
     const x = Math.floor(place.x), z = Math.floor(place.z);
-    const { y, how } = columnStandY(bot, x, z, nearY);
-    said.push(`(${x},${z}) の高さは y=${y} に補った${how === 'stand' ? '' : how === 'surface' ? '（立てる所が近くに無いので地表の高さ）' : '（その列が読めないので今の高さ）'}`);
+    const { y, how } = columnStandY(bot, x, z, nearY, strict);
+    if (how === 'open') {
+      said.push(openHeightWords(x, z));
+      return { x, y: nearY, z, around: AROUND_XZ_M } as AroundCell;
+    }
+    said.push(filledHeightWords(x, z, y, nearY, how));
     return { x, y, z };
   });
   return { goals: filled, said: said.join('。') };
@@ -1365,7 +1446,8 @@ export async function go(ctx: StepContext, input: Omit<GoArgs, 'goals'> & { goal
   let outcome: StepOutcome;
   try { outcome = await goOnce(ctx, moved); } finally { unhookSprintSwim(); }
   if (outcome.ok) noteRouteStops(ctx.bot, startedAt, outcome);
-  let text = [outcome.text, boat?.said, takeSprintSwimWords(actionHost), takeFlowFloorWords(actionHost), said, heights?.said].filter(Boolean).join('。');
+  // 11/30: the heights filled in come first (the head reads the start of a line; a height 40 cells off was cut away at the end of a long stop's line).
+  let text = [heights?.said, outcome.text, boat?.said, takeSprintSwimWords(actionHost), takeFlowFloorWords(actionHost), said].filter(Boolean).join('。');
   if (big && outcome.ok) {
     const landed = feetCell(ctx.bot);
     if (startedAt && landed && startedAt.y - landed.y > BIG_DROP_PLAIN_MAX) text += `。着水で止まる見込みで降りた（落差 ${startedAt.y - landed.y}・体力 ${Math.round(health * 10) / 10}→${Math.round((ctx.bot.health ?? 0) * 10) / 10}）`;
@@ -1515,7 +1597,7 @@ export async function goPlannedWith(ctx: StepContext, args: GoArgs, walk: GoWalk
   // Against the dragon the walk of the route search keeps the breath and the perch away (the plan does not read them): there the plan is not used.
   if (isEnd(bot) && endDragonOf(bot)) return walk(ctx, args);
   const goalCells = (args.goals ?? []).slice(0, 8);
-  const makePlan = (left: { dig: number; place: number }, ms: number): RoutePlan | null => (goalCells.length ? planFromBody(bot, goalCells, planOptionsFor(bot, args, left, ms)) : null);
+  const makePlan = (left: { dig: number; place: number }, ms: number): RoutePlan | null => (goalCells.length && !goalCells.some(cell => aroundOf(cell) > 0) ? planFromBody(bot, goalCells, planOptionsFor(bot, args, left, ms)) : null);
   const fits = (plan: RoutePlan | null, left: { dig: number; place: number }, partialOk: boolean): plan is RoutePlan =>
     !!plan && (plan.status === 'success' || (partialOk && plan.status === 'partial')) && plan.steps.length > 0 && plan.totals.dig <= left.dig && plan.totals.place <= left.place;
   /** The plan walked; the replans are drawn with what the follow has used taken off the limits. */
@@ -1685,6 +1767,9 @@ export async function goWalk(ctx: StepContext, args: GoArgs): Promise<StepOutcom
   const stranded = strandedPack(bot, place.held);
   if (stranded && limits.maxDrop > STRANDED_MAX_DROP) limits.maxDrop = STRANDED_MAX_DROP;
   const state: GoState = { steps: 0, dug: 0, placed: 0, redraws: 0, veto: null, refused: 0, exposed: new Map(), avoid: new Set(), dugCells: new Set(), laidCells: new Set() };
+  /** The limits as the go was given them, and how much of each the body has widened (budgetOf). */
+  const original = { dig: limits.maxDig, place: limits.maxPlace };
+  const stretched = { dig: 0, place: 0 };
   /** Water behind a cell the route digs is sealed first (wetWall): how many faces held and how many were left, said in the result. */
   const wet = { sealed: 0, left: 0 };
   const start = feetCell(bot)!;
@@ -1730,6 +1815,8 @@ export async function goWalk(ctx: StepContext, args: GoArgs): Promise<StepOutcom
   const sunk: string[] = [];
   // try1124b: a place that is not stood in, walked to the nearest cell one stands in within `SNAP_STAND_M`; said in every line.
   const snapped: string[] = [];
+  /** 11/30: a place in water, with no leave to swim, walked to as the nearest dry place one stands in (said in every line). */
+  const dried: string[] = [];
   if (limits.waterOk) {
     cells.forEach((cell, i) => {
       const y = waterFaceBelow(bot, cell);
@@ -1738,7 +1825,8 @@ export async function goWalk(ctx: StepContext, args: GoArgs): Promise<StepOutcom
       cells[i] = { ...cell, y };
     });
   }
-  const tail = () => `${cellText(feetCell(bot) ?? start)} 道 ${state.steps} 歩・掘 ${state.dug}・置 ${state.placed}・引き直し ${state.redraws} 回${pickaxeWords(bot, picksAtStart, state.dug)}${raised.length ? `。地中の行き先を地表へ上げた: ${raised.join("、")}` : ""}${lowered.length ? `。宙の行き先を下の地面へ下ろした: ${lowered.join("、")}` : ""}${sunk.length ? `。水面の行き先を水の中へ下ろした: ${sunk.join("、")}` : ""}${snapped.length ? `。立てない行き先を最寄りの立てる所へ寄せた: ${snapped.join("、")}` : ""}${wet.sealed || wet.left ? `。水の隣の掘り: 塞いだ ${wet.sealed}・残り ${wet.left}` : ""}`;
+  const NEAR_FAR_SNAP_M = 12;
+  const tail = () => `${cellText(feetCell(bot) ?? start)} 道 ${state.steps} 歩・掘 ${state.dug}・置 ${state.placed}・引き直し ${state.redraws} 回${pickaxeWords(bot, picksAtStart, state.dug)}${stretched.dig || stretched.place ? `。上限を自動で延ばした: ${stretched.dig ? `掘 +${stretched.dig}（${original.dig}→${limits.maxDig}）` : ''}${stretched.place ? `置 +${stretched.place}（${original.place}→${limits.maxPlace}）` : ''}` : ''}${raised.length ? `。地中の行き先を地表へ上げた: ${raised.join("、")}` : ""}${lowered.length ? `。宙の行き先を下の地面へ下ろした: ${lowered.join("、")}` : ""}${sunk.length ? `。水面の行き先を水の中へ下ろした: ${sunk.join("、")}` : ""}${snapped.length ? `。立てない行き先を最寄りの立てる所へ寄せた: ${snapped.join("、")}` : ""}${dried.length ? `。水中の行き先を最寄りの乾いた所へ寄せた（そこに着けば到着）: ${dried.join("、")}` : ""}${wet.sealed || wet.left ? `。水の隣の掘り: 塞いだ ${wet.sealed}・残り ${wet.left}` : ""}`;
   const fail = (code: string, reason: string, hint: string): StepOutcome => {
     const at = feetCell(bot) ?? start;
     const head = `go 止まった ${code}: `;
@@ -1808,7 +1896,34 @@ export async function goWalk(ctx: StepContext, args: GoArgs): Promise<StepOutcom
   // S1 lab (2026-11-08, c1 camp beside the spawner): a place made unsafe only by fire a few metres off is kept: the body walks up to the
   // fire and puts it out (`douseAtPlaces` in the walk), as a player does. Before, the go refused it, and a fire lit mid-walk beside the
   // place made every search run out (search_timeout 1 m short, then 'unsafe' each try from 5.3 m, the dig's reach being 5).
-  const safeCells = cells.filter(cell => !hazardAtFeet(bot, cell.x, cell.y, cell.z) || fireWalkable(cell));
+  // 11/30: a place in water with no leave to swim (and a body that is not in water): the nearest dry place one stands in is where the go ends (q281 and q584 stopped dead_end for a water cell with a dry one beside it).
+  if (!limits.waterOk && !isWaterName(nameAt(bot, Math.floor(bot.entity.position.x), Math.floor(bot.entity.position.y), Math.floor(bot.entity.position.z)))) {
+    cells.forEach((cell, i) => {
+      if (aroundOf(cell) > 0 || (!isWaterName(nameAt(bot, cell.x, cell.y, cell.z)) && !isWaterName(nameAt(bot, cell.x, cell.y + 1, cell.z)))) return;
+      const dry = standNearest(bot, cell, NEAR_FAR_SNAP_M / 2, (x, y, z) => !isWaterName(nameAt(bot, x, y, z)) && !isWaterName(nameAt(bot, x, y + 1, z)));
+      if (!dry) return;
+      dried.push(`${cellText(cell)}→${cellText(dry.cell)}`);
+      cells[i] = dry.cell;
+    });
+  }
+  // 11/30 (P3: 9 of the 66 searches that ran out on the 11/29 shoot were for a place in the air or over the Nether's roof, which no search ends in): such a place is moved to the nearest cell one stands in, before any search, and the line says so.
+  // A place with blocks to lay for it is left up to 8 cells over the ground (a stair or a pillar built on purpose); a place to dig into is not touched (it is a rock cell, not air).
+  cells.forEach((cell, i) => {
+    if (aroundOf(cell) > 0) return;
+    const roof = isNether(bot) && cell.y >= NETHER_ROOF_Y;
+    let air = false;
+    if (!roof && AIR.test(nameAt(bot, cell.x, cell.y, cell.z) ?? '') && AIR.test(nameAt(bot, cell.x, cell.y + 1, cell.z) ?? '')) {
+      let depth = 0;
+      while (depth < NEAR_FAR_SNAP_M && AIR.test(nameAt(bot, cell.x, cell.y - depth - 1, cell.z) ?? '')) depth++;
+      air = depth >= (place.held.length > 0 ? 8 : AIR_LAY_DROP);
+    }
+    if (!roof && !air) return;
+    const near = standNearest(bot, cell, NEAR_FAR_SNAP_M);
+    if (!near) return;
+    snapped.push(`${cellText(cell)}→${cellText(near.cell)}${roof ? '（ネザーの天井の上）' : '（宙）'}`);
+    cells[i] = near.cell;
+  });
+  const safeCells = cells.filter(cell => aroundOf(cell) > 0 || !hazardAtFeet(bot, cell.x, cell.y, cell.z) || fireWalkable(cell));
   if (!safeCells.length) {
     const why = hazardAtFeet(bot, cells[0].x, cells[0].y, cells[0].z) ?? '危ない';
     // A fire is what the dig hand puts out (0.2 s): a spawner room's floor is dotted with them, and the place beside one is the place to fight from.
@@ -1819,7 +1934,7 @@ export async function goWalk(ctx: StepContext, args: GoArgs): Promise<StepOutcom
   // Run 44 (hold 1): a place over a plant nobody stands on is said at once (`floorlessAt`); one place of several that is such is dropped.
   // Run 45 (hold 1): a place in the air with nothing to lay under it (no canPlace held) is said at once too.
   const placing = place.held.length > 0;
-  const grounded = limits.range < 1 ? safeCells.filter(cell => !floorlessAt(bot, cell, rule, placing)) : safeCells;
+  const grounded = limits.range < 1 ? safeCells.filter(cell => aroundOf(cell) > 0 || !floorlessAt(bot, cell, rule, placing)) : safeCells;
   // try1124b: no block to lay and no place stood in (and no waterOk: run 52's refusal of a dry place over water for a swimmer stays), but a cell one stands in within `SNAP_STAND_M` of it: go there (the line says so). A place nothing is near stops at once, as before.
   if (!grounded.length && !placing && !limits.waterOk && limits.range < 1) {
     for (const cell of safeCells) {
@@ -1847,7 +1962,7 @@ export async function goWalk(ctx: StepContext, args: GoArgs): Promise<StepOutcom
   // open ground at most SEALED_NEAR_DEPTH over it, is raised to that ground too (said in the line); a deeper one, or one within
   // SEALED_NEAR_M, is left (an ore room or a cave the head means).
   const lifted = grounded.map(cell => {
-    if (!sealedGoalWords(bot, cell, limits.range, rule, waterAllowed())) return cell;
+    if (aroundOf(cell) > 0 || !sealedGoalWords(bot, cell, limits.range, rule, waterAllowed())) return cell;
     const far = Math.hypot(cell.x - start.x, cell.z - start.z) > 2 * BURIED_FAR_M;
     const ground = far ? buriedSurface(bot, cell) : buriedSurface(bot, cell, SEALED_NEAR_M, SEALED_NEAR_DEPTH);
     if (ground === null) return cell;
@@ -1856,7 +1971,15 @@ export async function goWalk(ctx: StepContext, args: GoArgs): Promise<StepOutcom
     raised.push(`${cellText(cell)}→y=${ground}`);
     return { ...cell, y: ground };
   });
-  const open = lifted.filter(cell => !sealedGoalWords(bot, cell, limits.range, rule, waterAllowed()));
+  let open = lifted.filter(cell => aroundOf(cell) > 0 || !sealedGoalWords(bot, cell, limits.range, rule, waterAllowed()));
+  // 11/30: a place in rock the go may not dig is moved to the nearest cell one stands in (not a village's wall: its way is from outside), and the line says so; a place to dig into (canDig has it) was never here.
+  if (!open.length) {
+    for (const cell of lifted) {
+      if (inVillageAt(bot, cell)) continue;
+      const near = standNearest(bot, cell, SNAP_SEALED_M);
+      if (near && !open.some(known => keyOf(known) === keyOf(near.cell))) { open.push(near.cell); snapped.push(`${cellText(cell)}→${cellText(near.cell)}（掘れない岩の中）`); }
+    }
+  }
   if (!open.length) {
     const [why, hint] = sealedGoalWords(bot, lifted[0], limits.range, rule, waterAllowed())!.split('|');
     return fail('dead_end', why!, hint!);
@@ -1973,6 +2096,7 @@ export async function goWalk(ctx: StepContext, args: GoArgs): Promise<StepOutcom
     // cell under the feet is one the body goes into (a dig down, a step down an aquifer's or a lake's wall): it is judged as the body standing in it, so a source
     // at its side is sealed in a tunnel or a shaft (run 7's flooded stairs) and a thin flow is let be (run 8's obsidian, dug by dig from above, keeps the feet as they are).
     // A failure here never stops the dig.
+    let sealedHere = false;
     if (counting && at) {
       try {
         const cell = { x: at.x, y: at.y, z: at.z };
@@ -1981,8 +2105,17 @@ export async function goWalk(ctx: StepContext, args: GoArgs): Promise<StepOutcom
           // The seal is the hand's own footing, not the route's: a block the server refuses here is told in the words, never counted as a refused place of the route.
           const wasCounting = counting;
           counting = false;
-          try { const out = await sealWetFaces(ctx, cell, feet); state.placed += out.sealed.length; wet.sealed += out.sealed.length; wet.left += out.left.length; } finally { counting = wasCounting; }
+          try { const out = await sealWetFaces(ctx, cell, feet); state.placed += out.sealed.length; wet.sealed += out.sealed.length; wet.left += out.left.length; sealedHere = out.sealed.length > 0; } finally { counting = wasCounting; }
         }
+      } catch (error) { if (error instanceof StepStopped) throw error; }
+    }
+    // 11/30 (q70: granite dug with dirt in hand, 7.5 s; 17 digs in the 11/29 shoot, 108 s): the seal laid a block into the hand, and the route executor's own pick of the tool was before it. The tool the router
+    // chose for this block (bestHarvestTool, the go's own cost choice) is taken back into the hand before the dig. The go has no tool of the head's to keep: the dig hands that take one do not come through here.
+    if (counting && at && sealedHere) {
+      try {
+        const block = host.blockAt?.(new Vec3(at.x, at.y, at.z), false);
+        const tool = block ? host.pathfinder?.bestHarvestTool?.(block) : null;
+        if (tool) await equipToHandVerified(host, tool);
       } catch (error) { if (error instanceof StepStopped) throw error; }
     }
     const digBegan = Date.now();
@@ -2156,7 +2289,10 @@ export async function goWalk(ctx: StepContext, args: GoArgs): Promise<StepOutcom
     return chosen;
   };
 
-  const movementsFor = (relax: Relax = {}) => goMovements(bot, { ...limits, ...(relax.drops ? { maxDrop: requestedDrop } : {}), stranded }, rule, place.held, state, relax);
+  // The limits are read live by the movements (get maxDig): a limit widened mid-walk reaches a route search that is drawn again while the body digs.
+  /** 11/30: set when the only way out was a step up a current under a roof (the lifted search found it): from then the drawings allow that step (a body in a water hole has no other exit). */
+  let upstreamOk = false;
+  const movementsFor = (rawRelax: Relax = {}) => { const relax = upstreamOk ? { ...rawRelax, upstream: true } : rawRelax; return goMovements(bot, { ...limits, ...(relax.drops ? { maxDrop: requestedDrop } : {}), stranded, get maxDig() { return limits.maxDig; }, get maxPlace() { return limits.maxPlace; } }, rule, place.held, state, relax); };
   const timeLeft = () => deadline - Date.now();
   const limitStop = (): StepOutcome | null => {
     if (timeLeft() <= 0) return limitTime(near() ? distanceTo(bot, near()).toFixed(0) : '?');
@@ -2169,13 +2305,27 @@ export async function goWalk(ctx: StepContext, args: GoArgs): Promise<StepOutcom
   const placeMore = (hint: string): string => limits.waterOk ? hint : `水・谷を渡るなら waterOk で下りて泳ぐ（橋は 1 秒に 1 個で遅い）。陸なら ${hint}`;
   /** The cells a route breaks and fills against what is left of the limits: the stop, or null. A route over the limit is not begun. */
   const budgetOf = (digs: number, places: number): { code: string; text: string } | null => {
+    // 11/30: a way only a few cells over a limit (8 or fewer, or a quarter of the limit) is walked, the limit widened here and said in the line (the 11/29 shoot: 11 of 13 readable shortfalls were that small).
+    const digShort = state.dug + digs - limits.maxDig;
+    if (digShort > 0) {
+      const by = stretchBy(digShort, original.dig, stretched.dig);
+      if (by > 0) { limits.maxDig += by; stretched.dig += by; blackBoxOf(host)?.note('limit_stretched', { kind: 'dig', by, now: limits.maxDig }); }
+    }
+    const placeShort = state.placed + places - limits.maxPlace;
+    if (placeShort > 0) {
+      const by = stretchBy(placeShort, original.place, stretched.place);
+      if (by > 0) { limits.maxPlace += by; stretched.place += by; blackBoxOf(host)?.note('limit_stretched', { kind: 'place', by, now: limits.maxPlace }); }
+    }
     if (state.dug + digs > limits.maxDig) return { code: 'limit_dig', text: `この道は掘る所が ${digs} あり、上限 ${limits.maxDig} の残り ${Math.max(0, limits.maxDig - state.dug)} を超える${redoWith(digs + 2)}` };
     if (state.placed + places > limits.maxPlace) return { code: 'limit_place', text: `この道は置く所が ${places} あり、上限 ${limits.maxPlace} の残り ${Math.max(0, limits.maxPlace - state.placed)} を超える` };
     return null;
   };
   /** A look at the route the executor is given (its own drawing, not ours): over the limit, it is stopped before it digs. */
   let lastRoute: Cell[] = [];
+  /** How many routes the executor has been given (11/30: a walk handed to the standard search after a time-out that sees none was held by the search, not by the ground). */
+  let routesSeen = 0;
   const watchRoute = (route: any[]) => {
+    routesSeen++;
     lastRoute = route.slice(0, 32).map(node => nodeCell(node));
     let digs = 0, places = 0;
     for (const node of route) { digs += node?.toBreak?.length ?? 0; places += node?.toPlace?.length ?? 0; }
@@ -2233,7 +2383,7 @@ export async function goWalk(ctx: StepContext, args: GoArgs): Promise<StepOutcom
   /** The search ran out of its time: no way is known, nor that there is none. What it saw, and the next hands that do not need the search. */
   const searchedOutStop = (found: Plan, aim: Cell): StepOutcome => {
     // Run 47 (hold 10-11): a place the search cannot get into (a cell it may not break) runs every search out; the cell is named instead.
-    const sealed = targets.map(cell => sealedGoalWords(bot, cell, limits.range, rule, waterAllowed()));
+    const sealed = targets.map(cell => aroundOf(cell) > 0 ? null : sealedGoalWords(bot, cell, limits.range, rule, waterAllowed()));
     if (sealed.every(words => words !== null)) { const [why, hint] = sealed[0]!.split('|'); return fail('dead_end', why!, hint!); }
     const tip = found.path.length ? found.path[found.path.length - 1] : null;
     const tipCell = tip ? nodeCell(tip) : null;
@@ -2326,7 +2476,13 @@ export async function goWalk(ctx: StepContext, args: GoArgs): Promise<StepOutcom
       ...(state.dug >= limits.maxDig || state.placed >= limits.maxPlace ? [[{ limits: true }, (found: Plan) => state.dug >= limits.maxDig
         ? fail('limit_dig', `掘る数の上限 ${limits.maxDig} に着いた（この道は掘る所が ${[...found.digs.values()].reduce((a, b) => a + b, 0) + state.dug}）`, digAdvice('maxDig を増やすか、別の道を'))
         : fail('limit_place', `置く数の上限 ${limits.maxPlace} に着いた（この先にも置く所がある）`, placeMore('maxPlace を増やすか、別の道を'))] as [Relax, (found: Plan) => StepOutcome]] : []),
-      [{ upstream: true }, () => fail('dead_end', '道は流れる水を天井の下で上流へ遡る一歩だけ（押し戻されて進めない）', '上流の水源を汲むかブロックで塞ぐか、別の道を')],
+      // 11/30: a way whose only exit is a step up a current under a roof is walked, not refused (q94: the 150 s in a water hole): the next drawings allow the step; refused only if it was allowed and the way is shut still.
+      [{ upstream: true }, () => {
+        if (upstreamOk) return fail('dead_end', '道は流れる水を天井の下で上流へ遡る一歩だけ（押し戻されて進めない）', '上流の水源を汲むかブロックで塞ぐか、別の道を');
+        upstreamOk = true;
+        blackBoxOf(host)?.note('upstream_allowed', {});
+        return Promise.resolve(null);
+      }],
       [{ tool: true }, found => fail('no_tool', `${shown(found.digs) || '掘る所'} を掘る道だが、持っている道具では掘れない`, 'ツルハシなどを手に入れるか、別の道を')],
       ...(args.canPlace?.length ? [[{ blocks: true }, (found: Plan) => fail('no_blocks',
         `置く物が足りない（置く所 ${found.places}、持っている ${place.held.map(name => `${name}×${inventoryCount(bot, name)}`).join('・') || '無し'}${place.missing.length ? `、持っていない ${place.missing.join('・')}` : ''}${place.refused.length ? `、置かない ${place.refused.join('・')}` : ''}）`,
@@ -2550,7 +2706,7 @@ export async function goWalk(ctx: StepContext, args: GoArgs): Promise<StepOutcom
       // A long walk (begun more than twice BURIED_FAR_M off) to a place inside the rock goes to the ground over it (end1108g S9).
       for (let i = 0; i < targets.length; i++) {
         const cell = targets[i]!;
-        if (raisedAt.has(i) || Math.hypot(cell.x - start.x, cell.z - start.z) <= 2 * BURIED_FAR_M) continue;
+        if (aroundOf(cell) > 0 || raisedAt.has(i) || Math.hypot(cell.x - start.x, cell.z - start.z) <= 2 * BURIED_FAR_M) continue;
         const buried = buriedSurface(bot, cell);
         // end1109s02 S9: a far place in the air (the height of a mountain top, over a valley) is walked to on the ground under it.
         const ground = buried ?? airborneGround(bot, cell);
@@ -2565,7 +2721,9 @@ export async function goWalk(ctx: StepContext, args: GoArgs): Promise<StepOutcom
       const close = waterAllowed() ? swimControls(bot, center, safe) : null;
       // end1109s09 S9: a far place over open sea is swum to straight along the face, not drawn 20 m at a time (0.85 m/s).
       const open = !close && waterAllowed() && Date.now() >= faceRestUntil ? surfaceSwimControls(bot, center, safe) : null;
-      const swimming = close ?? open;
+      // 11/30: from the water, the last 4 m to a dry place keep one heading (shoreControls); like the face swim it hands back to the route search after GO_STUCK_MS with no headway.
+      const shore = !close && !open && Date.now() >= faceRestUntil ? shoreControls(bot, center, safe) : null;
+      const swimming = close ?? open ?? shore;
       if (swimming) {
         const left = distanceTo(bot, aim);
         if (left < swimBest - 0.2) { swimBest = left; swimBestAt = Date.now(); }
@@ -2598,7 +2756,9 @@ export async function goWalk(ctx: StepContext, args: GoArgs): Promise<StepOutcom
       const leg = nextLeg(bot, goalOf(aim, limits.range) as never, attempt, FAR_LEG_M);
       // In the Nether a far place that is not loaded is still walked a leg at a time, each leg at the line's height (11/26 run 6: one goal about
       // x and z only, whose best point on a timeout was 38 down); a near one, or any other dimension, is the ground that is loaded toward it.
-      const legGoal = unloaded && (leg.final || !netherOf(bot)) ? new goals.GoalNearXZ(aim.x, aim.z, 3) : leg.final ? finalGoal : leg.goal;
+      // 11/30: a place farther than 30 m is searched with the guess weighted by 1.5 (utils/goSearchWeight), unless a hostile is within 20 m (an escape or a fight keeps the plain search).
+      const calmWalk = (() => { try { if (isEnd(bot)) return false; return foesOf(Object.values(bot.entities ?? {}), bot.entity.position, 20, (entity: any) => isThreatEntity(entity, undefined, Date.now(), bot)).hostile.length === 0; } catch { return true; } })();
+      const legGoal = weightedGoal(unloaded && (leg.final || !netherOf(bot)) ? new goals.GoalNearXZ(aim.x, aim.z, 3) : leg.final ? finalGoal : leg.goal, searchWeight(distanceTo(bot, aim), calmWalk));
       const movements = movementsFor();
       useMovements(movements);
       state.veto = null;
@@ -2626,6 +2786,7 @@ export async function goWalk(ctx: StepContext, args: GoArgs): Promise<StepOutcom
           fromY: Math.round(from.y), endY: tip ? nodeCell(tip).y : null, aimY: aim.y, startY: startPosition ? Math.round(startPosition.y) : null });
       }
       // Run 47 (hold 6): the same search from the same place that ran out of its time once runs out again: it is not drawn a second time.
+      let standardTry = false;
       if (drawn.status === 'timeout') {
         const here = feetCell(bot);
         const again = `${keyOf(aim)}|${leg.final ? 'f' : 'l'}|${here ? keyOf(here) : ''}`;
@@ -2635,10 +2796,13 @@ export async function goWalk(ctx: StepContext, args: GoArgs): Promise<StepOutcom
           return searchedOutStop(drawn, aim);
         }
         timedOutAt.add(again);
+        // 11/30 (q521: the standard search solved in 1.73 s what this one cut at 1.5 s, and the body stood 3.2 s): after the first time-out from a place the walk is handed to the standard search (it gives up by itself
+        // when the body stands 3 s with no route); the way is then checked against the limits as it is given (watchRoute).
+        standardTry = !(isEnd(bot) && endDragonOf(bot));
       }
       let out: GoOutcome = nowhere;
-      if (drawn.status === 'success') {
-        const over = budgetOf(countOf(drawn), drawn.places);
+      if (drawn.status === 'success' || standardTry) {
+        const over = drawn.status === 'success' ? budgetOf(countOf(drawn), drawn.places) : null;
         if (over) {
           let inside = '';
           if (over.code === 'limit_dig') {
@@ -2646,9 +2810,22 @@ export async function goWalk(ctx: StepContext, args: GoArgs): Promise<StepOutcom
             if (exit === 'out') { state.redraws++; continue; }
             inside = exit ? `${exit}。` : '';
           }
+          // 11/30: a way far over a limit is walked as far as the limit reaches, then the stop (the part walked is not lost; the head sends the go again with the number the stop names).
+          const part = lastNodeWithin(drawn.path, state.dug, state.placed, limits.maxDig, limits.maxPlace);
+          if (part >= 0 && ctx.stop?.aborted !== true) {
+            const stopAt = nodeCell(drawn.path[part]);
+            if (distanceTo(bot, aim) - Math.hypot(stopAt.x - aim.x, stopAt.y - aim.y, stopAt.z - aim.z) >= 2) {
+              state.veto = null; state.redraws++;
+              await timed('walkMs', () => goWith(ctx, new goals.GoalBlock(stopAt.x, stopAt.y, stopAt.z), timeLeft(), notes, { stuckMs: GO_STUCK_MS, busy, onRoute: watchRoute, onGround: true }));
+              letGo(bot);
+              inside += `上限の範囲の ${cellText(stopAt)} まで進んだ。`;
+            }
+          }
           return fail(over.code, `${over.code === 'limit_dig' ? holeNote : ''}${inside}${over.text}`, over.code === 'limit_dig' ? digAdvice('maxDig を増やすか、別の道を') : placeMore('maxPlace を増やすか、別の道を'));
         }
+        const routesBefore = routesSeen;
         out = await timed('walkMs', () => goWith(ctx, legGoal, timeLeft(), notes, { stuckMs: GO_STUCK_MS, busy, onRoute: watchRoute, onGround: true }));
+        if (standardTry && out.stuck && routesSeen === routesBefore) out = { ...out, stuck: false };
       }
       let blocked = vetoed();
       if (blocked && blocked.reason === 'limit_dig') {
@@ -2747,7 +2924,9 @@ export async function goWalk(ctx: StepContext, args: GoArgs): Promise<StepOutcom
       if (state.exposed.size > 0) return fail('threat_exposed', exposedWords(), VETO_HINTS.threat_exposed!);
       const found = leg.final || searchedOut ? drawn : await plan(movements, finalGoal, Math.min(searchCap, timeLeft()));
       const end = found.path.length ? found.path[found.path.length - 1] : null;
-      const lowest = Math.min(...targets.map(cell => cell.y));
+      // A place with no height (11/30) is no height to climb to.
+      const heightCells = targets.filter(cell => aroundOf(cell) === 0);
+      const lowest = heightCells.length ? Math.min(...heightCells.map(cell => cell.y)) : -Infinity;
       // Run 44 (hold 1): the search's cell, not the point the pathfinder put on the top of the floor (64.94 on farmland is the cell 65, not 64).
       const endCell = end ? nodeCell(end) : null;
       const closestY = endCell ? endCell.y : (feetCell(bot)?.y ?? lowest);

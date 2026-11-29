@@ -1,0 +1,38 @@
+/**
+ * 11/30 (the 11/29 shoot: 25 gos stopped at their dig or place limit, 938 s; of the 13 whose shortfall could be read, 11 were short by 8 or fewer: 1, 3, 3, 7, 8, 2, 1, 9, 1, 1, 9, 6, 1): a way that is found and
+ * only a few cells over the limit is walked, the body widening the limit itself and saying how much; a way far over it is walked as far as the limit reaches before the stop. Pure.
+ */
+/** A shortfall of this many cells is widened for (or this share of the limit the go was given, the larger of the two). */
+export const STRETCH_CELLS = 8;
+export const STRETCH_SHARE = 0.25;
+/** All the widenings of one go together stay within this many times what one may be. */
+export const STRETCH_TOTAL_TIMES = 2;
+
+/** The most one widening may add to a limit of `original`. */
+export const stretchMax = (original: number): number => Math.max(STRETCH_CELLS, Math.floor(original * STRETCH_SHARE));
+
+/**
+ * How many cells to widen a limit by for a way `short` cells over it: that many when it is within one widening's reach and the widenings of this go (`already`) stay within STRETCH_TOTAL_TIMES of it; else 0.
+ * `original` is the limit the go was given.
+ */
+export function stretchBy(short: number, original: number, already: number): number {
+  if (!(short > 0)) return 0;
+  const most = stretchMax(original);
+  return short <= most && already + short <= most * STRETCH_TOTAL_TIMES ? short : 0;
+}
+
+interface Node { toBreak?: readonly unknown[]; toPlace?: readonly unknown[] }
+/**
+ * The index of the last node of a way up to which the digs and the places stay within what is left of the limits (`dug` and `placed` already done); -1 when not even the first node does.
+ * The way is walked to that node when the whole of it is over the limit.
+ */
+export function lastNodeWithin(path: readonly Node[], dug: number, placed: number, maxDig: number, maxPlace: number): number {
+  let digs = 0, places = 0, last = -1;
+  for (let i = 0; i < path.length; i++) {
+    digs += path[i]?.toBreak?.length ?? 0;
+    places += path[i]?.toPlace?.length ?? 0;
+    if (dug + digs > maxDig || placed + places > maxPlace) break;
+    last = i;
+  }
+  return last;
+}
