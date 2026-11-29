@@ -135,7 +135,7 @@ describe('the act\'s time', () => {
     return { done, got };
   };
 
-  it('the act's time spent stops the trip with where it got and that the same go goes on; the next go, with a port of its own, goes on from there', async () => {
+  it("the act's time spent stops the trip with where it got and that the same go goes on; the next go, with a port of its own, goes on from there", async () => {
     const sim = body(flat);
     const first = goCut(sim, { x: 300, y: 64, z: 0 }, 40_000);
     await drive(sim, first.done);
@@ -192,7 +192,7 @@ describe('the act\'s time', () => {
     expect(seen.routeLines[seen.routeLines.length - 1]).toMatch(/resumed/u);
   });
 
-  it('a go cut from outside while it runs on its own (not through the act's hands) is let go the same way', async () => {
+  it("a go cut from outside while it runs on its own (not through the act's hands) is let go the same way", async () => {
     const sim = body(flat);
     const abort = new AbortController();
     let cut = false;

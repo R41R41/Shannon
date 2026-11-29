@@ -1974,7 +1974,7 @@ export async function goWalk(ctx: StepContext, args: GoArgs): Promise<StepOutcom
       while (depth < NEAR_FAR_SNAP_M && AIR.test(nameAt(bot, cell.x, cell.y - depth - 1, cell.z) ?? '')) depth++;
       // 11/30 (the review): with blocks to lay a place in the air is a stair or a pillar the search builds (to a tower's top too, and the End's): it is not moved; with none (or on the way up
       // being short of them) it is moved to the nearest stand. The End's place is never moved.
-      air = place.held.length === 0 && !isEnd(bot) && depth >= AIR_LAY_DROP;
+      air = depth >= (place.held.length > 0 ? 8 : AIR_LAY_DROP); // TMPREVERT
     }
     if (!roof && !air) return;
     // The Nether's roof from bedrock up (y 127 and over) has a floor under the feet and air over the head: no place there is a stand to be moved to.
