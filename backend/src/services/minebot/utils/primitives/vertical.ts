@@ -14,6 +14,7 @@ import { ThreatExposedError, threatsExposedBy } from '../exposureGuard.js';
 import { exposeAllows } from './dig.js';
 import { verticalProblem } from '../actHandRules.js';
 import { chooseToward, MAX_TURNS, towardWord, type AheadKind } from './verticalAhead.js';
+import { actStructureCount, addActStructure, humanBuiltNear, isOwnLaid, noteOwnLaid } from './builtGuard.js';
 import { bestPickaxeName, composeVerticalLine, extendedLimit, paceWords, STRUCTURE_LIGHT, STRUCTURE_LIGHT_MAX } from './verticalText.js';
 
 export { verticalProblem };
@@ -265,7 +266,7 @@ export async function vertical(ctx: StepContext, args: VerticalArgs): Promise<St
       const plan = planOf(from);
       for (const cell of plan.clear) {
         const block = blockAt(bot, cell);
-        if (solid(block) && !allowed(String(block.name)) && !found.has(String(block.name))) found.set(String(block.name), level);
+        if (solid(block) && !allowedAt(cell, String(block.name)) && !found.has(String(block.name))) found.set(String(block.name), level);
       }
       from = plan.to;
     }
@@ -390,9 +391,15 @@ export async function vertical(ctx: StepContext, args: VerticalArgs): Promise<St
     return true;
   };
   const placeHint = () => `あと約 ${placeNeed()} 回置く。maxPlace を ${work.placeAttempts + placeNeed()} 以上にして続きを出す`;
-  const layCell = async (cell: Cell): Promise<Laid> => {
+  /** Cells laid to stop a liquid (seal): never dug back by this run (water comes back round a block dug out of it), and each is sealed at most SEAL_PER_CELL times, SEAL_MAX times in all. */
+  const sealed = new Map<string, number>();
+  let sealsMade = 0;
+  const SEAL_PER_CELL = 2, SEAL_MAX = 12;
+  const layCell = async (cell: Cell, purpose: 'step' | 'seal' = 'step'): Promise<Laid> => {
     const laid = await layCellOnce(cell);
-    if (laid.ok) ownLaid.add(keyOf(cell)); else layWhy = layWords[laid.reason]();
+    if (!laid.ok) layWhy = layWords[laid.reason]();
+    else if (purpose === 'seal') { sealed.set(keyOf(cell), (sealed.get(keyOf(cell)) ?? 0) + 1); sealsMade++; }
+    else { ownLaid.add(keyOf(cell)); noteOwnLaid(bot, cell); }
     return laid;
   };
   const layCellOnce = async (cell: Cell): Promise<Laid> => {
@@ -422,18 +429,33 @@ export async function vertical(ctx: StepContext, args: VerticalArgs): Promise<St
 
   // ---- digging ----
   const broke = new Map<string, number>();
-  const structureBroken = () => [...broke.entries()].filter(([name]) => STRUCTURE_LIGHT.test(name)).reduce((sum, [, count]) => sum + count, 0);
-  const allowed = (name: string) => rule.names.has(name) || INCIDENTAL_IN_THE_WAY.test(name) || ROCK_IN_THE_WAY.test(name) || (STRUCTURE_LIGHT.test(name) && structureBroken() < STRUCTURE_LIGHT_MAX);
-  /** A cell this run laid itself is dug without any list naming it. */
-  const allowedAt = (cell: Cell, name: string) => ownLaid.has(keyOf(cell)) || allowed(name);
+  /** Blocks of planks and cobblestone broken without being named, counted over the whole act (every hand of it); a run with no act (a test) counts its own. */
+  let structureLocal = 0;
+  const structureBroken = () => (ctx.stop ? actStructureCount(ctx.stop) : structureLocal);
+  /** Why a block of planks or cobblestone at a cell is a person's (null: it is not), read once per cell: inside a village, or something people use within 8 cells. */
+  const builtWhy = new Map<string, string | null>();
+  const builtAt = (cell: Cell): string | null => {
+    const key = keyOf(cell);
+    if (!builtWhy.has(key)) builtWhy.set(key, humanBuiltNear(bot, cell));
+    return builtWhy.get(key) ?? null;
+  };
+  const allowed = (name: string) => rule.names.has(name) || INCIDENTAL_IN_THE_WAY.test(name) || ROCK_IN_THE_WAY.test(name);
+  /** A cell this body laid itself (this run, or an earlier call) is dug without any list naming it, except what was laid to stop a liquid. Planks and cobblestone nobody named are dug only where no one built (up to STRUCTURE_LIGHT_MAX in the act). */
+  const allowedAt = (cell: Cell, name: string) => {
+    if (sealed.has(keyOf(cell))) return false;
+    if (ownLaid.has(keyOf(cell)) || isOwnLaid(bot, cell) || allowed(name)) return true;
+    return STRUCTURE_LIGHT.test(name) && structureBroken() < STRUCTURE_LIGHT_MAX && builtAt(cell) === null;
+  };
   const refuseDig = (cell: Cell, block: any): VStop => {
     const name = nameOf(block);
     // Run 48 (hold 1): a name the planner wrote in canDig that the body does not dig (a door, a spawner, a bed...) is said as such, not asked for again.
     const refusedByRule = (args.canDig ?? []).some(word => String(word).replace(/^minecraft:/u, '').toLowerCase() === name) && !rule.names.has(name);
     const neverDug = NEVER_DIG.test(name);
+    if (sealed.has(keyOf(cell))) return new VStop('cannot_dig', `${name}${cellText(cell)} は水を塞ぐために自分で置いた物（掘り戻すと水が戻る）`, cell, '別の向きか、水の無い列で');
+    const built = STRUCTURE_LIGHT.test(name) ? builtAt(cell) : null;
     const unbreakable = block?.diggable === false || name === 'bedrock' || refusedByRule || neverDug;
-    const why = unbreakable ? `${name}${cellText(cell)} は${refusedByRule ? ' canDig に書かれているが体は壊さない決まりの' : neverDug ? ' 体は壊さない決まりの' : '壊せない'}ブロック` : `${name}${cellText(cell)} は canDig に無い（${away(cell)}）`;
-    return new VStop('cannot_dig', why, cell, unbreakable ? (neverDug ? 'toward を変えるか別の列で下りる' : undefined) : `canDig に ${name} を足せば進む`);
+    const why = unbreakable ? `${name}${cellText(cell)} は${refusedByRule ? ' canDig に書かれているが体は壊さない決まりの' : neverDug ? ' 体は壊さない決まりの' : '壊せない'}ブロック` : `${name}${cellText(cell)} は canDig に無い（${away(cell)}）${built ? `。${built}なので勝手には壊さない` : STRUCTURE_LIGHT.test(name) && structureBroken() >= STRUCTURE_LIGHT_MAX ? `。名指しされていない板・丸石をこの act で ${STRUCTURE_LIGHT_MAX} 個壊した` : ''}`;
+    return new VStop('cannot_dig', why, cell, unbreakable ? (neverDug ? 'toward を変えるか別の列で下りる' : undefined) : `壊してよいなら canDig に ${name} を足す（${built ? `${built}を壊すことになる` : '名指しした物は壊す'}）`);
   };
   /** Before anything of a level is dug: a cell it must open that is not allowed stops it now, not after two others were dug. */
   const precheckDig = (cells: Cell[]) => {
@@ -480,7 +502,10 @@ export async function vertical(ctx: StepContext, args: VerticalArgs): Promise<St
       if (!block) throw new VStop('unloaded', `${cellText(cell)} はまだ読み込まれていない`, cell);
       if (!solid(block)) return;
       if (!allowedAt(cell, String(block.name))) throw refuseDig(cell, block);
-      if (!rule.names.has(String(block.name)) && !ownLaid.has(keyOf(cell))) broke.set(String(block.name), (broke.get(String(block.name)) ?? 0) + 1);
+      if (!rule.names.has(String(block.name)) && !ownLaid.has(keyOf(cell)) && !isOwnLaid(bot, cell)) {
+        broke.set(String(block.name), (broke.get(String(block.name)) ?? 0) + 1);
+        if (STRUCTURE_LIGHT.test(String(block.name))) { structureLocal++; addActStructure(ctx.stop); }
+      }
       checkClock();
       if (work.dug >= limits.maxDig) {
         // The way left needs at most twice what was asked: the body goes on (told in the line); more than that is the planner's to decide, with the number it needs.
@@ -630,13 +655,14 @@ export async function vertical(ctx: StepContext, args: VerticalArgs): Promise<St
     if (target.distance >= 2) candidates.unshift(target.cell);
     const reasons: string[] = [];
     for (const cell of candidates) {
-      const laid = await layCell(cell);
+      if ((sealed.get(keyOf(cell)) ?? 0) >= SEAL_PER_CELL || sealsMade >= SEAL_MAX) { reasons.push('repeat'); continue; }
+      const laid = await layCell(cell, 'seal');
       if (laid.ok) return;   // the level's liquids are looked at again
       reasons.push(laid.reason);
       if (laid.reason === 'budget') break;
     }
-    const why = reasons.includes('budget') ? 'budget' : reasons.length && reasons.every(reason => reason === 'no_block') ? 'no_block' : 'unreachable';
-    const words = why === 'budget' ? `置く数の上限 ${limits.maxPlace} に着いた` : why === 'no_block' ? `canPlace の物を持っていない（${placeOrder.join('・') || 'canPlace が空'}）` : `${kindJa(target.kind)}のマスに届かない・当てる面が無い（${reasons.join('・')}）`;
+    const why = reasons.includes('budget') ? 'budget' : reasons.includes('repeat') ? 'repeat' : reasons.length && reasons.every(reason => reason === 'no_block') ? 'no_block' : 'unreachable';
+    const words = why === 'budget' ? `置く数の上限 ${limits.maxPlace} に着いた` : why === 'repeat' ? '同じ所を何度塞いでも液体が戻る（塞ぎは 1 か所 2 回、1 回の vertical で 12 回まで）' : why === 'no_block' ? `canPlace の物を持っていない（${placeOrder.join('・') || 'canPlace が空'}）` : `${kindJa(target.kind)}のマスに届かない・当てる面が無い（${reasons.join('・')}）`;
     throw new VStop('seal_failed', `${kindJa(target.kind)}${cellText(target.cell)} を塞げない（${why}: ${words}）`, target.cell,
       why === 'no_block' ? '置ける物を持ってから' : why === 'budget' ? 'maxPlace を増やして' : '別の形か、手で塞いで');
   };
@@ -668,8 +694,8 @@ export async function vertical(ctx: StepContext, args: VerticalArgs): Promise<St
   const aheadKind = (cell: Cell): AheadKind => {
     const block = blockAt(bot, cell);
     if (block === null || block === undefined) return 'unknown';
-    // A liquid is the liquid option's (stop or seal), not a cave to turn from.
-    if (liquidKind(block)) return 'rock';
+    // A liquid is no rock: a stair that meets it stops or seals (the liquid option), so a way that runs into a lake or a pool of lava is not the way with "the longest rock" to turn to.
+    if (liquidKind(block)) return 'open';
     // A solid block canDig does not name is no cave: the stair meets it and says so (cannot_dig), as before.
     if (solid(block)) return 'rock';
     return 'open';
@@ -725,7 +751,9 @@ export async function vertical(ctx: StepContext, args: VerticalArgs): Promise<St
   const pillarStep = async (from: Cell) => {
     const plan: Plan = { kind: 'pillar', from, to: shift(from, 0, 1), clear: [shift(from, 0, 2), shift(from, 0, 3)], floor: shift(from, 0, -1), enter: [from, shift(from, 0, 1), shift(from, 0, 2)], lowest: from.y - 1, highest: from.y + 3 };
     worldAndLoad(plan);
-    await pillarLevel(plan);
+    // pillarLevel leaves the hand a laying hand for its climb: after it (done, failed or cut) the hand is what it was (a stair's other cells are dug and walked, not laid).
+    const previousHand = host.actHandNow;
+    try { await pillarLevel(plan); } finally { host.actHandNow = previousHand; }
     pillared++;
   };
   /** A step down into air deeper than a harmless fall with nothing beside it to lay a floor against: a block laid in the cell stepped into (against the floor stood on), the floor laid against its underside, the first dug out again. */

@@ -6,6 +6,7 @@ import { composeVerticalLine, extendedLimit, paceWords, bestPickaxeName } from '
 import type { StepContext, StepOutcome } from '../../src/services/minebot/utils/primitives/common.js';
 import { clip, LINE_MAX, LINE_MAX_WITH_CAUSE, stoppedLine } from '../../src/services/minebot/utils/actReport.js';
 import { feetCell } from '../../src/services/minebot/utils/localMap.js';
+import { noteOwnLaid } from '../../src/services/minebot/utils/primitives/builtGuard.js';
 
 // 11/30 dig fixes for the hand `vertical` (REPORT chapter 10): the way ahead is read before a level is taken (a stair turns away from a cave), a deep cave with nothing to lay a floor
 // against is bridged from the step's own cell, a stair up in the open climbs on a pillar, a few planks and cobblestone of a built place are dug, the limits are stretched up to twice what
@@ -123,13 +124,82 @@ describe('vertical: a few planks and cobblestone of a built place are dug withou
     const sim = sim0(world('stone', 64, [column('oak_planks', 0, 57, 63, 0)]));
     const outcome = await run(sim, hand({ dir: 'down', shape: 'shaft', toY: 50, canDig: ['stone', 'dirt'] }));
     expect(outcome).toMatchObject({ ok: false, code: 'cannot_dig' });
-    expect(outcome.text).toContain('canDig に oak_planks を足せば進む');
+    expect(outcome.text).toContain('canDig に oak_planks を足す');
     expect(sim.bot.dugBlocks.filter((entry: string) => entry.startsWith('oak_planks')).length).toBe(6);
   });
   it('a block that is no building (diamond_block) still asks for the word', async () => {
     const sim = sim0(world('stone', 64, [cell('diamond_block', 0, 63, 0)]));
     const outcome = await run(sim, hand({ dir: 'down', shape: 'shaft', toY: 60, canDig: ['stone', 'dirt'] }));
     expect(outcome).toMatchObject({ ok: false, code: 'cannot_dig' });
+  });
+});
+
+describe('vertical: what people built is not broken without being named (the review: a village floor, a friend's house)', () => {
+  const village = (sim: HandsSim) => { (sim.bot as { landmarks?: unknown }).landmarks = [{ kind: 'village', position: { x: 0, y: 64, z: 0 } }]; };
+  const shaft = (toY = 60) => hand({ dir: 'down', shape: 'shaft', toY, canDig: ['stone', 'dirt'] });
+  it('planks in a village are not dug: the stop says it is a village's, and which name to add', async () => {
+    const sim = sim0(world('stone', 64, [cell('oak_planks', 0, 63, 0)]));
+    village(sim);
+    const outcome = await run(sim, shaft());
+    expect(outcome).toMatchObject({ ok: false, code: 'cannot_dig' });
+    expect(outcome.text).toContain('村の中の物');
+    expect(outcome.text).toContain('canDig に oak_planks を足す');
+    expect(sim.bot.dugBlocks.filter((entry: string) => entry.startsWith('oak_planks')).length).toBe(0);
+  });
+  it('cobblestone beside a bed (8 cells or less) is a house's: not dug; the same cobblestone with nothing built near is', async () => {
+    const near = sim0(world('stone', 64, [cell('cobblestone', 0, 63, 0), cell('white_bed', 4, 63, 3)]), [0, 64, 0]);
+    const refused = await run(near, hand({ dir: 'down', shape: 'shaft', toY: 60, canDig: ['dirt'] }));
+    expect(refused).toMatchObject({ ok: false, code: 'cannot_dig' });
+    expect(refused.text).toContain('white_bed');
+    const far = sim0(world('stone', 64, [cell('cobblestone', 0, 63, 0), cell('white_bed', 12, 63, 12)]));
+    const allowed = await run(far, hand({ dir: 'down', shape: 'shaft', toY: 62, canDig: ['dirt', 'stone'] }));
+    expect(allowed.ok, allowed.text).toBe(true);
+  });
+  it('a name the planner wrote in canDig is dug in a village as before', async () => {
+    const sim = sim0(world('stone', 64, [cell('oak_planks', 0, 63, 0)]));
+    village(sim);
+    const outcome = await run(sim, hand({ dir: 'down', shape: 'shaft', toY: 62, canDig: ['stone', 'dirt', 'oak_planks'] }));
+    expect(outcome.ok, outcome.text).toBe(true);
+  });
+  it('a block the body laid itself (told to the body, an earlier call) is dug even in a village', async () => {
+    const sim = sim0(world('stone', 64, [cell('cobblestone', 0, 63, 0)]));
+    village(sim);
+    noteOwnLaid(sim.bot, { x: 0, y: 63, z: 0 });
+    const outcome = await run(sim, hand({ dir: 'down', shape: 'shaft', toY: 62, canDig: ['dirt'] }));
+    expect(outcome.ok, outcome.text).toBe(true);
+  });
+  it('the six are counted over the whole act: two hands of one act break six together, not six each', async () => {
+    const sim = sim0(world('stone', 64, [column('oak_planks', 0, 55, 63, 0)]));
+    const stop = new AbortController().signal;
+    const shared = (): StepContext => ({ ...ctxOf(sim), stop });
+    const first = await drive(sim, vertical(shared(), shaft(60)));
+    expect(first.ok, first.text).toBe(true);
+    const second = await drive(sim, vertical(shared(), shaft(52)));
+    expect(second).toMatchObject({ ok: false, code: 'cannot_dig' });
+    expect(sim.bot.dugBlocks.filter((entry: string) => entry.startsWith('oak_planks')).length).toBe(6);
+  });
+});
+
+describe('vertical: liquids are no rock to turn to; a block laid to seal is not dug back; a pillar leaves the hand as it was', () => {
+  it('a lake to the north and a cave to the south: the stair does not turn to the lake as to "the longest rock"', async () => {
+    const sim = sim0(world('andesite', 64, [column('air', 0, 55, 62, 2), column('water', 0, 55, 62, -2)]));
+    const outcome = await run(sim, hand({ dir: 'down', shape: 'stairs', toward: 'south', toY: 58, liquid: 'stop' }));
+    if (outcome.text.includes('向きを')) expect(outcome.text).not.toContain('南から北へ');
+    expect(sim.bot.dugBlocks.some((entry: string) => /@0,d+,-2$/u.test(entry))).toBe(false);
+  });
+  it('water in the next cell, liquid=seal: it is sealed, and the sealed block is not dug back even when canDig names it', async () => {
+    const sim = sim0(world('stone', 64, [cell('water', 0, 62, 0)]), [0, 64, 0], [PICK, COBBLE]);
+    const outcome = await run(sim, hand({ dir: 'down', shape: 'shaft', toY: 58, liquid: 'seal', canDig: ['stone', 'dirt', 'cobblestone'], canPlace: ['cobblestone'] }));
+    expect(outcome.ok).toBe(false);
+    expect(sim.bot.dugBlocks.filter((entry: string) => entry.startsWith('cobblestone@')).length).toBe(0);
+  });
+  it('after a pillar level inside a stair the hand is the hand it was ("vertical", not "vertical-place")', async () => {
+    const pillar: Layer = (x, y, z) => (x === 0 && z === 0 && y < 70 ? 'andesite' : undefined);
+    const sim = sim0(world('andesite', 64, [pillar]), [0, 70, 0], [PICK, COBBLE]);
+    (sim.bot as { actHandNow?: string }).actHandNow = 'vertical';
+    const outcome = await run(sim, hand({ dir: 'up', shape: 'stairs', toward: 'south', toY: 72 }));
+    expect(outcome.ok, outcome.text).toBe(true);
+    expect((sim.bot as { actHandNow?: string }).actHandNow).toBe('vertical');
   });
 });
 
