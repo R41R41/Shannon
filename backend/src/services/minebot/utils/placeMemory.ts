@@ -6,7 +6,7 @@ import {
   biomesAround, describeBiomes, noteBiome,
   describeLastDeath, describeSeenReach, DRAGON_PLACES, DROP_LIFETIME_MS, emptyPlaceMemory, forgetPlaces, indexPlaces, makeRoom, mapSummary, markSeen, mergeRadius, observedDeaths, parsePlaceMemory,
   type ObservedDeath, type EyeThrowRecord,
-  placesDigest, rankLost, recallPlaces, recordDeath, recordEyeThrow, rememberPlace, seenReach, type PlaceKeep, type PlaceMemoryState, type RecalledPlace, type Sighting,
+  placesDigest, rankLost, recallPlaces, recordDeath, recordEyeThrow, rememberPlace, seenReach, type Place, type PlaceKeep, type PlaceMemoryState, type RecalledPlace, type Sighting,
 } from '../../../modules/minecraftLearning/places.js';
 import { biomeFitsDimension } from './biomeNames.js';
 import { isBedName } from './bedRules.js';
@@ -687,16 +687,34 @@ export function installPlaceMemory(bot: MemoryBot, options: { file?: string } = 
   let file = options.file;
   /** What the file looked like when this memory last read or wrote it (modified time and size): a different look at the next save means someone else wrote it since. */
   let fileStamp = '';
-  const stampOf = (from: string): string => { try { const stat = fs.statSync(from); return `${stat.mtimeMs}:${stat.size}`; } catch { return ''; } };
+  /**
+   * 11/30: the ways gone before (`route_old`) are kept in a file of their own beside the places (`<places file>.routes`), not in the places file: a version that does not know the kind
+   * (the one before this, after a rollback) reads the places file as ordinary places and would show every old stop of a way as a place to the head. The places file never has them;
+   * the other file is written the way it is (a temporary file, then renamed), is read with it, and is part of what "someone else wrote the file" looks at.
+   */
+  const routesFileOf = (from: string): string => `${from}.routes`;
+  const statOf = (from: string): string => { try { const stat = fs.statSync(from); return `${stat.mtimeMs}:${stat.size}`; } catch { return ''; } };
+  const stampOf = (from: string): string => `${statOf(from)}|${statOf(routesFileOf(from))}`;
+  /** Set when a read took a way gone before out of the places file itself (written there by the version that began with the kind): the next save moves it, once. */
+  let migrated = false;
   const load = (from: string): PlaceMemoryState => {
-    try { if (fs.existsSync(from)) { const read = parsePlaceMemory(JSON.parse(fs.readFileSync(from, 'utf8'))); if (from === file) fileStamp = stampOf(from); return read; } }
+    let read = emptyPlaceMemory();
+    try { if (fs.existsSync(from)) { read = parsePlaceMemory(JSON.parse(fs.readFileSync(from, 'utf8'))); if (from === file) fileStamp = stampOf(from); } }
     catch (error) { log.warn(`場所の記憶を読めなかった（空から始める）: ${String(error)}`); }
-    return emptyPlaceMemory();
+    let ways: Place[] = [];
+    try { if (fs.existsSync(routesFileOf(from))) ways = parsePlaceMemory(JSON.parse(fs.readFileSync(routesFileOf(from), 'utf8'))).places.filter(place => place.kind === ROUTE_OLD); }
+    catch (error) { log.warn(`道の記憶を読めなかった（なしで始める）: ${String(error)}`); }
+    // What the places file itself holds of this kind came from the version that wrote them there: taken into the ways, and out of the places file at the next save.
+    const inPlaces = read.places.filter(place => place.kind === ROUTE_OLD);
+    if (inPlaces.length) { read.places = read.places.filter(place => place.kind !== ROUTE_OLD); migrated = true; }
+    const known = new Set<string>();
+    for (const place of [...ways, ...inPlaces]) if (!known.has(place.id)) { known.add(place.id); read.places.push(place); }
+    return read;
   };
   const state = file ? load(file) : emptyPlaceMemory();
   const dimension = () => String(bot.game?.dimension ?? 'overworld');
   const here = () => bot.entity?.position ?? new Vec3(0, 0, 0);
-  let dirty = false;
+  let dirty = migrated;
   /** The spikes whose crystal this process saw standing, until the memory is bound to its file (persistTo): the file's "gone" for them is stale. */
   const spikesStanding = new Set<number>();
   let savedAt = Date.now();
@@ -712,8 +730,15 @@ export function installPlaceMemory(bot: MemoryBot, options: { file?: string } = 
         log.info(`場所の記憶: ${path.basename(file)} が別の所で書き換えられていたので、ファイルの中身に、この体が覚えた分を足した（壊れた台座 ${(theirs.spikesGone ?? []).length} か所）`);
       }
       fs.mkdirSync(path.dirname(file), { recursive: true });
+      // The ways first, then the places: a stop between the two leaves a way that is also still in the places file (read once, as a move, the next time), never a way lost.
+      const ways = memory.state.places.filter(place => place.kind === ROUTE_OLD);
+      if (ways.length || fs.existsSync(routesFileOf(file))) {
+        const routesTemporary = `${routesFileOf(file)}.${process.pid}.tmp`;
+        fs.writeFileSync(routesTemporary, JSON.stringify({ version: 1, places: ways }), { mode: 0o600 });
+        fs.renameSync(routesTemporary, routesFileOf(file));
+      }
       const temporary = `${file}.${process.pid}.tmp`;
-      fs.writeFileSync(temporary, JSON.stringify(memory.state), { mode: 0o600 });
+      fs.writeFileSync(temporary, JSON.stringify(ways.length ? { ...memory.state, places: memory.state.places.filter(place => place.kind !== ROUTE_OLD) } : memory.state), { mode: 0o600 });
       fs.renameSync(temporary, file);
       fileStamp = stampOf(file);
       dirty = false; savedAt = Date.now();
@@ -722,7 +747,12 @@ export function installPlaceMemory(bot: MemoryBot, options: { file?: string } = 
   /** What this process remembers (`before`) put into the state just read from the file (places, deaths, the spikes seen destroyed, the eye throws, the columns seen, the biomes). `standing`: leave out of the file's "gone" the crystals this process has seen standing. spikesStanding is kept after a read: a body re-reads its file at every spawn, and the file may still say "gone" for a crystal this process has seen standing since. */
   const absorb = (before: PlaceMemoryState, standing: boolean): void => {
     const now = Date.now();
-    for (const place of before.places) rememberPlace(memory.state, place, now);
+    for (const place of before.places) {
+      // A way gone before is joined by its own id (rememberPlace would fold the stops of two ways into one and drop the leg number); the ways of a dimension stay within ROUTE_LEGS_KEPT.
+      if (place.kind === ROUTE_OLD) { if (!memory.state.places.some(other => other.id === place.id)) memory.state.places.push({ ...place }); continue; }
+      rememberPlace(memory.state, place, now);
+    }
+    trimLegs();
     for (const death of before.deaths ?? []) recordDeath(memory.state, death);
     // What the file says is gone, less what this process has seen standing since (its crystal was there), and what this process saw destroyed.
     const kept = [...new Set([...(memory.state.spikesGone ?? []).filter(index => !standing || !spikesStanding.has(index)), ...(before.spikesGone ?? [])])].sort((a, b) => a - b);
@@ -1166,9 +1196,15 @@ export function installPlaceMemory(bot: MemoryBot, options: { file?: string } = 
       place.kind = ROUTE_OLD; place.leg = leg;
       place.id = `${ROUTE_OLD}@${where}:${place.position.x},${place.position.y},${place.position.z}#${leg}`;
     }
-    forgetPlaces(memory.state, place => place.kind === ROUTE_OLD && place.dimension === where && (place.leg ?? 0) <= leg - ROUTE_LEGS_KEPT);
+    trimLegs();
     dirty = true;
   };
+  /** The ways gone before are kept at most ROUTE_LEGS_KEPT to a dimension (the newest by leg number); the older go. */
+  function trimLegs(): void {
+    const newest = new Map<string, number>();
+    for (const place of memory.state.places) if (place.kind === ROUTE_OLD) newest.set(place.dimension, Math.max(newest.get(place.dimension) ?? 0, place.leg ?? 0));
+    forgetPlaces(memory.state, place => place.kind === ROUTE_OLD && (place.leg ?? 0) <= (newest.get(place.dimension) ?? 0) - ROUTE_LEGS_KEPT);
+  }
   let routeDimension: string | null = null, routeOriginInTicks = 0, routeOriginNote = ROUTE_GATE;
   bot.on('spawn', () => {
     job = null; queue.clear(); caves = newCaveCache(); seedLoadedColumns();

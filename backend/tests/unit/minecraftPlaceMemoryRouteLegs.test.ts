@@ -1,4 +1,7 @@
 import { EventEmitter } from 'node:events';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Vec3 } from 'vec3';
 import { installPlaceMemory, ROUTE_LEGS_KEPT } from '../../src/services/minebot/utils/placeMemory.js';
@@ -111,5 +114,133 @@ describe('the way gone before is kept, per dimension', () => {
     const bot = body();
     bot.emit('spawn');
     expect(bot.placeMemory.earlierRoutes()).toEqual([]);
+  });
+});
+
+describe('the ways gone before in their own file (a rollback must not show their stops as places)', () => {
+  const withTempFile = (run: (file: string) => void) => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'places-routes-'));
+    try { run(path.join(directory, 'world.json')); } finally { fs.rmSync(directory, { recursive: true, force: true }); }
+  };
+  /** A body bound to `file` that walked a way in the Nether, came back by a death, so the way is a way gone before. */
+  const walked = (file: string, stops: number[] = [100, 140, 200]) => {
+    const bot = body();
+    bot.emit('spawn');
+    bot.placeMemory.persistTo(file);
+    for (const x of stops) bot.placeMemory.routeStop({ x, y: 64, z: 0 }, 2);
+    arrive(bot, 'minecraft:overworld', [0.5, 66, 0.5], true);
+    return bot;
+  };
+  const kindsIn = (file: string): string[] => (JSON.parse(fs.readFileSync(file, 'utf8')).places as Array<{ kind: string }>).map(place => place.kind);
+
+  it('writes them to <file>.routes and never to the places file; a body that reads the files has them back with their leg numbers', () => {
+    withTempFile(file => {
+      const bot = walked(file);
+      bot.placeMemory.flush();
+      expect(kindsIn(file)).not.toContain('route_old');
+      expect(kindsIn(`${file}.routes`)).toEqual(['route_old', 'route_old', 'route_old']);
+      const next = body();
+      next.emit('spawn');
+      next.placeMemory.persistTo(file);
+      const earlier = next.placeMemory.earlierRoutes();
+      expect(earlier).toHaveLength(1);
+      expect(earlier[0].stops.map((stop: any) => stop.x)).toEqual([100, 140, 200]);
+    });
+  });
+
+  it('the places file reads as it did before this change: only the kinds a version that does not know route_old understands (the way now stays where it was)', () => {
+    withTempFile(file => {
+      const bot = walked(file);
+      bot.placeMemory.routeStop({ x: 5, y: 64, z: 5 }, 0);
+      bot.placeMemory.flush();
+      const kinds = kindsIn(file);
+      expect(kinds.every(kind => kind !== 'route_old')).toBe(true);
+      expect(kinds).toContain('route_stop');
+    });
+  });
+
+  it('moves what the version that wrote them into the places file left there: read once, out of the places file at the next save, into the routes file', () => {
+    withTempFile(file => {
+      const bot = walked(file);
+      bot.placeMemory.flush();
+      // The places file as the earlier version wrote it: the ways inside it, no routes file.
+      const ways = JSON.parse(fs.readFileSync(`${file}.routes`, 'utf8')).places;
+      const placesFile = JSON.parse(fs.readFileSync(file, 'utf8'));
+      placesFile.places.push(...ways);
+      fs.writeFileSync(file, JSON.stringify(placesFile));
+      fs.rmSync(`${file}.routes`);
+      const next = body();
+      next.emit('spawn');
+      next.placeMemory.persistTo(file);
+      expect(next.placeMemory.earlierRoutes()[0].stops.map((stop: any) => stop.x)).toEqual([100, 140, 200]);
+      next.placeMemory.flush();
+      expect(kindsIn(file)).not.toContain('route_old');
+      expect(kindsIn(`${file}.routes`)).toHaveLength(3);
+      // and once more, nothing is doubled
+      const again = body();
+      again.emit('spawn');
+      again.placeMemory.persistTo(file);
+      expect(again.placeMemory.earlierRoutes()).toHaveLength(1);
+      expect(again.placeMemory.earlierRoutes()[0].stops).toHaveLength(3);
+    });
+  });
+
+  it('a save stopped half way: a temporary file left over is not read, and a routes file that cannot be read starts empty without stopping the places', () => {
+    withTempFile(file => {
+      const bot = walked(file);
+      bot.placeMemory.flush();
+      fs.writeFileSync(`${file}.routes.4242.tmp`, '{"version":1,"places":[');
+      const next = body();
+      next.emit('spawn');
+      next.placeMemory.persistTo(file);
+      expect(next.placeMemory.earlierRoutes()).toHaveLength(1);
+      fs.writeFileSync(`${file}.routes`, '{"version":1,"pla');
+      const broken = body();
+      broken.emit('spawn');
+      broken.placeMemory.persistTo(file);
+      expect(broken.placeMemory.earlierRoutes()).toEqual([]);
+      expect(broken.placeMemory.state.places.some((place: any) => place.kind === 'bed' || place.kind === 'route_stop')).toBe(false);
+    });
+  });
+
+  it('joins when the files were written by someone else meanwhile: the ways of both are there, each with its own leg (not folded into one)', () => {
+    withTempFile(file => {
+      const first = walked(file, [100, 140, 200]);
+      first.placeMemory.flush();
+      // Another body (another process) adds a second way and saves.
+      const other = body();
+      other.emit('spawn');
+      other.placeMemory.persistTo(file);
+      for (const x of [300, 340]) other.placeMemory.routeStop({ x, y: 64, z: 0 }, 1);
+      arrive(other, 'minecraft:overworld', [0.5, 66, 0.5], true);
+      other.placeMemory.flush();
+      // The first body learns something and saves over a file that changed since it read it.
+      first.placeMemory.routeStop({ x: 7, y: 64, z: 7 }, 0);
+      first.placeMemory.flush();
+      const read = body();
+      read.emit('spawn');
+      read.placeMemory.persistTo(file);
+      const legs = read.placeMemory.state.places.filter((place: any) => place.kind === 'route_old');
+      expect([...new Set(legs.map((place: any) => place.leg))].sort()).toEqual([1, 2]);
+      expect(legs.map((place: any) => place.position.x).sort((a: number, b: number) => a - b)).toEqual([100, 140, 200, 300, 340]);
+      expect(legs.every((place: any) => typeof place.leg === 'number')).toBe(true);
+    });
+  });
+
+  it('after a join the ways of a dimension are still at most ROUTE_LEGS_KEPT', () => {
+    withTempFile(file => {
+      const bot = body();
+      bot.emit('spawn');
+      bot.placeMemory.persistTo(file);
+      for (let leg = 0; leg < ROUTE_LEGS_KEPT + 2; leg++) {
+        bot.placeMemory.routeStop({ x: 10 * leg, y: 64, z: 0 }, 0);
+        arrive(bot, 'minecraft:overworld', [0.5, 66, 0.5], true);
+        bot.placeMemory.flush();
+      }
+      const read = body();
+      read.emit('spawn');
+      read.placeMemory.persistTo(file);
+      expect(read.placeMemory.earlierRoutes()).toHaveLength(ROUTE_LEGS_KEPT);
+    });
   });
 });
