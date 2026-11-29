@@ -25,11 +25,11 @@ const BEEF = { name: 'cooked_beef', type: 10, count: 2 }, BREAD = { name: 'bread
 const SWORD = { name: 'iron_sword', type: 20, count: 1 }, AXE = { name: 'stone_axe', type: 21, count: 1 }, PICK = { name: 'iron_pickaxe', type: 22, count: 1 };
 
 /** A body on a flat floor (stone at and under y 64) with the given creatures; the off-hand holds a shield, so the last stand's blow is the (a) hand. */
-function room(options: { health?: number; food?: number; items?: any[]; mobs?: any[]; noShield?: boolean } = {}): any {
+function room(options: { health?: number; food?: number; items?: any[]; mobs?: any[]; noShield?: boolean; dimension?: string } = {}): any {
   const entities: Record<string, any> = {};
   for (const entity of options.mobs ?? []) entities[entity.id] = entity;
   return {
-    health: options.health ?? 20, food: options.food ?? 20, game: { dimension: 'the_nether' }, heldItem: null,
+    health: options.health ?? 20, food: options.food ?? 20, game: { dimension: options.dimension ?? 'the_nether' }, heldItem: null,
     entity: { id: 1, name: 'player', position: new Vec3(0.5, 65, 0.5), onGround: true, yaw: 0, pitch: 0 }, entities,
     registry: { entitiesByName: { blaze: { type: 'hostile' }, zombie: { type: 'hostile' }, zombified_piglin: { type: 'hostile' } } },
     inventory: { items: () => options.items ?? [], slots: Object.assign(new Array(46).fill(null), { 45: { name: 'shield' } }) },
