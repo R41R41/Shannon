@@ -14,6 +14,7 @@ export const STRUCTURE_LIGHT_MAX = 6;
 
 /** The limit after the body stretches it: `used + need` when that is at most twice what was asked, else null (the stop stands, with the number that is needed). */
 export function extendedLimit(asked: number, used: number, need: number): number | null {
+  if (!(asked > 0)) return null;   // a limit of 0 is "none": not stretched
   const total = used + Math.max(1, need);
   return total <= Math.max(2 * asked, asked + 1) ? total : null;
 }
@@ -33,8 +34,8 @@ export function paceWords(input: { levels: number; elapsedMs: number; left: numb
   if (input.levels < 2 || input.left <= 0) return null;
   const each = input.elapsedMs / input.levels / 1000;
   const total = Math.ceil(each * input.left);
-  const tool = input.pickaxe ? (/^(?:wooden|stone|golden)_/u.test(input.pickaxe) ? `今の道具は ${input.pickaxe}（弱い）` : null) : '今はツルハシが無く素手';
-  const slow = each >= 10 && tool ? `。${tool}ので遅い。強いツルハシを作ってから続けるほうが早い` : '';
+  const tool = input.pickaxe ? (/^(?:wooden|stone|golden)_/u.test(input.pickaxe) ? `${input.pickaxe}（弱い）` : null) : '素手（ツルハシが無い）';
+  const slow = each >= 10 && tool ? `。${tool}のため 1 段が遅い。強いツルハシを作ってから続けるほうが早い` : '';
   return `ここまで 1 段 ${each.toFixed(1)} 秒、残り ${input.left} 段で全部あと約 ${total} 秒${slow}`;
 }
 

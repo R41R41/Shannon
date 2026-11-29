@@ -20,13 +20,13 @@ const { drop } = await import('../../src/services/minebot/utils/primitives/body.
 // ===== 1. the root first =====
 
 describe('stoppedLine: the root of the stop comes first and is not cut; the explanation is cut from the back', () => {
-  it('without a cause the line is what it was (160 at most, the cell at the back)', () => {
+  it('without a cause the line is what it was (LINE_MAX at most, the cell at the back)', () => {
     const line = stoppedLine('wall', 'あ'.repeat(300), 'stone', undefined, '（同じ所・同じ理由で2回目）');
     expect(line.length).toBe(LINE_MAX);
     expect(line.startsWith('歩いて進めない: ')).toBe(true);
     expect(line.endsWith('（同じ所・同じ理由で2回目）。そのマスは stone')).toBe(true);
   });
-  it('with a cause: 歩いて進めない（元: …）: text; 260 at most; the cause whole', () => {
+  it('with a cause: 歩いて進めない（元: …）: text; LINE_MAX_WITH_CAUSE at most; the cause whole', () => {
     const line = stoppedLine('stuck', '4秒進めず止まった（今 (1,64,0)）。' + 'あ'.repeat(400), 'air', '経路探索は道を見つけたが体は進まなかった・水の中・今のマスが水の流れ 5', '（同じ所・同じ理由で3回目）');
     expect(line.startsWith('歩いて進めない（元: 経路探索は道を見つけたが体は進まなかった・水の中・今のマスが水の流れ 5）: 4秒進めず止まった')).toBe(true);
     expect(line.length).toBe(LINE_MAX_WITH_CAUSE);

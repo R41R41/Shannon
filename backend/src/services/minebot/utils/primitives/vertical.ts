@@ -668,8 +668,10 @@ export async function vertical(ctx: StepContext, args: VerticalArgs): Promise<St
   const aheadKind = (cell: Cell): AheadKind => {
     const block = blockAt(bot, cell);
     if (block === null || block === undefined) return 'unknown';
-    if (liquidKind(block)) return 'open';
-    if (solid(block)) return allowedAt(cell, String(block.name)) ? 'rock' : 'open';
+    // A liquid is the liquid option's (stop or seal), not a cave to turn from.
+    if (liquidKind(block)) return 'rock';
+    // A solid block canDig does not name is no cave: the stair meets it and says so (cannot_dig), as before.
+    if (solid(block)) return 'rock';
     return 'open';
   };
   const reconsiderToward = (from: Cell) => {
@@ -762,6 +764,8 @@ export async function vertical(ctx: StepContext, args: VerticalArgs): Promise<St
         const laid = await layCell(plan.floor);
         if (!laid.ok) {
           if (laid.reason === 'budget') throw new VStop('limit_place', `置く数の上限 ${limits.maxPlace} に着いた（足場 ${cellText(plan.floor)} が要る）`, plan.floor, placeHint());
+          // The step cannot be laid against anything (no face, out of reach, the body over it) but blocks are held: the body piles them under its feet and goes up that way.
+          if (laid.reason !== 'no_block') { await pillarStep(plan.from); return; }
           throw new VStop('no_place', `足場 ${cellText(plan.floor)} を置けない（${laid.reason === 'no_block' ? `canPlace の物 ${placeOrder.join('・')} を持っていない` : laid.reason === 'no_face' ? '当てる面が無い' : '届かない・体が重なる'}）`, plan.floor, laid.reason === 'no_block' ? '置ける物を持ってから' : undefined);
         }
         if (!laid.confirmed) scaffoldUnconfirmed = true;   // the world did not show it in a block update: walked on, not counted
