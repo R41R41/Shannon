@@ -162,7 +162,9 @@ export function destOf(hand: (StepLike & { rel?: boolean }) | undefined, dimensi
   const spot = hand.to ?? (hand.do === 'walk' && Array.isArray(hand.path) ? hand.path.at(-1) : undefined);
   const p = spot as { x?: unknown; y?: unknown; z?: unknown } | undefined;
   if (!p || typeof p.x !== 'number' || typeof p.z !== 'number' || !Number.isFinite(p.x) || !Number.isFinite(p.z)) return null;
-  const world = typeof dimension === 'string' && dimension ? dimension : undefined;
+  // The mod names its world with the namespace (minecraft:overworld) and compares exactly; the body's game.dimension has none (dimensionKeeper strips it), so it is put on here.
+  const named = typeof dimension === 'string' ? dimension.trim() : '';
+  const world = named ? (named.startsWith('minecraft:') ? named : `minecraft:${named}`) : undefined;
   return { x: p.x, ...(typeof p.y === 'number' && Number.isFinite(p.y) ? { y: p.y } : {}), z: p.z, ...(world ? { dimension: world } : {}) };
 }
 

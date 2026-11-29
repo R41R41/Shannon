@@ -15,7 +15,7 @@ const receipt = (id: string, outcome = 'completed') => ({ id, connectionId: 'k1'
 function setup(patch: Record<string, unknown> = {}) {
   const posts: Array<{ route: string; body: any }> = [];
   const fetcher = vi.fn(async (url: string, init: any) => { posts.push({ route: new URL(url).pathname, body: JSON.parse(init.body) }); return new Response('{}'); });
-  const body: any = Object.assign(new EventEmitter(), { game: { dimension: 'minecraft:overworld' }, inventory: { items: () => [] as any[] } }, patch);
+  const body: any = Object.assign(new EventEmitter(), { game: { dimension: 'overworld' }, inventory: { items: () => [] as any[] } }, patch);
   const bridge = new CommonFcaUiModBridge({ baseUrl: () => 'http://127.0.0.1:1', fetcher: fetcher as unknown as typeof fetch, source: body });
   bridge.start();
   const aim = () => posts.filter(post => post.route === '/task').at(-1)?.body.aim;
@@ -29,6 +29,13 @@ describe('destOf: the end point of the hand that runs', () => {
     expect(destOf(GO, 'minecraft:overworld')).toEqual({ x: 120, y: 64, z: -30, dimension: 'minecraft:overworld' });
     expect(destOf({ do: 'go', to: { x: 120, z: -30 } }, 'minecraft:the_nether')).toEqual({ x: 120, z: -30, dimension: 'minecraft:the_nether' });
     expect(destOf({ do: 'go', to: { x: 120, z: -30 } }, undefined)).toEqual({ x: 120, z: -30 });
+  });
+  it('the world is sent with the namespace the mod compares exactly: the body names it bare (overworld, the_nether, the_end), and one already named is not doubled', () => {
+    for (const world of ['overworld', 'the_nether', 'the_end']) {
+      expect(destOf(GO, world)?.dimension).toBe(`minecraft:${world}`);
+      expect(destOf(GO, `minecraft:${world}`)?.dimension).toBe(`minecraft:${world}`);
+    }
+    expect(destOf(GO, '')).not.toHaveProperty('dimension');
   });
   it('a walk: its to, else the last point of its path', () => {
     expect(destOf({ do: 'walk', to: { x: 5, y: 60, z: 6 } }, 'w')).toMatchObject({ x: 5, y: 60, z: 6 });
@@ -125,7 +132,7 @@ describe('what the task push carries in aim', () => {
   });
 
   it('carries the world the body is in (another world for the mod to compare), and nothing for the pearls when the hunt has no goal', async () => {
-    const { bridge, body, aim } = setup({ game: { dimension: 'minecraft:the_nether' } });
+    const { bridge, body, aim } = setup({ game: { dimension: 'the_nether' } });
     bridge.commandStarted(act('c1', { hands: [GO], why: '行く' }));
     body.emit('minebotActStep', { index: 0, status: 'in_progress' });
     await flush();
