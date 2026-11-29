@@ -116,6 +116,11 @@ export function isKnownMinecraftName(name: string | undefined, table: Record<str
   return wanted !== '' && Object.values(table).some(known => known.toLowerCase() === wanted);
 }
 
+/** What a person the table does not hold is told when they press login or logout (the owner and the people in the table may; the slash command is the owner's alone). */
+const UNKNOWN_PERSON_TEXT = '入る・出るは、名簿にある人だけです';
+/** A wait this old is not taken for a wait that is still going (the lifecycle ends a request within its own deadline). */
+const LIFECYCLE_WAIT_STALE_MS = 3 * 60_000;
+
 /** Said once, on a mod person's own screen, when no voice conversation can be started for them. */
 const NO_ROOM_TEXT = '声の会話は今つながっていません（この会話が頭に束ねられていません）。';
 
@@ -1391,16 +1396,34 @@ export class VoiceManager implements VoiceGateway {
     const role = isOwnerMinecraftName(person.name) ? 'owner' : isKnownMinecraftName(person.name) ? 'companion' : null;
     if (!role) {
       logger.info(`[ShannonLifecycle] request ${action} via=mod name=${person.name} result=refused reason=unknown_person`, 'cyan');
-      this.modHub.sendHeard(person.uuid, false, HeardReason.LifecycleDone, LIFECYCLE_TEXT.ownerOnly);
+      this.modHub.sendHeard(person.uuid, false, HeardReason.LifecycleDone, UNKNOWN_PERSON_TEXT);
       return;
     }
+    // One wait for one person: pressing the same button again while the first press is still waiting adds no second wait (the lifecycle would tell this person the end twice); they are told it is under way.
+    const waiting = this.lifecycleWaits.get(person.uuid);
+    const live = !!waiting && Date.now() - waiting.at < LIFECYCLE_WAIT_STALE_MS;
+    if (live && waiting!.action === action) {
+      logger.info(`[ShannonLifecycle] request ${action} via=mod name=${person.name} role=${role} result=same_wait`, 'cyan');
+      this.modHub.sendHeard(person.uuid, false, HeardReason.LifecycleProgress, LIFECYCLE_TEXT.inProgress[action]);
+      return;
+    }
+    // The other direction while one is waiting goes to the lifecycle as before (it answers that it is not possible now) and does not take the place of the wait that is going.
+    const mine = { action, at: Date.now() };
+    if (!live) this.lifecycleWaits.set(person.uuid, mine);
+    const release = () => { if (this.lifecycleWaits.get(person.uuid) === mine) this.lifecycleWaits.delete(person.uuid); };
     logger.info(`[ShannonLifecycle] request ${action} via=mod name=${person.name} role=${role} result=allowed`, 'cyan');
     const notify: LifecycleNotify = (done, text) => {
+      if (done) release();
       this.modHub.sendHeard(person.uuid, false, done ? HeardReason.LifecycleDone : HeardReason.LifecycleProgress, text);
     };
     void this.lifecycle().request({ action, via: 'mod', actor: person.name, requestId: person.uuid, notify })
-      .catch(error => logger.warn(`[ShannonLifecycle] request failed: ${error instanceof Error ? error.message : String(error)}`));
+      .catch(error => {
+        release();
+        logger.warn(`[ShannonLifecycle] request failed: ${error instanceof Error ? error.message : String(error)}`);
+      });
   }
+  /** The mod people who have a login or logout waiting (by mod uuid): the direction and when it was asked. */
+  private readonly lifecycleWaits = new Map<string, { action: LifecycleAction; at: number }>();
 
   /** `/minecraft_body`: the owner only. The answer is private to them: first the reply, then a follow-up for each later line (up to the end). */
   async handleMinecraftBody(interaction: ChatInputCommandInteraction): Promise<void> {

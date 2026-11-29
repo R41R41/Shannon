@@ -156,7 +156,7 @@ describe('VoiceManager: the owner at the mod asks her body to go in or out', () 
 
     sim.ctrl(YUMMY, CtrlOp.Login, 0); // a guest
     await waitFor(() => sim.heard(YUMMY).length === 1, 1_000, 'the refusal');
-    expect(sim.heard(YUMMY)[0]).toMatchObject({ answered: false, reason: HeardReason.LifecycleDone, text: '入る・出るは持ち主だけです' });
+    expect(sim.heard(YUMMY)[0]).toMatchObject({ answered: false, reason: HeardReason.LifecycleDone, text: '入る・出るは、名簿にある人だけです' });
     expect(driven.heads).toHaveLength(0);
 
     sim.ctrl(RAI, CtrlOp.Login, 1); // not an arg this body knows
@@ -178,8 +178,10 @@ describe('VoiceManager: the owner at the mod asks her body to go in or out', () 
     expect(sim.heard(RAI)[2]).toMatchObject({ reason: HeardReason.LifecycleDone, text: 'いまは出られません（入っている途中です）' });
 
     driven.set('joined');
-    await waitFor(() => sim.heard(RAI).length === 5, 1_000, 'the end');
-    expect(sim.heard(RAI).slice(3).map(line => [line.reason, line.text])).toEqual([[HeardReason.LifecycleDone, '入りました'], [HeardReason.LifecycleDone, '入りました']]);
+    await waitFor(() => sim.heard(RAI).length === 4, 1_000, 'the end');
+    // One wait for one person: the second press added none, so the end is told once (before, twice).
+    await sleep(60);
+    expect(sim.heard(RAI).slice(3).map(line => [line.reason, line.text])).toEqual([[HeardReason.LifecycleDone, '入りました']]);
   });
 
   it('lets a companion the table holds log her in and out, writes down who asked what, and leaves everything else to the owner', async () => {
@@ -223,6 +225,27 @@ describe('VoiceManager: the owner at the mod asks her body to go in or out', () 
     await waitFor(() => sim.heard(STRANGER).length === 1, 1_000, 'the refusal');
     expect(driven.heads).toHaveLength(0);
     expect(hoisted.logged.some(line => line.includes('request logout via=mod name=someone_else result=refused'))).toBe(true);
+  });
+
+  it('a companion who presses the same button again and again has one wait: the head is asked once and the end is told once (no refusal is added)', async () => {
+    hoisted.table['ヤミー'] = 'yummy34';
+    hoisted.configuredClient.value = headFor(() => true);
+    const driven = drivenLifecycle();
+    const { internals, port } = await makeManager(driven.lifecycle);
+    const sim = await linkTo(port);
+    sim.hello(YUMMY, 'yummy34', 1, true);
+    await waitFor(() => internals.modRooms.get('111')?.owns(YUMMY) === true, 2_000, 'admitted');
+    for (let press = 0; press < 4; press++) { sim.ctrl(YUMMY, CtrlOp.Login, 0); await sleep(30); }
+    await waitFor(() => sim.heard(YUMMY).length === 4, 1_000, 'a line for each press');
+    expect(driven.heads).toHaveLength(1);
+    expect(sim.heard(YUMMY).slice(1).map(line => line.text)).toEqual(['入っている途中です', '入っている途中です', '入っている途中です']);
+    driven.set('joined');
+    await waitFor(() => sim.heard(YUMMY).length === 5, 1_000, 'the end');
+    await sleep(60);
+    expect(sim.heard(YUMMY).filter(line => line.reason === HeardReason.LifecycleDone)).toHaveLength(1);
+    // The wait is over: the next press is a new request.
+    sim.ctrl(YUMMY, CtrlOp.Logout, 0);
+    await waitFor(() => driven.heads.length === 2, 1_000, 'the leave to reach the head');
   });
 
   it('tells the owner when the head cannot be reached or refuses', async () => {
