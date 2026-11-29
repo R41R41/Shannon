@@ -1,14 +1,14 @@
 import { EventEmitter } from 'node:events';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Vec3 } from 'vec3';
-import { BED_CARRY_NOTE, BED_OLD_RESPAWN_NOTE, installPlaceMemory, RESPAWN_KEPT_GATE_NOTE } from '../../src/services/minebot/utils/placeMemory.js';
+import { BED_CARRY_NOTE, BED_OLD_RESPAWN_NOTE, installPlaceMemory, RESPAWN_KEPT_GATE_NOTE, RESPAWN_KEPT_NOTE, RESPAWN_NOTE } from '../../src/services/minebot/utils/placeMemory.js';
 
 // 11/30: the respawn bed in the place memory. A bed left standing at the gate is the respawn point and says so; the one before it is told as one that may be
 // taken; a bed that goes (broken, taken, "not valid" at a respawn) is dropped and a kept one is said as lost after the death; never a respawn in the Nether or the End.
 beforeEach(() => { vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'performance'] }); vi.setSystemTime(1_000_000); });
 afterEach(() => { vi.useRealTimers(); });
 
-function body(dimension = 'minecraft:overworld') {
+function body(dimension = 'overworld') {
   const beds = new Set<string>();
   const bot: any = Object.assign(new EventEmitter(), { username: 'Shannon', health: 20, game: { dimension }, entity: { position: new Vec3(0.5, 64, 0.5) },
     registry: { blocksByName: {} }, inventory: { slots: [] }, entities: {},
@@ -47,7 +47,7 @@ describe('the respawn bed in the place memory', () => {
   });
 
   it('never a respawn in the Nether or the End (also when the server says a point was set)', () => {
-    for (const dimension of ['minecraft:the_nether', 'minecraft:the_end']) {
+    for (const dimension of ['the_nether', 'the_end']) {
       const { bot } = body(dimension);
       bot.placeMemory.noteBedLeft({ x: 5, y: 64, z: 2 }, 'respawn', 'gate');
       bot.emit('message', said('block.minecraft.set_spawn'));
@@ -97,5 +97,45 @@ describe('the respawn bed in the place memory', () => {
     bot.emit('message', said('block.minecraft.spawn.not_valid'));
     bot.placeMemory.noteBedLeft({ x: 40, y: 64, z: 2 }, 'respawn', 'gate');
     expect(bot.placeMemory.lastDeath() ?? '').not.toContain('使えなかった');
+  });
+});
+
+describe('what a bed's note says as the beds change hands (review points 7 and the old beds)', () => {
+  it('a bed left to carry that is the respawn point keeps the respawn note (it is not told as a bed to take up later)', () => {
+    const { bot } = body();
+    bot.placeMemory.remember('bed', { x: 5, y: 64, z: 2 }, { keep: 'respawn', note: RESPAWN_NOTE });
+    bot.placeMemory.noteBedLeft({ x: 5, y: 64, z: 2 }, 'carry');
+    expect(respawnOf(bot)).toMatchObject({ note: RESPAWN_NOTE });
+  });
+
+  it('a kept bed slept in again stays a kept bed when the server says the point is set (the note is not turned into the plain one)', () => {
+    const { bot, beds } = body();
+    bot.placeMemory.noteBedLeft({ x: 0, y: 64, z: 0 }, 'respawn', 'gate');
+    beds.add('0,64,0');
+    bot.emit('message', said('block.minecraft.set_spawn'));
+    expect(respawnOf(bot)).toMatchObject({ position: { x: 0, y: 64, z: 0 }, note: RESPAWN_KEPT_GATE_NOTE });
+  });
+
+  it('an old bed slept in again is a kept bed again (and the one that was the point becomes the old one); with no place named a kept note is kept', () => {
+    const { bot } = body();
+    bot.placeMemory.noteBedLeft({ x: 5, y: 64, z: 2 }, 'respawn', 'gate');
+    bot.placeMemory.noteBedLeft({ x: 300, y: 64, z: 2 }, 'respawn', 'stronghold');
+    expect(bot.placeMemory.state.places.find((place: any) => place.position.x === 5).note).toBe(BED_OLD_RESPAWN_NOTE);
+    bot.placeMemory.noteBedLeft({ x: 5, y: 64, z: 2 }, 'respawn');
+    expect(respawnOf(bot)).toMatchObject({ position: { x: 5, y: 64, z: 2 }, note: RESPAWN_KEPT_NOTE });
+    expect(bot.placeMemory.state.places.find((place: any) => place.position.x === 300).note).toBe(BED_OLD_RESPAWN_NOTE);
+    bot.placeMemory.noteBedLeft({ x: 5, y: 64, z: 2 }, 'respawn', 'gate');
+    bot.placeMemory.noteBedLeft({ x: 5, y: 64, z: 2 }, 'respawn');
+    expect(respawnOf(bot).note).toBe(RESPAWN_KEPT_GATE_NOTE);
+  });
+
+  it('an old bed or one left to carry that goes (taken up, broken) is forgotten, with no word of a lost respawn; a bed of no note is left alone', () => {
+    const { bot } = body();
+    bot.placeMemory.remember('bed', { x: 5, y: 64, z: 2 }, { note: BED_OLD_RESPAWN_NOTE });
+    bot.placeMemory.remember('bed', { x: 40, y: 64, z: 2 }, { note: BED_CARRY_NOTE });
+    bot.placeMemory.remember('bed', { x: 80, y: 64, z: 2 });
+    for (const x of [5, 40, 80]) bot.emit('blockUpdate', { name: 'red_bed' }, { name: 'air', position: new Vec3(x, 64, 2) });
+    expect(bot.placeMemory.state.places.filter((place: any) => place.kind === 'bed').map((place: any) => place.position.x)).toEqual([80]);
+    expect(bot.placeMemory.lastDeath()).toBeUndefined();
   });
 });
