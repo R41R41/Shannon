@@ -27,7 +27,7 @@ function sleeper(options: { dimension?: string; portalAt?: Vec3 | null; framesAt
   const noteBedLeft = vi.fn();
   const bot: any = {
     entity: { position: new Vec3(0.5, 64, 0.5), yaw: 0 }, entities: options.zombieAt ? { 9: { name: 'zombie', position: options.zombieAt } } : {},
-    time: { timeOfDay: 14000 }, game: { dimension: options.dimension ?? 'minecraft:overworld' },
+    time: { timeOfDay: 14000 }, game: { dimension: options.dimension ?? 'overworld' },
     isSleeping: false, isABed: (block: any) => block?.name?.endsWith('_bed'),
     registry: { blocksByName: { nether_portal: { id: PORTAL_ID }, end_portal_frame: { id: PORTAL_ID + 1 } }, entitiesByName: { zombie: { type: 'hostile' } } },
     inventory: { items: () => inventory },
@@ -54,7 +54,7 @@ function sleeper(options: { dimension?: string; portalAt?: Vec3 | null; framesAt
   });
   return { bot, skill, calls, noteBedLeft, inventory };
 }
-const WOOL_AND_PLANKS: Item[] = [{ name: 'white_wool', count: 3, type: 1 }, { name: 'oak_planks', count: 5, type: 2 }];
+const WOOL_AND_PLANKS: Item[] = [{ name: 'white_wool', count: 3, type: 1 }, { name: 'oak_planks', count: 7, type: 2 }];
 
 describe('a bed slept in is left standing by the gate and the stronghold, taken back elsewhere', () => {
   it('by the gate, with another bed in the pack: left standing as the respawn bed, told to the map and the head, not dug', async () => {
@@ -85,6 +85,15 @@ describe('a bed slept in is left standing by the gate and the stronghold, taken 
     expect(result.bedKept).toBe('gate');
     expect(result.result).toContain('羊毛と板で次のベッドが作れる');
     expect(calls.some(call => call.startsWith('dig-block-at'))).toBe(false);
+  });
+
+  it('the only bed, wool and 5 planks, no table to use: taken back (a table is 4 more planks); with a table in the pack the same 5 planks keep it', async () => {
+    const five: Item[] = [{ name: 'white_wool', count: 3, type: 1 }, { name: 'oak_planks', count: 5, type: 2 }];
+    const without = sleeper({ portalAt: new Vec3(8, 64, 3), pack: five });
+    expect((await without.skill.runImpl() as any).bedKept).toBeUndefined();
+    expect(without.calls.some(call => call.startsWith('dig-block-at'))).toBe(true);
+    const withTable = sleeper({ portalAt: new Vec3(8, 64, 3), pack: [...five, { name: 'crafting_table', count: 1, type: 3 }] });
+    expect((await withTable.skill.runImpl() as any).bedKept).toBe('gate');
   });
 
   it('11/29 death 2: a bed slept in 37 m (flat) from the gate on the way down is left standing', async () => {
@@ -129,20 +138,34 @@ describe('a bed slept in is left standing by the gate and the stronghold, taken 
 
 describe('bedKeep: the rule on its own', () => {
   const at = { x: 0, y: 64, z: 0 };
-  const bare = (patch: Record<string, unknown> = {}) => ({ game: { dimension: 'minecraft:overworld' }, inventory: { items: () => [] as Item[] }, ...patch });
+  const bare = (patch: Record<string, unknown> = {}) => ({ game: { dimension: 'overworld' }, inventory: { items: () => [] as Item[] }, ...patch });
 
   it('never in the Nether or the End, whatever stands by', () => {
-    for (const dimension of ['minecraft:the_nether', 'minecraft:the_end']) {
+    for (const dimension of ['the_nether', 'the_end']) {
       const bot = { ...bare(), game: { dimension }, inventory: { items: () => [{ name: 'white_bed', count: 5, type: 1 }] },
         registry: { blocksByName: { nether_portal: { id: 1 } } }, findBlock: () => ({ position: { x: 2, y: 64, z: 2 } }) };
       expect(decideBedKeep(bot as never, at)).toEqual({ keep: false, why: null, text: '' });
     }
   });
 
-  it('counts the pack: beds held, and whether wool of one colour (3) and planks or logs (3 planks) are there', () => {
-    expect(bedsInPack({ inventory: { items: () => [{ name: 'red_bed', count: 2, type: 1 }, { name: 'oak_log', count: 1, type: 2 }, { name: 'white_wool', count: 2, type: 3 }, { name: 'red_wool', count: 1, type: 4 }] } })).toEqual({ held: 2, craftable: false });
-    expect(bedsInPack({ inventory: { items: () => [{ name: 'oak_log', count: 1, type: 2 }, { name: 'white_wool', count: 3, type: 3 }] } })).toEqual({ held: 0, craftable: true });
-    expect(bedsInPack({ inventory: { items: () => [{ name: 'white_wool', count: 3, type: 3 }, { name: 'oak_planks', count: 2, type: 2 }] } })).toEqual({ held: 0, craftable: false });
+  it('counts the pack: beds held; 3 wool of one colour and the planks (a log is 4 planks), 3 with a table near or carried, 7 without one', () => {
+    const pack = (...items: Item[]) => ({ inventory: { items: () => items } });
+    const wool = (count: number): Item => ({ name: 'white_wool', count, type: 3 });
+    const planks = (count: number): Item => ({ name: 'oak_planks', count, type: 2 });
+    expect(bedsInPack(pack({ name: 'red_bed', count: 2, type: 1 }, { name: 'oak_log', count: 1, type: 2 }, wool(2), { name: 'red_wool', count: 1, type: 4 }))).toEqual({ held: 2, craftable: false });
+    // no table: 7 planks (3 and the 4 of a table), a log counted as its 4
+    expect(bedsInPack(pack({ name: 'oak_log', count: 1, type: 2 }, wool(3)))).toEqual({ held: 0, craftable: false });
+    expect(bedsInPack(pack({ name: 'oak_log', count: 1, type: 2 }, planks(3), wool(3)))).toEqual({ held: 0, craftable: true });
+    expect(bedsInPack(pack({ name: 'oak_log', count: 2, type: 2 }, wool(3)))).toEqual({ held: 0, craftable: true });
+    expect(bedsInPack(pack(planks(6), wool(3)))).toEqual({ held: 0, craftable: false });
+    expect(bedsInPack(pack(planks(7), wool(3)))).toEqual({ held: 0, craftable: true });
+    expect(bedsInPack(pack(planks(2), { name: 'crafting_table', count: 1, type: 5 }, wool(3)))).toEqual({ held: 0, craftable: false });
+    // a table in the pack: 3 planks are enough
+    expect(bedsInPack(pack(planks(3), { name: 'crafting_table', count: 1, type: 5 }, wool(3)))).toEqual({ held: 0, craftable: true });
+    // a table standing near: 3 planks are enough; one that is not found is none
+    const near = (found: boolean) => ({ ...pack(planks(3), wool(3)), registry: { blocksByName: { crafting_table: { id: 21 } } }, findBlock: vi.fn(() => (found ? { position: { x: 3, y: 64, z: 0 } } : null)) });
+    expect(bedsInPack(near(true) as never)).toEqual({ held: 0, craftable: true });
+    expect(bedsInPack(near(false) as never)).toEqual({ held: 0, craftable: false });
     expect(bedsInPack({})).toEqual({ held: 0, craftable: false });
   });
 

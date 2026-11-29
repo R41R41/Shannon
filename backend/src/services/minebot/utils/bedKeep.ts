@@ -9,7 +9,7 @@ import { bedExplodesHere, isBedName } from './bedRules.js';
  *
  * A bed is left standing when BOTH hold:
  *   - it stands by a place the body will want to come back to after dying: a nether portal (the gate) or the stronghold's portal room (frames), within ANCHOR_M;
- *   - the next night is not put at risk (run 17's reason): the pack still holds another bed, or has what a bed is made of (3 wool of one colour and 3 planks, or logs).
+ *   - the next night is not put at risk (run 17's reason): the pack still holds another bed, or has what a bed is made of (3 wool of one colour and 3 planks, 7 when no crafting table is near or carried; logs count as 4 planks each).
  * Otherwise it is taken back as before. A bed is never left as a respawn point in the Nether or the End (it blows up there; sleep refuses them first, this too).
  * Only one bed is the respawn point at a time (the game's rule: the last one slept in); the one before it is told to the head as one that may be taken
  * when the body is by it again (placeMemory.noteBedLeft).
@@ -52,7 +52,16 @@ export function anchorNear(bot: BedKeepBot, at: { x: number; y: number; z: numbe
   return null;
 }
 
-/** Beds the pack holds now (the one set down is not in it), and whether it has what one is made of. */
+/** How far (metres) a crafting table counts as "near" for making the next bed: the body's search for a bed is 16 too. */
+export const TABLE_NEAR_M = 16;
+/** A bed is 3 wool of one colour and 3 planks; a crafting table (when none is near or carried) is 4 planks more; a log makes 4 planks. */
+export const BED_PLANKS = 3;
+export const TABLE_PLANKS = 4;
+
+/**
+ * Beds the pack holds now (the one set down is not in it), and whether it has what one is made of: 3 wool of one colour and the planks (logs counted as the planks they make,
+ * 4 each): 3 when a crafting table is near or in the pack, 7 (3 and the 4 of a table) when there is none to use.
+ */
 export function bedsInPack(bot: BedKeepBot): { held: number; craftable: boolean } {
   const items = bot.inventory?.items?.() ?? [];
   const held = items.filter(item => isBedName(item.name)).reduce((sum, item) => sum + item.count, 0);
@@ -60,7 +69,19 @@ export function bedsInPack(bot: BedKeepBot): { held: number; craftable: boolean 
   for (const item of items) if (/_wool$/u.test(item.name)) wool.set(item.name, (wool.get(item.name) ?? 0) + item.count);
   const planks = items.filter(item => /_planks$/u.test(item.name)).reduce((sum, item) => sum + item.count, 0)
     + 4 * items.filter(item => /_(log|stem|hyphae|wood)$/u.test(item.name)).reduce((sum, item) => sum + item.count, 0);
-  return { held, craftable: [...wool.values()].some(count => count >= 3) && planks >= 3 };
+  if (!([...wool.values()].some(count => count >= 3))) return { held, craftable: false };
+  // Looked for only when it can change the answer (the planks are enough with a table, not without one).
+  if (planks < BED_PLANKS) return { held, craftable: false };
+  return { held, craftable: planks >= BED_PLANKS + TABLE_PLANKS || tableAtHand(bot, items) };
+}
+
+/** A crafting table in the pack, or standing within TABLE_NEAR_M. */
+function tableAtHand(bot: BedKeepBot, items: Array<{ name: string; count: number }>): boolean {
+  if (items.some(item => item.name === 'crafting_table' && item.count > 0)) return true;
+  try {
+    const id = bot.registry?.blocksByName?.crafting_table?.id;
+    return id !== undefined && !!bot.findBlock?.({ matching: id, maxDistance: TABLE_NEAR_M });
+  } catch { return false; }
 }
 
 /** The decision for a bed standing at `at` after the body woke in it. */
