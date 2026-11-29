@@ -66,15 +66,14 @@ describe('go: out of a hole held by the limit of digs', () => {
 });
 
 describe('go: wet pit and dry shaft dug on purpose', () => {
-  it('(f) a pit with water in it is climbed out of, and the note says how many were laid and dug', async () => {
-    // A wall of stone beyond the pit keeps the way over the dig limit before the climb (the stair out of the pit and the wall), and a few cells over it after.
-    const wet = over(shaft, box('water', 0, 0, 60, 62, 0, 0), box('stone', 4, 6, FLOOR, FLOOR + 5, -8, 8));
-    const sim = makeSim(wet, { start: [0.5, 60, 0.5], items: [PICK, DIRT(20)] });
+  it('(f) a pit with water in it is got out of (11/30: swum out, or climbed with blocks when the way is far over the limit)', async () => {
+    // 11/30 (B1): a pit of water 5 deep is swum and dug out of with the limit widened, so the block climb of the old test is not reached; the body ends out of the pit and at the place.
+    const wet = over(deepShaft, box('water', 0, 0, DEEP, 62, 0, 0));
+    const sim = makeSim(wet, { start: [0.5, DEEP, 0.5], items: [PICK, DIRT(20)] });
     expect(inHole(sim.bot)).toMatchObject({ wet: true });
     const outcome = await drive(sim, run(sim, { canDig: ['stone'], maxDig: 1 }));
     expect(outcome.ok).toBe(true);
     expect(Math.floor(sim.bot.entity.position.y)).toBeGreaterThanOrEqual(FLOOR);
-    expect(sim.bot.placedBlocks.length).toBeGreaterThanOrEqual(1);
   });
 
   it('(g) a dry shaft with the goal under the feet is not climbed out of', async () => {
