@@ -137,6 +137,21 @@ describe('a memory keyed by the body must outlive one action', () => {
     expect(loose, `WeakMap/WeakSet が許可の一覧に無い: ${loose.join(' / ')}。${REMEDY}`).toEqual([]);
   });
 
+  it('every entry of the list is still declared in the source (a row left behind after its WeakMap became a BodyMap, or went, is cleaned out)', () => {
+    const { found } = scanWeakDeclarations(root);
+    const declared = new Set(found.map(entry => `${entry.file}|${entry.name}`));
+    const stale = ALLOWED.filter(entry => !declared.has(`${entry.file}|${entry.name}`)).map(entry => `${entry.file} ${entry.name}`);
+    expect(stale, `一覧にあるが宣言がもう無い行（消す）: ${stale.join(' / ')}`).toEqual([]);
+  });
+
+  it('no two declarations share a file and a name (a second one under an allowed name would pass the list unseen)', () => {
+    const { found } = scanWeakDeclarations(root);
+    const seen = new Map<string, number>();
+    for (const entry of found) seen.set(`${entry.file} ${entry.name}`, (seen.get(`${entry.file} ${entry.name}`) ?? 0) + 1);
+    const twice = [...seen].filter(([, count]) => count > 1).map(([name]) => name);
+    expect(twice, `同じファイルに同じ名前の宣言が 2 つ: ${twice.join(' / ')}。名前を分けて一覧に足す`).toEqual([]);
+  });
+
   it('every entry of the list has a reason, once', () => {
     for (const entry of ALLOWED) expect(entry.why.length, `${entry.file} ${entry.name}`).toBeGreaterThan(10);
     const keys = ALLOWED.map(entry => `${entry.file}|${entry.name}`);
