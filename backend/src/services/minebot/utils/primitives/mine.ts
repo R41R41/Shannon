@@ -11,6 +11,8 @@ import { dugCellName, noteDugCell } from './dugCells.js';
 import { steadyInWater } from './footing.js';
 import { withProgress } from './progressUnits.js';
 import { scanLoadedBlocks } from '../loadedBlockScan.js';
+import { gatherSealBlocks, GATHER_MS, isWetHeavy, prefers, wetOfCell, WET_BLOCKS_WANTED } from './mineWet.js';
+import { damBlocksHeld } from './stanch.js';
 
 /**
  * mine: a vein, cell by cell (hands-contract.md 3). The planner names the block (`iron_ore`; `deepslate_iron_ore` is the same kind of ore, so a vein
@@ -66,6 +68,16 @@ for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (let dz = 
 const FACES: Array<[number, number, number]> = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
 
 const keyOf = (cell: Cell) => `${cell.x},${cell.y},${cell.z}`;
+/**
+ * The digs go still needs after it stopped at the dig limit ("掘る所が N"). go says N in two ways: how many are LEFT to dig (the plan's words, the first check) and, when the limit is hit
+ * on the way, the whole of the way's digs counting what that call had dug already ("掘る数の上限 M に着いた（この道は掘る所が N）"). What that call dug is already in the road's count, so
+ * the second kind has it taken off here, and the caller adds the road's count to the left ones either way (not twice).
+ */
+export function digsLeftOf(text: string, dugInThatCall: number): number {
+  const said = Number(/掘る所が (\d+)/u.exec(text)?.[1]);
+  if (!Number.isFinite(said)) return NaN;
+  return /掘る数の上限 \d+ に着いた/u.test(text) ? Math.max(0, said - Math.max(0, dugInThatCall)) : said;
+}
 const clamp = (value: number, least: number, most: number) => Math.max(least, Math.min(most, value));
 const isLiquid = (name: string | undefined) => name === 'water' || name === 'lava';
 const isLava = (name: string | undefined) => name === 'lava';
@@ -113,7 +125,9 @@ async function mineVein(ctx0: StepContext, args: MineArgs, result: { dug: number
   const keepsDrop = collect && (block === 'obsidian' || block === 'crying_obsidian');
   // Ore lies inside rock: without a dig list the way is dug through the rock and earth words of ROCK_ROAD (never an ore, a chest, a door or a bed), at most DEFAULT_MAX_DIG blocks.
   const roadWords = args.canDig?.length ? [...args.canDig] : ROCK_ROAD.split(',');
-  const roadBudget = clamp(Math.round(Number(args.maxDig ?? DEFAULT_MAX_DIG)), 0, 200);
+  let roadBudget = clamp(Math.round(Number(args.maxDig ?? DEFAULT_MAX_DIG)), 0, 200);
+  /** What was asked: the hand stretches the road's limit by itself up to twice this when go says how many it still needs (told in the line). */
+  const roadAsked = roadBudget;
   const asked = args.count !== undefined;
   const wanted = kindOf(block);
   const isKind = (name: string | undefined) => name !== undefined && kindOf(name) === wanted;
@@ -175,6 +189,11 @@ async function mineVein(ctx0: StepContext, args: MineArgs, result: { dug: number
   const open = new Map<string, Cell>(starts.map(cell => [keyOf(cell), cell]));
   const attempts = new Map<string, number>();
   let sincePick = 0, failsInARow = 0, missedNote = '', fallNote = '', capped = false, footNote = '';
+  const wetCache = new Map<string, { at: number; heavy: boolean }>();
+  const oreKind = /(?:_ore|ancient_debris)$/u.test(block);
+  let wetDeferred = 0, wetNote = '';
+  /** Blocks dug to seal a wet ore with (count against maxDig as the road does) and the time that took over the whole mine (GATHER_MS in all). */
+  let sealDug = 0, sealMs = 0;
   let pocketDug = 0, pocketMs = 0, pocketDrops = 0, treesHopped = 0, hopFound = true;
   /** The plan's words (utils/routePlan, via go) when the last approach was walked by it: said on a failed approach's line, only then. */
   let approachNote = '';
@@ -213,7 +232,7 @@ async function mineVein(ctx0: StepContext, args: MineArgs, result: { dug: number
       const began = Date.now();
       const spot = { x: Math.floor(entity.position.x), y: Math.floor(entity.position.y + 1e-3), z: Math.floor(entity.position.z) };
       const seconds = Math.max(5, Math.min(POCKET_SECONDS_EACH, (POCKET_SECONDS_ALL * 1000 - pocketMs) / 1000, (ctx.deadline - began) / 1000));
-      const gone = await go(ctx, { goals: [spot], range: 0, canDig: roadWords, maxDig: Math.max(POCKET_MIN_DIG, roadBudget - result.road - pocketDug), canPlace: undefined, seconds });
+      const gone = await go(ctx, { goals: [spot], range: 0, canDig: roadWords, maxDig: Math.max(POCKET_MIN_DIG, roadBudget - result.road - pocketDug - sealDug), canPlace: undefined, seconds });
       pocketDug += Number(gone.data?.work?.dug ?? 0);
       if (bot.entities?.[entity.id]) {
         const taken = await pickup(ctx, { ids: [entity.id], canDig: [] });
@@ -235,12 +254,18 @@ async function mineVein(ctx0: StepContext, args: MineArgs, result: { dug: number
       return problem('limit_time', `${seconds} 秒の上限に着いた`, feetCell(bot) ?? undefined);
     }
     // The next cell: one that is within reach and seen first, then the nearest. A cell that is no longer the block (dug by something else) is dropped.
-    let pick: { cell: Cell; near: boolean; dist: number } | null = null;
+    let pick: { cell: Cell; near: boolean; dist: number; heavy?: boolean } | null = null;
+    // 11/29 16:24: an ore with a cave of water beside it is taken after the dry ones (the water round each cell is counted, kept 3 s); when only wet ones are left they are dug with blocks held to seal them.
+    let wetOpen = 0;
     for (const [key, cell] of open) {
       if (!isKind(blockAt(bot, cell)?.name)) { open.delete(key); continue; }
       const near = reachable(cell), dist = eyeDistance(bot, cell);
-      if (!pick || (near && !pick.near) || (near === pick.near && dist < pick.dist)) pick = { cell, near, dist };
+      let wet = wetCache.get(key);
+      if (!wet || Date.now() - wet.at > 3000) { wet = { at: Date.now(), heavy: oreKind && isWetHeavy(wetOfCell(bot, cell)) }; wetCache.set(key, wet); }
+      if (wet.heavy) wetOpen++;
+      if (prefers({ near, dist, heavy: wet.heavy }, pick ? { near: pick.near, dist: pick.dist, heavy: !!pick.heavy } : null)) pick = { cell, near, dist, heavy: wet.heavy };
     }
+    if (pick && !pick.heavy && wetOpen) wetDeferred = Math.max(wetDeferred, wetOpen);
     if (!pick && isLogKind && asked) {
       // The tree is used up and the count is not reached: the nearest log of the same kind within HOP_M of the last one dug, not seen yet (the walk to it is the approach below).
       const from = dugCells[dugCells.length - 1] ?? starts[0];
@@ -290,6 +315,15 @@ async function mineVein(ctx0: StepContext, args: MineArgs, result: { dug: number
         continue;
       }
     }
+    if (pick.heavy) {
+      // Only wet ore is left (or this one is the nearest of them): the blocks that seal its faces are held first, dug up from dry rock beside the body when the pack has too few.
+      let held = damBlocksHeld(bot), gathered = 0;
+      if (held < WET_BLOCKS_WANTED) {
+        const got = await gatherSealBlocks(ctx, feetCell(bot) ?? cell, { ms: GATHER_MS - sealMs, max: Math.max(0, roadBudget - result.road - pocketDug - sealDug) });
+        gathered = got.dug; held = got.held; sealDug += got.dug; sealMs += got.ms;
+      }
+      wetNote = `裏の水が多い ${block}（周りの水 ${wetOfCell(bot, cell).around} マス）を、ほかに乾いた鉱石が無いので掘った。塞ぐ物は ${held} 個${gathered ? `（岩を ${gathered} 個掘って用意した）` : ''}`;
+    }
     attempts.set(key, (attempts.get(key) ?? 0) + 1);
     // Run 8: an ore over lava keeps its drop where blocks can do it (dropGuard: the air it would fall through filled, at most two blocks of the cheap ones); dug anyway when they cannot.
     // Obsidian kept is dug as the dig hand digs it ('require': blocks laid, water poured over lava right under it, else not dug: drop_would_burn), not burnt.
@@ -331,9 +365,9 @@ async function mineVein(ctx0: StepContext, args: MineArgs, result: { dug: number
   if (await collectDrops() === 'full') return problem('full', '拾った物で持ち物が満杯になった', feetCell(bot) ?? undefined);
 
   const got = gainedText(bot, packBefore);
-  const road = `${result.road ? `・道を ${result.road} マス掘った` : ''}${pocketDug ? `・落とし物へ岩を ${pocketDug} マス掘って近づいた` : ''}${footNote ? `・${footNote}` : ''}${startNote}`;
+  const road = `${result.road ? `・道を ${result.road} マス掘った` : ''}${pocketDug ? `・落とし物へ岩を ${pocketDug} マス掘って近づいた` : ''}${footNote ? `・${footNote}` : ''}${roadBudget > roadAsked ? `・道を掘る上限を ${roadAsked} から ${roadBudget} に延ばした` : ''}${wetDeferred ? `・周りに水が多い鉱石 ${wetDeferred} マスは後回しにした` : ''}${wetNote ? `・${wetNote}` : ''}${startNote}`;
   const avoided = skipped.filter(entry => entry.kind === 'liquid' || entry.kind === 'footing' || entry.kind === 'other');
-  // The place it fell to goes first: after a long pick-up reason the act's cut at 160 took it (in the middle of a number).
+  // The place it fell to goes first: after a long pick-up reason the act's cut (160 characters then, 240 now) took it (in the middle of a number).
   const lost = missedNote ? `。${fallNote ? `${fallNote}・` : ''}${missedNote.length > 140 ? `${missedNote.slice(0, 139)}…` : missedNote}` : '';
   const aside = avoided.length ? `。掘らなかった: ${avoided.slice(0, 3).map(entry => entry.why).join('／')}${avoided.length > 3 ? ` ほか${avoided.length - 3}` : ''}` : '';
   const last = dugCells[dugCells.length - 1] ?? starts[0];
@@ -360,7 +394,7 @@ async function mineVein(ctx0: StepContext, args: MineArgs, result: { dug: number
   function digAdvice(cell: Cell, need: number): string {
     if (!Number.isFinite(need) || need <= 0) return '';
     const before = peekMapStop(bot, { kind: 'mine', at: cell, reason: closedWord('limit_dig') }) + peekMapStop(bot, { kind: 'mine', at: cell, reason: closedWord('unreachable') });
-    const total = result.road + pocketDug + need;
+    const total = result.road + pocketDug + sealDug + need;
     // A stop again at the same place: the estimate was short once, so it grows with each stop, and the number is still said (the other two ways are only added).
     const said = Math.max(total + 2 + 3 * before, roadBudget + 2 + 3 * before);
     const again = before >= 1 ? `（前にも止まった所。数で足りなければ、go で ${cellText({ x: cell.x, y: cell.y + 1, z: cell.z })} の近くまで行く（range 2、canDig に岩）か、上から掘る）` : '';
@@ -382,7 +416,7 @@ async function mineVein(ctx0: StepContext, args: MineArgs, result: { dug: number
     const beside = FACES.map(([dx, dy, dz]) => ({ x: cell.x + dx, y: cell.y + dy, z: cell.z + dz }))
       .filter(at => { const name = blockAt(bot, at)?.name; return name !== undefined && !isLiquid(name); });
     if (!beside.length) return { fatal: false, reason: 'unreachable', text: `${placeText(bot, cell)} のまわりに立てる所が無い` };
-    const roadLeft = Math.max(0, roadBudget - result.road - pocketDug);
+    const roadLeft = Math.max(0, roadBudget - result.road - pocketDug - sealDug);
     // 11/24 trial: a rock beside the ore that canDig does not name (andesite among stone) is a goal go cannot stand in, and go raises such a goal to the ground over it: the body
     // "arrived" there, 7 cells above the ore, and the ore was left as "went beside it, cannot reach". Those cells are not goals; when none is left, the rock is named.
     const allowed = new Set(roadLeft > 0 ? roadWords : []);
@@ -393,19 +427,27 @@ async function mineVein(ctx0: StepContext, args: MineArgs, result: { dug: number
     }
     const goals = standable.length ? standable : beside;
     const walkOnce = async () => {
-      const left = Math.max(0, roadBudget - result.road - pocketDug);
+      const left = Math.max(0, roadBudget - result.road - pocketDug - sealDug);
       const walked = await go(ctx, { goals, range: 0, canDig: left > 0 ? roadWords : undefined, maxDig: left, canPlace: undefined,
         seconds: Math.max(5, Math.min(APPROACH_SECONDS, (ctx.deadline - Date.now()) / 1000)) });
       result.road += Number(walked.data?.work?.dug ?? 0);
       return walked;
     };
     let gone = await walkOnce();
+    // go says how many it would dig ("掘る所が N"): when what is dug so far and that way come to at most twice the limit asked, the road's limit is stretched to it and the way walked on.
+    for (let more = 0; more < 2 && roadAsked > 0 && !gone.ok && gone.reason === 'limit_dig'; more++) {
+      const need = digsLeftOf(gone.text, Number(gone.data?.work?.dug ?? 0));
+      const total = result.road + pocketDug + sealDug + need;
+      if (!Number.isFinite(need) || need <= 0 || total > 2 * roadAsked || total <= roadBudget) break;
+      roadBudget = total;
+      gone = await walkOnce();
+    }
     // 11/24 trial: an ore 38 below, maxDig 80 and 120 s given: the way was cut at APPROACH_SECONDS with a third of it dug, and the cell was left as "cannot be reached". The cap is for a way
     // that does not move; a way that was digging and walking when it came is walked on from where it stands, as far as the hand's time and the road's budget go.
     for (let round = 0; round < APPROACH_ROUNDS && !gone.ok && gone.reason === 'limit_time' && Date.now() < ctx.deadline - 5000; round++) {
       const work = gone.data?.work;
       if (Number(work?.dug ?? 0) + Number(work?.steps ?? 0) < APPROACH_MIN_WORK) break;
-      if (roadBudget - result.road - pocketDug <= 0 || reachable(cell)) break;
+      if (roadBudget - result.road - pocketDug - sealDug <= 0 || reachable(cell)) break;
       gone = await walkOnce();
     }
     approachNote = /計画の道: [^。（）]*/u.exec(gone.text)?.[0] ?? '';
@@ -414,7 +456,7 @@ async function mineVein(ctx0: StepContext, args: MineArgs, result: { dug: number
     const why = gone.ok ? `${placeText(bot, cell)} の隣まで行ったが、手が届かない・見えない` : gone.text.replace(/^go 止まった [a-z_]+: /u, '');
     if (!gone.ok && gone.reason === 'limit_dig') {
       // go says how many it would dig ("掘る所が N"): the maxDig that covers what is dug so far in this mine and that way is what the next mine is sent with, said at the start of the line.
-      const need = Number(/掘る所が (\d+)/u.exec(gone.text)?.[1]);
+      const need = digsLeftOf(gone.text, Number(gone.data?.work?.dug ?? 0));
       const advice = digAdvice(cell, need);
       return { fatal: true, reason: 'limit_dig', text: advice ? `${advice}（${placeText(bot, cell)} にまだ届かない）` : `道を掘る上限 ${roadBudget} マスに着いた（${placeText(bot, cell)} にまだ届かない）` };
     }
@@ -425,7 +467,7 @@ async function mineVein(ctx0: StepContext, args: MineArgs, result: { dug: number
     const allowedText = roadLeft > 0 ? `許された物（${roadWords.join('・')}）だけを掘っても` : spent ? `道の掘り ${result.road} マス（maxDig ${roadBudget} を使い切った）で` : '掘らずに（maxDig が 0）';
     // end1109o04: iron ore 14 blocks down "had no way without digging"; the hand was not sent again with a dig list, and she called the
     // iron far and waited for the night. Without one, the stop says the same hand with the rock to dig.
-    const needed = Number(/掘る所が (\d+)/u.exec(gone.text)?.[1]);
+    const needed = digsLeftOf(gone.text, Number(gone.data?.work?.dug ?? 0));
     const advice = spent && Number.isFinite(needed) && needed > 0 ? digAdvice(cell, needed) : '';
     if (advice) return { fatal: false, reason: 'unreachable', text: `${advice}（${placeText(bot, cell)} へ届く道が無い）` };
     const retry = spent ? (Number.isFinite(needed) && needed > 0 ? ''

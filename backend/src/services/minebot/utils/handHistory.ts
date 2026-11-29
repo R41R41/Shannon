@@ -9,7 +9,7 @@ import type { Cell } from './localMap.js';
  * Arch-check 6 (S1, S2): the same stop came back twice and the decision did not know what had been tried at that place before.
  */
 export const HISTORY_MAX = 200;
-/** A line is kept to this many characters (the act's line is at most 160). */
+/** A line is kept to this many characters (the act's line is at most 240). */
 const LINE_MAX = 120;
 
 export interface HandRecord {

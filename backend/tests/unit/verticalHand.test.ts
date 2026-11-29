@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Vec3 } from 'vec3';
 import { makeHandsSim, type Ground, type HandsSim, type Stack } from '../helpers/handsSim.js';
+import { watchLiquid } from '../helpers/liquidWatch.js';
 import { vertical, verticalProblem, PILLAR_MARGIN, VERTICAL_EVIDENCE_EVENT, type VerticalArgs, type VerticalEvidence } from '../../src/services/minebot/utils/primitives/vertical.js';
 import { StepStopped, type StepContext, type StepOutcome } from '../../src/services/minebot/utils/primitives/common.js';
 import { handProblem } from '../../src/services/minebot/utils/actHandRules.js';
@@ -47,7 +48,7 @@ describe('stairs up: an obstruction above the current stance', () => {
       expect(outcome.text).toContain('横の安全な立ち位置');
       expect(outcome.text).toContain('別の列');
       expect(outcome.text).toContain('別向きの vertical か go');
-      expect(outcome.text.length).toBeLessThanOrEqual(160);
+      expect(outcome.text.length).toBeLessThanOrEqual(240);
       expect(sim.bot.placedBlocks).toEqual([]);
       expect(feetCell(sim.bot)).toEqual(at(0, y, 0));
     });
@@ -148,6 +149,7 @@ const sim0 = (ground: Ground, start: [number, number, number] = [0, 64, 0], item
   makeHandsSim(ground, { start: [start[0] + 0.5, start[1], start[2] + 0.5], items });
 const workOf = (outcome: StepOutcome) => outcome.progress!.work!;
 
+
 describe('run 48: stairs up leave the support under gravel above the body intact', () => {
   it.each(['gravel', 'sand', 'red_sand', 'white_concrete_powder'])('returns %s to the planner before digging the roof', async falling => {
     const ground = world('andesite', 72, [cell('air', 0, 64, 0), cell('air', 0, 65, 0), cell(falling, 0, 67, 0)]);
@@ -203,26 +205,32 @@ describe('vertical: the hand\'s fields and the refusals before the body moves', 
 });
 
 describe('vertical: stairs down (run 45 hold 1, scaled to what the fixture names)', () => {
-  it('stops at the lava after 12 levels with the progress of the fixture: done 12, left 11, at (161,21,226); the digs are counted apart', async () => {
+  it('lava ahead (the run 45 scene): the stair turns to the rock before the lava; the body never touches it, its health holds, and it reaches y=10 (11/30)', async () => {
     const fx = fixture('r45-hold1-stairs-down');
     expect(fx.input.hand.toY).toBe(10);
     const ground = world('andesite', 90, [column('air', 161, 33, 36, 214), cell('lava', 161, 20, 228)], 161, 214);
     const sim = sim0(ground, [161, 33, 214]);
-    const events = evidenceOf(sim);
-    const outcome = await drive(sim, run(sim, hand({ dir: 'down', shape: 'stairs', toward: 'south', toY: 10, maxDig: 80, seconds: 120 }), { ms: 600_000 }));
-    expect(outcome.ok).toBe(false);
-    expect(outcome.code).toBe('lava');
-    expect(outcome.reason).toBe('lava');
-    expect(outcome.at).toEqual(fx.expected.line.where);
-    expect(outcome.progress).toMatchObject({ unit: 'step', done: 12, left: 11, at: fx.expected.line.progress.at });
-    expect(outcome.progress!.msPerUnit).toBeGreaterThan(0);
-    expect(workOf(outcome)).toEqual({ dug: 36, placeAttempts: 0, stockUsed: 0, placedConfirmed: 0 });
-    expect(sim.bot.dugBlocks.length).toBe(36);
-    expect(outcome.text.startsWith('vertical 止まった lava: ')).toBe(true);
-    expect(outcome.text.length).toBeLessThanOrEqual(160);
-    // The body itself stands where it says and has not turned aside, changed shape or gone down further.
-    expect(feetCell(sim.bot)).toEqual(at(161, 21, 226));
-    expect(events.filter(event => event.kind === 'block_update')).toEqual([]);
+    const watch = watchLiquid(sim);
+    const outcome = await drive(sim, run(sim, hand({ dir: 'down', shape: 'stairs', toward: 'south', toY: 10, maxDig: 80, seconds: 120 }), { ms: 600_000 }), watch.each);
+    // it got there: ok, the height reached, nothing left, the place told
+    expect(outcome.ok, outcome.text).toBe(true);
+    expect(outcome.code).toBeUndefined();
+    expect(outcome.progress).toMatchObject({ unit: 'step', left: 0 });
+    expect(outcome.progress!.at!.y).toBeLessThanOrEqual(10);
+    expect(feetCell(sim.bot)!.y).toBeLessThanOrEqual(10);
+    // what it did by itself is in the line: the turn, and what the way met
+    expect(outcome.text).toContain('向きを南から北へ変えた');
+    expect(outcome.text).toContain('溶岩');
+    expect(outcome.text.length).toBeLessThanOrEqual(240);
+    // the lava: never entered, never against the body, never against a cell that was dug (nor sealed over: nothing was laid), the body never came near it, the health held
+    expect(watch.seen.inLiquid).toBe(0);
+    expect(watch.seen.standAgainst).toBe(0);
+    expect(watch.seen.dugAgainst).toEqual([]);
+    expect(watch.seen.maxZ).toBeLessThanOrEqual(226);
+    expect(sim.bot.health).toBe(20);
+    expect(sim.nameAt(161, 20, 228)).toBe('lava');
+    expect(sim.bot.dugBlocks.some((entry: string) => /@161,20,228$/u.test(entry))).toBe(false);
+    expect(sim.bot.placedBlocks).toEqual([]);
   });
 
   it('reaches the height asked: ok, no code, done = left 0, the levels still there', async () => {
@@ -272,7 +280,7 @@ describe('vertical: shaft down (run 45 hold 5) and the clock', () => {
     const outcome = await drive(sim, run(sim, hand({ dir: 'down', shape: 'shaft', toY: -50, liquid: 'stop', range: 1, seconds: 6 })));
     expect(outcome.code).toBe('limit_time');
     expect(outcome.text).toMatch(/前方 \d+ 段目 bone_block は canDig に無い/u);
-    expect(outcome.text.length).toBeLessThanOrEqual(160);
+    expect(outcome.text.length).toBeLessThanOrEqual(240);
   });
 
   it('stops at the end of the world: world_limit under y=-64, with the levels it did take', async () => {
@@ -530,15 +538,17 @@ describe('vertical: stops of the stairs (stop-cases)', () => {
     expect(workOf(second).dug).toBe(0);
   });
 
-  it('no_floor: the cell the next level stands on is air', async () => {
-    const sim = sim0(world('andesite', 64, [column('air', 0, 55, 62, 2)]));
+  /** A cave two steps off in every direction: the stair has no way round it (the way ahead is read, a stair turns away from a cave when one way is better; 11/30). */
+  const caveAllRound = [(x: number, y: number, z: number) => (y >= 55 && y <= 62 && (z >= 2 || z <= -2 || Math.abs(x) >= 2) ? 'air' : undefined)];
+  it('no_floor: the cell the next level stands on is air (no way round it)', async () => {
+    const sim = sim0(world('andesite', 64, caveAllRound));
     const outcome = await drive(sim, run(sim, hand({ dir: 'down', shape: 'stairs', toward: 'south', toY: 50 })));
     expect(outcome).toMatchObject({ ok: false, code: 'no_floor' });
     expect(outcome.progress).toMatchObject({ done: 1 });
   });
 
   it('the same cave with cobblestone held: the step over it is laid and the stairs go on (run 62, two stairs down at y 5 stopped no_floor)', async () => {
-    const sim = sim0(world('andesite', 64, [column('air', 0, 55, 62, 2)]), [0, 64, 0], [PICK, { name: 'cobblestone', count: 16 }]);
+    const sim = sim0(world('andesite', 64, caveAllRound), [0, 64, 0], [PICK, { name: 'cobblestone', count: 16 }]);
     const outcome = await drive(sim, run(sim, hand({ dir: 'down', shape: 'stairs', toward: 'south', toY: 60, canPlace: ['cobblestone'] })));
     expect(outcome.code).not.toBe('no_floor');
     expect(workOf(outcome).placedConfirmed).toBeGreaterThanOrEqual(1);
@@ -560,10 +570,12 @@ describe('vertical: stops of the stairs (stop-cases)', () => {
     const ground = world('andesite', 64, [cell('andesite', 0, 65, 1), column('gravel', 0, 66, 70, 1)]);
     const limited = sim0(ground);
     stack(limited);
-    const stopped = await drive(limited, run(limited, hand({ dir: 'down', shape: 'stairs', toward: 'south', toY: 63, maxDig: 4 })));
+    // maxDig 1: the way left needs more than twice that (11/30: up to twice what was asked is stretched by the body), so it stops, and says how many more it needs.
+    const stopped = await drive(limited, run(limited, hand({ dir: 'down', shape: 'stairs', toward: 'south', toY: 63, maxDig: 1 })));
     expect(stopped).toMatchObject({ ok: false, code: 'limit_dig', at: at(0, 65, 1) });
-    expect(workOf(stopped).dug).toBe(4);
-    expect(limited.bot.dugBlocks.length).toBe(4);
+    expect(stopped.text).toMatch(/maxDig を \d+ 以上/u);
+    expect(workOf(stopped).dug).toBe(1);
+    expect(limited.bot.dugBlocks.length).toBe(1);
     const free = sim0(ground);
     stack(free);
     const done = await drive(free, run(free, hand({ dir: 'down', shape: 'stairs', toward: 'south', toY: 63, maxDig: 100 })));
@@ -572,7 +584,7 @@ describe('vertical: stops of the stairs (stop-cases)', () => {
     expect(free.bot.dugBlocks.filter((entry: string) => entry.startsWith('gravel')).length).toBe(5);
   });
 
-  it('no_place: an upward stair with a gap for its step and no canPlace; with canPlace it lays the first step and stops where nothing is beside the next', async () => {
+  it('no_place: an upward stair with a gap for its step and no canPlace; with canPlace it lays the first step and piles blocks under its feet where nothing is beside the next', async () => {
     const gap = world('andesite', 64, [cell('air', 0, 64, -1), column('air', 0, 64, 70, -2)]);
     const none = sim0(gap);
     const first = await drive(none, run(none, hand({ dir: 'up', shape: 'stairs', toward: 'north', toY: 68 })));
@@ -583,9 +595,10 @@ describe('vertical: stops of the stairs (stop-cases)', () => {
     expect(first.text).toContain('空気は足場の面なし');
     const some = sim0(gap, [0, 64, 0], [PICK, { name: 'cobblestone', count: 10 }]);
     const second = await drive(some, run(some, hand({ dir: 'up', shape: 'stairs', toward: 'north', toY: 68, canPlace: ['cobblestone'] })));
-    expect(second).toMatchObject({ ok: false, code: 'no_place' });
-    expect(second.progress).toMatchObject({ done: 1 });
-    expect(workOf(second)).toMatchObject({ placeAttempts: 1, placedConfirmed: 1 });
+    // 11/30: where nothing is beside the next step to lay it against, the stair piles blocks under its feet and goes on (it stopped no_place here before).
+    expect(second.ok).toBe(true);
+    expect(second.text).toContain('足元に積んで');
+    expect(workOf(second).placedConfirmed).toBeGreaterThanOrEqual(2);
     const spent = sim0(gap, [0, 64, 0], [PICK, { name: 'cobblestone', count: 10 }]);
     const third = await drive(spent, run(spent, hand({ dir: 'up', shape: 'stairs', toward: 'north', toY: 68, canPlace: ['cobblestone'], maxPlace: 0 })));
     expect(third).toMatchObject({ ok: false, code: 'limit_place' });
@@ -663,14 +676,37 @@ describe('vertical: liquids (lava-seal-and-stop)', () => {
     expect(outcome.progress).toMatchObject({ done: 7, left: 0 });
   });
 
-  it('seal: water in three cells and one block: one is covered, then seal_failed (no_block) with the place and the count', async () => {
+  it('seal: water in three cells beside the way: the stair turns away from it (11/30): nothing is laid, the body is never in the water, it ends at y=57 (6 steps after the count is corrected for the turn) and says the turn', async () => {
     const sim = sim0(world('andesite', 64, beside('water', 3)), [0, 64, 0], [PICK, { name: 'cobblestone', count: 1 }]);
-    const outcome = await drive(sim, run(sim, stairs('seal', { canPlace: ['cobblestone'] })));
+    const watch = watchLiquid(sim, /^water$/u);
+    const outcome = await drive(sim, run(sim, stairs('seal', { canPlace: ['cobblestone'] })), watch.each);
+    expect(outcome.ok, outcome.text).toBe(true);
+    expect(outcome.text).toMatch(/向きを南から[北東西]へ変えた/u);
+    expect(outcome.text).toContain('水');
+    expect(outcome.progress, JSON.stringify({ text: outcome.text, progress: outcome.progress, feet: feetCell(sim.bot) })).toMatchObject({ unit: 'step', done: 6, left: 0 });   // 7 levels (64 to 57) but 6 steps: the stair turned back over a step it had dug to the south, which the count corrects (corrected, step 2)
+    expect(outcome.progress!.at!.y).toBe(57);
+    expect(feetCell(sim.bot)).toEqual(outcome.progress!.at);
+    expect(workOf(outcome)).toMatchObject({ placeAttempts: 0, placedConfirmed: 0 });
+    expect(sim.bot.placedBlocks).toEqual([]);
+    expect(watch.seen.inLiquid).toBe(0);
+    expect(watch.seen.dugAgainst).toEqual([]);
+    for (const [x, y, z] of [[1, 59, 5], [-1, 59, 5], [0, 59, 6]]) expect(sim.nameAt(x, y, z)).toBe('water');
+  });
+
+  /** Water in the way of every other direction as well, at the levels the stair passes (a way round that does not exist): the turn cannot avoid the three cells beside the fifth level. */
+  const noWayRound: Layer[] = [cell('water', 0, 59, 1), cell('water', 2, 59, 3), cell('water', -2, 59, 3), cell('water', 0, 58, 2), cell('water', 2, 58, 4), cell('water', -2, 58, 4)];
+  it('seal: water in three cells and one block, no way round it: one is covered, then seal_failed (no_block) with the place and the count; the stair did not turn (it had nowhere better)', async () => {
+    const sim = sim0(world('andesite', 64, [...beside('water', 3), ...noWayRound]), [0, 64, 0], [PICK, { name: 'cobblestone', count: 1 }]);
+    const watch = watchLiquid(sim, /^water$/u);
+    const outcome = await drive(sim, run(sim, stairs('seal', { canPlace: ['cobblestone'] })), watch.each);
     expect(outcome).toMatchObject({ ok: false, code: 'seal_failed' });
     expect(outcome.text).toContain('no_block');
-    expect(outcome.progress).toMatchObject({ done: 4 });
+    expect(outcome.text).not.toContain('向きを');
+    expect(outcome.progress).toMatchObject({ unit: 'step', done: 4 });
     expect(workOf(outcome)).toMatchObject({ placeAttempts: 1, placedConfirmed: 1 });
     expect([at(1, 59, 5), at(-1, 59, 5), at(0, 59, 6)]).toContainEqual(outcome.at);
+    expect(feetCell(sim.bot)).toEqual(at(0, 60, 4));
+    expect(watch.seen.inLiquid).toBe(0);
   });
 
   it('seal: the budget is maxPlace (seal_failed, budget); seal_water: water is covered, lava stops', async () => {
@@ -748,12 +784,11 @@ describe('vertical: the stops of run 46 (15 verticals, none done)', () => {
     expect(done.ok).toBe(true);
     expect(fence.bot.dugBlocks).toContain('oak_fence@0,64,1');
     expect(done.text).toContain('邪魔な物を壊した oak_fence×1');
+    // 11/30: a few planks of a built place (a floor) are dug too and said (q7); seven in a row are not (verticalDig1130)
     const planks = sim0(world('andesite', 64, [cell('oak_planks', 0, 64, 1)]));
-    const stopped = await drive(planks, run(planks, stairsDown()));
-    expect(stopped).toMatchObject({ ok: false, code: 'cannot_dig' });
-    expect(stopped.text).toContain('canDig に oak_planks を足せば進む');
-    expect(stopped.text.length).toBeLessThanOrEqual(160);
-    expect(planks.world.nameAt(0, 64, 1)).toBe('oak_planks');
+    const through = await drive(planks, run(planks, stairsDown()));
+    expect(through.ok).toBe(true);
+    expect(through.text).toContain('邪魔な物を壊した oak_planks×1');
     const told = sim0(world('andesite', 64, [cell('oak_planks', 0, 64, 1)]));
     expect((await drive(told, run(told, stairsDown({ canDig: [...DIG, 'oak_planks'] })))).ok).toBe(true);
   });
@@ -768,7 +803,7 @@ describe('vertical: the stops of run 46 (15 verticals, none done)', () => {
     expect(outcome).toMatchObject({ ok: false, code: 'threat_exposed' });
     expect(outcome.text).toMatch(/^vertical 止まった threat_exposed: andesite\(0,63,1\) を開けると zombie（約9m）から身体が見える/u);
     expect(outcome.text).toContain('敵が離れるのを待つか、toward を変える');
-    expect(outcome.text.length).toBeLessThanOrEqual(160);
+    expect(outcome.text.length).toBeLessThanOrEqual(240);
   });
   // Round 9 (M6): exposeOk is the dig hand's: the guard is told the cell is let open (allowAt), so the same dig goes through; without it the stop says how to open it.
   it('exposeOk lets the guard pass a dig it would refuse, and the stop without it says 開けるなら exposeOk', async () => {
@@ -795,8 +830,8 @@ describe('vertical: the stops of run 46 (15 verticals, none done)', () => {
     const gap = world('andesite', 64, [cell('air', 0, 64, -1), column('air', 0, 64, 70, -2)]);
     const some = sim0(gap, [0, 64, 0], [PICK, { name: 'cobblestone', count: 10 }]);
     const laid = await drive(some, run(some, hand({ dir: 'up', shape: 'stairs', toward: 'north', toY: 68 })));
-    expect(workOf(laid)).toMatchObject({ placeAttempts: 1, placedConfirmed: 1 });
-    expect(laid.progress).toMatchObject({ done: 1 });
+    expect(laid.ok).toBe(true);
+    expect(workOf(laid).placedConfirmed).toBeGreaterThanOrEqual(2);
     const refused = sim0(gap, [0, 64, 0], [PICK, { name: 'cobblestone', count: 10 }]);
     const none = await drive(refused, run(refused, hand({ dir: 'up', shape: 'stairs', toward: 'north', toY: 68, canPlace: ['none'] })));
     expect(none).toMatchObject({ ok: false, code: 'no_place' });
