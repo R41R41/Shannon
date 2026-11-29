@@ -3,28 +3,23 @@
  * dimension (placeMemory.earlierRoutes) instead of wiping them when it comes into the dimension again; after a death in the Nether the first descent (the surface to the
  * gate, dug by hand) is still there, and this line says it, so a new stair is not dug (11/29: about 15 minutes).
  *
- * Only the newest way that joins where the body is (a stop within 64 m of it) is said, as plain words: when it was walked, how far its nearest stop is, its stops from the
- * first to the last, and what was dug on it. The blocks may have changed (a stair can have been filled, a gate burnt): the line says so, and the head checks as it goes.
+ * One short sentence (about 80 characters) for the newest way that joins where the body is (a stop within 64 m of it): when it was walked, where it began and ended, the stop
+ * nearest to the body and how far it is, what was dug. The blocks may have changed (a stair can have been filled, a gate burnt): it says to check as one goes. It is short because
+ * the head keeps only the first 200 characters of world.routeBack and the way gone now shares them (worldFrame.composeRouteBack makes room for this one first, so it is never cut).
  */
 export interface EarlierRouteSource {
   earlierRoutes?(): Array<{ stops: Array<{ x: number; y: number; z: number; dug: number }>; endedMinAgo: number; nearest: { x: number; y: number; z: number; metres: number }; joins: boolean }>;
 }
-/** The most stops written out (the first, the last and some between). */
-const SHOWN_STOPS = 4;
 
-/** The line, or undefined when no earlier way joins. `room` is how many characters may be used (the head keeps the first 200 of world.routeBack, with the way back before this). */
-export function earlierRouteLine(bot: unknown, room = 200): string | undefined {
+/** The sentence, or undefined when no earlier way joins. */
+export function earlierRouteLine(bot: unknown): string | undefined {
   const memory = (bot as { placeMemory?: EarlierRouteSource } | undefined)?.placeMemory;
   const way = memory?.earlierRoutes?.().find(candidate => candidate.joins && candidate.stops.length > 0);
   if (!way) return undefined;
   const at = (stop: { x: number; y: number; z: number }) => `(${stop.x},${stop.y},${stop.z})`;
-  const picked = way.stops.length <= SHOWN_STOPS ? way.stops.map((_, i) => i)
-    : [0, ...Array.from({ length: SHOWN_STOPS - 2 }, (_, k) => Math.round(((k + 1) * (way.stops.length - 1)) / (SHOWN_STOPS - 1))), way.stops.length - 1];
-  const cells: string[] = [];
-  const shown = [...new Set(picked)];
-  shown.forEach((i, n) => { if (n && i - shown[n - 1]! > 1) cells.push('…'); cells.push(at(way.stops[i]!)); });
+  const first = way.stops[0]!, last = way.stops[way.stops.length - 1]!;
   const dug = way.stops.reduce((sum, stop) => sum + stop.dug, 0);
-  const when = way.endedMinAgo < 1 ? 'さっき' : `約 ${way.endedMinAgo} 分前`;
-  const line = `前に通った道（${when}・いまの位置から一番近い点は ${at(way.nearest)} で ${way.nearest.metres}m）: ${cells.join('→')}（${way.stops.length} 点・そのとき掘った所 ${dug}。ブロックが変わっていないか、通りながら確かめる）`;
-  return line.length <= room ? line : undefined;
+  const when = way.endedMinAgo < 1 ? 'さっき' : `約${way.endedMinAgo}分前`;
+  const ends = way.stops.length > 1 ? `${at(first)}→${at(last)}` : at(first);
+  return `前の道（${when}）: ${ends}、近い点${at(way.nearest)}まで${way.nearest.metres}m（${dug > 0 ? `掘った所${dug}。` : ''}通りながら確かめる）`;
 }
