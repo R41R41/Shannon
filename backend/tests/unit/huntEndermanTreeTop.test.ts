@@ -48,18 +48,16 @@ describe('roof sites on a tree top (run 10)', () => {
     expect(report.text).not.toContain('木の上');
   });
 
-  it('a tree top alone is still offered, said to be one', async () => {
+  // 11/30: a roof on a tree top with no ground walkable round it (the endermen do not climb: the ring they jump to has no floor) is not offered at all.
+  it('a tree top with no walkable ground round it is not offered', async () => {
     // Nothing but a 7x7 cap of wart blocks under the feet, in the air.
     const cap: Record<string, string> = {};
     for (let x = -3; x <= 3; x++) for (let z = -3; z <= 3; z++) cap[`${x},69,${z}`] = 'warped_wart_block';
     const bot = body(cap, [], new Vec3(0.5, 70, 0.5), -64);
     const { sites } = endermanRoofSites(bot, 4, 5);
-    expect(sites.length).toBeGreaterThan(0);
-    expect(sites.every(s => s.treeTop && s.floor === 'warped_wart_block')).toBe(true);
+    expect(sites).toHaveLength(0);
     const report = JSON.parse((await runProbe(body(cap, [], new Vec3(0.5, 70, 0.5), -64), { kind: 'roofsite', radius: 4 })).result);
-    expect(report.text).toContain('足元 warped_wart_block（木の上）');
-    expect(report.text).toContain('地面のエンダーマンが登って来ず');
-    expect(report.text).toContain('頭上 2 マスの屋根の下で');
+    expect(report.text).not.toContain('足元 warped_wart_block（木の上）');
   });
 });
 

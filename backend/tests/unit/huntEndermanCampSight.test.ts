@@ -112,12 +112,15 @@ describe('EndermanCamp: out to a stand that sees the eyes, a stare, back to the 
       // After STARE_CONE_MS (700 ms in the cone) it runs back to the centre (the goal is the roof's cell).
       await camp.advance(f.live, t0 + 800, 14, false);
       expect(record.sights[0]).toMatchObject({ result: 'returned', reason: 'stared' });
-      expect(atRoofCentre(f.bot.entity.position, { x: 0, y: 0, z: 0 })).toBe(true);
-      // Angry now: the hold, from the centre.
-      const held = await camp.advance(f.live, t0 + 900, 9, true);
+      // A stare that did not anger it is one try spent: the next walk out begins at once (SIGHT_TRIPS in all).
+      expect(record.sights).toHaveLength(2);
+      // Angry now: the second walk turns back at once and the hold begins from the centre.
+      let held = await camp.advance(f.live, t0 + 900, 9, true);
+      for (let i = 1; held.kind !== 'fight' && i < 4; i++) held = await camp.advance(f.live, t0 + 900 + i * 100, 9, true);
+      expect(record.sights[1]).toMatchObject({ reason: 'angry' });
       expect(held.kind).toBe('fight');
       expect(camp.phase).toBe('hold');
-      expect(camp.describe(true)).toContain('目の見える所へ歩いて睨む 1/2');
+      expect(camp.describe(true)).toContain('目の見える所へ歩いて睨む 2/2');
     } finally { camp.release(); }
   });
 

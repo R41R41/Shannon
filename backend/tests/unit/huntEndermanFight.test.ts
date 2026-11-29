@@ -529,10 +529,9 @@ describe('roof centre and short eye contact', () => {
       f.centre(); expect((await f.step(900)).kind).toBe('wait');
       expect(atRoofCentre(f.bot.entity.position, f.observation().roofCell)).toBe(true);
       expect(f.observation().exits[0].result).toBe('returned');
-      expect(f.control.forward).toBe(false);
-      // A stare that did not anger it is one try spent: another go out (a second exit) is allowed, up to STARE_TRIES in all.
-      expect((await f.step(1_000)).kind).toBe('wait');
+      // A stare that did not anger it is one try spent: another go out (a second exit) begins at once, up to STARE_TRIES in all.
       expect(f.observation().exits).toHaveLength(2);
+      expect(f.observation().exits[1]).toMatchObject({ result: 'moving' });
       expect(path).not.toHaveBeenCalled();
     } finally { f.camp.release(); }
   });

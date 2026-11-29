@@ -50,7 +50,9 @@ describe('the stare clock counts ms in the cone and only the anger flag succeeds
     expect(clock.inConeMs).toBeLessThan(STARE_CONE_MS);
     const c = new StareClock();
     c.sample(1_000, true, false);
-    expect(c.sample(1_000 + STARE_WALL_MS - 1, false, false)).toBe('keep');
+    let verdict = 'keep';
+    for (let ms = 50; ms < STARE_WALL_MS; ms += 50) verdict = c.sample(1_000 + ms, false, false);
+    expect(verdict).toBe('keep');
     expect(c.sample(1_000 + STARE_WALL_MS, false, false)).toBe('missed');
     expect(c.missed).toBe(true);
     c.reset();
