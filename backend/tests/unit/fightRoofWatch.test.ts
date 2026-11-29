@@ -94,7 +94,7 @@ describe('fight target=enderman under a roof waits for eyes to come into sight',
     const bot = body(false);
     const running = fight(ctx(bot) as any, { target: 'enderman', seconds: 12 } as any);
     await vi.advanceTimersByTimeAsync(1_000);
-    bot.entities[7].position = new Vec3(0.5, 64, 9.5);
+    bot.entities[7].position = new Vec3(0.5, 64, 13.5);
     await vi.advanceTimersByTimeAsync(20_000);
     const out = await running;
     expect(out.text).toMatch(/その場で \d+\.\d 秒見張り、#7/u);
@@ -110,13 +110,13 @@ describe('fight target=enderman under a roof waits for eyes to come into sight',
     expect(out.text).not.toContain('秒見張');
   });
 
-  it('with no kill yet, watches 25 s at most even with 60 s asked', async () => {
+  it('with no kill yet, watches 8 s at most even with 60 s asked (25 s before: 143 s of one hunt went to watching)', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
     const bot = body(true);
     const running = fight(ctx(bot) as any, { target: 'enderman', seconds: 60 } as any);
     await vi.advanceTimersByTimeAsync(40_000);
     const out = await running;
-    expect(out.text).toMatch(/屋根の下で 2[45]\.\d 秒見張ったが/u);
+    expect(out.text).toMatch(/屋根の下で [78]\.\d 秒見張ったが/u);
   });
 
   it('stops watching at once when health is low', async () => {
