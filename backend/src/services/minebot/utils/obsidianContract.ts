@@ -35,7 +35,26 @@ const cellShape = (value: unknown): boolean => object(value) && Object.entries(v
 const namesShape = (value: unknown, max: number): boolean => value === undefined || Array.isArray(value) && value.length >= 1 && value.length <= max
   && value.every(name => typeof name === 'string' && name.length <= 40);
 
-/** Only a well-formed obsidian hand grants its existing seconds+recovery exception. Never sum hands or multiply repeat. */
+/**
+ * The other hands an act may run past 180 s for (11/30): the pearl hunt (fight at the kind enderman by name: its seconds, then the last pickup and the count line,
+ * act.ts FIGHT_RECOVERY_MS) and a go to one place (a far one walks the long route for up to 300 s, longRouteGo FAR_ACT_MS; where the body will stand when the item starts
+ * is not known here, so near ones have it too: a near go ends at its own seconds).
+ * These must never be less than what the head sends (shannon-ios minecraftActTime LONG_HAND_MAX_MS: HUNT_RECOVERY_MS and FAR_GO_ACT_MS). A queued command over this ceiling is
+ * turned back whole (readEnvelope), so a head that gives a go 300 s and a body that takes 180 s would not walk at all; each side's own tests pass.
+ */
+export const HUNT_ACT = { minSeconds: 5, seconds: 300, recoveryMs: 15_000 } as const;
+export const FAR_GO_QUEUE_MS = 300_000;
+function longHandMs(hand: Record<string, unknown>): number {
+  if (hand.do === 'go') return (hand.to !== undefined && hand.to !== null) || (Array.isArray(hand.goals) && hand.goals.length === 1) ? FAR_GO_QUEUE_MS : 0;
+  if (hand.do !== 'fight' || typeof hand.target !== 'string' || !/^(minecraft:)?enderman$/iu.test(hand.target.trim())) return 0;
+  const { seconds } = hand;
+  return typeof seconds === 'number' && seconds >= HUNT_ACT.minSeconds && seconds <= HUNT_ACT.seconds ? seconds * 1000 + HUNT_ACT.recoveryMs : 0;
+}
+
+/**
+ * How long a queued act may run at most: 180 s, or the longest of its hands that may run longer: a well-formed obsidian hand (its seconds and recovery), the pearl hunt and a go
+ * to one place (above). Never sum hands or multiply repeat.
+ */
 export function actQueueMilliseconds(input: unknown): number {
   const hands = object(input) && Array.isArray(input.hands) ? input.hands : [];
   const limits = hands.filter((hand): hand is Record<string, unknown> => object(hand) && hand.do === 'obsidian'
@@ -46,5 +65,6 @@ export function actQueueMilliseconds(input: unknown): number {
     && (hand.onFail === undefined || hand.onFail === 'continue' || hand.onFail === 'stop')
     && obsidianProblem(hand, cellShape) === null)
     .map(hand => ((hand.seconds as number | undefined) ?? OBSIDIAN_DEFAULTS.seconds) * 1000 + OBSIDIAN_RECOVERY_MS);
-  return limits.reduce((maximum, limit) => Math.max(maximum, limit), 180_000);
+  const long = hands.filter((hand): hand is Record<string, unknown> => object(hand)).map(longHandMs);
+  return [...limits, ...long].reduce((maximum, limit) => Math.max(maximum, limit), 180_000);
 }
