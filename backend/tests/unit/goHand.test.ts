@@ -266,9 +266,11 @@ describe('go: through a wall (canDig)', () => {
     expect(sim.bot.dugBlocks.every((line: string) => line.startsWith('stone@'))).toBe(true);
   });
 
-  it('stops at its limit of digs before it digs (limit_dig)', async () => {
-    const sim = makeSim(wall, { items: stacks(PICK) });
-    const outcome = await drive(sim, run(sim, { canDig: ['stone'], maxDig: 3 }));
+  // 11/30 (B1): a way a few cells over the limit (8 or fewer, or a quarter of it) is walked with the limit widened (go1130Sims.test.ts); a way far over it still stops at the limit, after walking as far as it reaches.
+  it('stops at its limit of digs before it digs (limit_dig) when the way is far over it', async () => {
+    const thick = over(flat, box('stone', 3, 25, FLOOR, FLOOR + 6, -R - 1, R + 1));
+    const sim = makeSim(thick, { items: stacks(PICK) });
+    const outcome = await drive(sim, run(sim, { canDig: ['stone'], maxDig: 3 }, goal(30, FLOOR, 0)));
     expect(outcome.reason).toBe('limit_dig');
     expect(outcome.text).toContain('go 止まった limit_dig:');
     expect(sim.bot.dugBlocks.length).toBeLessThanOrEqual(3);

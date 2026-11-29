@@ -15,13 +15,12 @@ async function drive(s: Sim, args: Parameters<typeof go>[1]) {
 const pool: Ground = (x, y, z) => Math.abs(x) > 15 || Math.abs(z) > 15 ? null : y < floor ? 'stone' : x >= 4 && x <= 6 && Math.abs(z) <= 1 && y <= floor + 2 ? 'water' : 'air';
 
 describe('arrival cells obey the same water permission as movement', () => {
-  it.each([0, 1])('rejects water at body height %i before any search or excavation', async dy => {
+  // 11/30 (G): a place in water with no waterOk used to stop dead_end (q281, q584, the body knew a dry cell a metre off); it now ends at the nearest dry cell one stands in, and the line says so.
+  it.each([0, 1])('moves a place in water at body height %i to the nearest dry cell, with no digging', async dy => {
     const s = makeSim((x, y, z) => y === floor + dy && x === 5 && z === 0 ? 'water' : pool(x, y, z) === 'water' ? 'air' : pool(x, y, z), { start: [0.5, floor, 0.5] });
-    const search = vi.spyOn(s.bot.pathfinder, 'getPathFromTo');
     const r = await drive(s, { goals: [{ x: 5, y: floor, z: 0 }], canDig: ['stone'], seconds: 30 });
-    expect(r.reason).toBe('dead_end');
-    expect(r.text).toContain('waterOk');
-    expect(search).not.toHaveBeenCalled();
+    expect(r.ok).toBe(true);
+    expect(r.text).toContain('水中の行き先を最寄りの乾いた所へ寄せた');
     expect(s.bot.dugBlocks).toEqual([]);
   });
   it('rejects a wholly wet radius but preserves dry boundary and unknown alternatives', () => {
