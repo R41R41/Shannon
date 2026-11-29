@@ -197,7 +197,8 @@ describe('A5: at a rim (death 3: silverfish bit six times in 5.6 s, each a push 
     expect(choice.hand?.detail).toMatch(/内側へ戻る/u);
   });
   it('with no such pushes, weak melee enemies at the rim are struck back with the blade (it used to choose nothing)', () => {
-    const bot = body({ at: new Vec3(1.5, 64, 0.5), world: (x, y) => strip(x, y), items: [IRON_SWORD], mobs: [silverfish(7, new Vec3(0.9, 64, 0.5))] });
+    // A plank of floor one cell wide (no step toward fewer voids, no block carried, the silverfish on the only cell beside the body): what death 3 had.
+    const bot = body({ at: new Vec3(1.5, 64, 0.5), world: (x, y, z) => (z === 0 ? strip(x, y) : null), items: [IRON_SWORD], mobs: [silverfish(7, new Vec3(0.9, 64, 0.5))] });
     const choice = meleeChoice(bot, silverfishNear(bot));
     expect(choice.hand?.kind).toBe('hit');
     expect(choice.hand?.detail).toMatch(/縁で silverfish/u);
