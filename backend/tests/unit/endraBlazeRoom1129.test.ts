@@ -57,7 +57,7 @@ describe('E: a meal under fire', () => {
     expect(floorEatChoice(room({ health: 8, food: 17, items: [RAW], mobs: crowd }))).toBeNull();
     expect(floorEatChoice(room({ health: 8, food: 17, items: [], mobs: crowd }))).toBeNull();
   });
-  it('burning in a shooter's line (the blaze room): the meal under fire is still chosen at 8 health; the old rule (no meal above 5 health there) stays for a meal that is not under fire', () => {
+  it('burning in a shooter line (the blaze room): the meal under fire is still chosen at 8 health; the old rule (no meal above 5 health there) stays for a meal that is not under fire', () => {
     const burning = room({ health: 8, food: 17, items: [BEEF], mobs: [mob(3, 'blaze', new Vec3(3.5, 66, 0.5))] });
     burning.entity.metadata = [1];
     expect(burningInSight(burning)).toBe(true);

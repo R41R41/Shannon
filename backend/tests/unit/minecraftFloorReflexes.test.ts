@@ -325,13 +325,13 @@ describe('run62 #14 #17 #11: the floor among shooters', () => {
     expect(flyingShooterAbove(walled)).toBeNull();
   });
 
-  it('#14: burning in sight of a blaze the floor does not eat above 5; at 5 or less it does; not burning it does', () => {
+  it('#14 (11/29): burning in sight of a blaze the floor eats too when it is a meal under fire (10 health or less, a threat that reaches the body): the blaze room is where the body burns', () => {
     const bot = field();
     add(bot, 20475, { name: 'blaze', position: new Vec3(5.5, 66, 0.5), height: 1.8 });
     expect(floorEatChoice(bot)?.name).toBe('golden_carrot');
     burn(bot);
     expect(burningInSight(bot)).toBe(true);
-    expect(floorEatChoice(bot)).toBeNull();
+    expect(floorEatChoice(bot)?.name).toBe('golden_carrot');
     bot.health = 4.95;
     expect(floorEatChoice(bot)?.name).toBe('golden_carrot');
   });
