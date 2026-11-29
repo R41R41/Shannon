@@ -38,6 +38,16 @@ export function ownBedsNear(bot: unknown, within = REUSE_BED_M): RememberedBed[]
     .sort((a, b) => (here ? dist3(a.position, here) - dist3(b.position, here) : (a.distance ?? 0) - (b.distance ?? 0)));
 }
 
+/**
+ * The note of the bed at `at` when this body left it there itself (on purpose, as the one before it, or only to be carried later), else null. Read BEFORE the body lies down: as it
+ * does, the server's word makes the bed the respawn point whoever's it is (keep `respawn`, the plain RESPAWN_NOTE), and a note to carry is gone. A village's bed slept in has only that word:
+ * it is slept in again gladly, but it is never noted as left by the body (with the point somewhere else it became one "to take up", and was dug up when it stood near).
+ */
+export function leftNoteAt(bot: unknown, at: { x: number; y: number; z: number }): string | null {
+  return beds(bot).filter(bed => dist3(bed.position, at) <= 1.5 && !!bed.note && (KEPT_RESPAWN_NOTES.includes(bed.note) || bed.note === BED_OLD_RESPAWN_NOTE || bed.note === BED_CARRY_NOTE))
+    .sort((a, b) => dist3(a.position, at) - dist3(b.position, at))[0]?.note ?? null;
+}
+
 /** True when the memory has a bed of its own within REUSE_BED_M (the sleep hand's "is there somewhere to lie" counts it, as it counts a bed carried). */
 export const keptBedNear = (bot: unknown): boolean => ownBedsNear(bot).length > 0;
 

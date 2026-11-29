@@ -10,7 +10,8 @@ import { bodyInHazard, planBedApproach, planBedStand, whatHides, type BedStandBo
 import { STAND_USE_REACH } from '../utils/workstationAccess.js';
 import { hostileNear, PICKUP_SAFE_RANGE } from './craftOne.js';
 import { anchorNear, decideBedKeep, type BedKeepBot } from '../utils/bedKeep.js';
-import { isRespawnAt, KEPT_WALK_MS, keptBedNear, oldBedsAround, ownBedsNear, REUSE_BED_M, RETAKE_BUDGET_MS, RETAKE_OLD_BED_M } from '../utils/keptBeds.js';
+import { BED_CARRY_NOTE } from '../utils/bedNotes.js';
+import { isRespawnAt, KEPT_WALK_MS, keptBedNear, leftNoteAt, oldBedsAround, ownBedsNear, REUSE_BED_M, RETAKE_BUDGET_MS, RETAKE_OLD_BED_M } from '../utils/keptBeds.js';
 
 const { goals } = pathfinder;
 const log = createLogger('Minebot:Skill:sleepInBed');
@@ -284,15 +285,33 @@ class SleepInBed extends InstantSkill {
 
   /**
    * Slept in a bed this body left before: it is the respawn point again (the server said so as the body lay down), told to the memory as a bed left on purpose, and said to the head
-   * the way a bed left after the night is. A bed the memory does not know as the body's own (a village's) is not touched, and the result is the plain one.
+   * the way a bed left after the night is. A bed the body did not leave itself (a village's) is not touched, and the result is the plain one: `left` is its note from before the body
+   * lay down (keptBeds.leftNoteAt; after it, every bed slept in is the respawn point and looks like the body's own). One left only to be carried is judged in the morning as a bed set
+   * down is (bedKeep): kept by a gate or the portal room, else taken back into the pack.
    */
-  private ownBedSlept<T extends { success: boolean; result: string }>(bed: { position: { x: number; y: number; z: number } }, rested: T): T | (T & { bedLeft: true; bedKept: string }) {
-    if (!rested.success) return rested;
+  private async ownBedSlept(bed: { name?: string; position: { x: number; y: number; z: number } }, rested: { success: boolean; result: string; nightPassed: boolean }, left: string | null)
+    : Promise<{ success: boolean; result: string; nightPassed: boolean; bedLeft?: boolean; bedKept?: string }> {
+    if (!rested.success || !left) return rested;
     const at = bed.position;
-    if (!ownBedsNear(this.bot, 3).some(entry => Math.hypot(entry.position.x - at.x, entry.position.y - at.y, entry.position.z - at.z) <= 2)) return rested;
+    if (left === BED_CARRY_NOTE) {
+      if (this.bot.isSleeping) return rested;
+      const where = `(${at.x}, ${at.y}, ${at.z})`;
+      if (hostileNear(this.bot as any, PICKUP_SAFE_RANGE)) {
+        this.noteBedLeft(at, 'carry');
+        return { ...rested, bedLeft: true, result: `${rested.result}。敵が近いので、前に残したベッド${where}はそのままにしました（後で dig-block-at takeEquipment=true で拾えます）` };
+      }
+      const keep = decideBedKeep(this.bot as unknown as BedKeepBot, at);
+      if (keep.keep) {
+        this.noteBedLeft(at, 'respawn', keep.why);
+        return { ...rested, bedLeft: true, bedKept: keep.why ?? 'kept', result: `${rested.result}。ベッド${where}は${keep.text}` };
+      }
+      const taken = await this.takeBedBack(at, String(bed.name ?? ''));
+      if (!taken.success) this.noteBedLeft(at, 'carry');
+      return { ...rested, bedLeft: !taken.success, result: `${rested.result}。${taken.success ? '前に残したベッドを拾い直しました' : taken.notTaken}` };
+    }
     const why = anchorNear(this.bot as unknown as BedKeepBot, at);
     this.noteBedLeft(at, 'respawn', why);
-    return { ...rested, bedLeft: true as const, bedKept: why ?? 'kept',
+    return { ...rested, bedLeft: true, bedKept: why ?? 'kept',
       result: `${rested.result}。ベッド(${at.x}, ${at.y}, ${at.z})は復活用に置いたまま（拾わない。死んだらここに復活する）` };
   }
 
@@ -513,6 +532,7 @@ class SleepInBed extends InstantSkill {
             return { success: false, result: 'ベッドが見つかりません' };
           }
 
+          const left = leftNoteAt(this.bot, bed.position);
           await sleepPatiently(this.bot as never, bed);
 
           // 起床を待つ
@@ -539,9 +559,9 @@ class SleepInBed extends InstantSkill {
             this.bot.once('wake', onWake);
           });
           if (!rested.nightPassed && options.leaveIfNight && await this.getUpIfNight(true)) {
-            return this.ownBedSlept(bed, { ...rested, result: `${rested.result}が、夜は明けませんでした（ほかに起きているプレイヤーがいます）。起き上がりました` });
+            return await this.ownBedSlept(bed, { ...rested, result: `${rested.result}が、夜は明けませんでした（ほかに起きているプレイヤーがいます）。起き上がりました` }, left);
           }
-          return this.ownBedSlept(bed, rested);
+          return await this.ownBedSlept(bed, rested, left);
         } catch (error: any) {
           // エラーを詳細化して返す
           let errorDetail = error.message;

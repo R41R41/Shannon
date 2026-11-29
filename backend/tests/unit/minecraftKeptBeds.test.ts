@@ -1,8 +1,8 @@
 import { EventEmitter } from 'node:events';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Vec3 } from 'vec3';
-import { BED_OLD_RESPAWN_NOTE, installPlaceMemory, RESPAWN_KEPT_GATE_NOTE } from '../../src/services/minebot/utils/placeMemory.js';
-import { oldBedsAround, ownBedsNear, REUSE_BED_M } from '../../src/services/minebot/utils/keptBeds.js';
+import { BED_CARRY_NOTE, BED_OLD_RESPAWN_NOTE, installPlaceMemory, RESPAWN_KEPT_GATE_NOTE, RESPAWN_KEPT_NOTE, RESPAWN_NOTE } from '../../src/services/minebot/utils/placeMemory.js';
+import { leftNoteAt, oldBedsAround, ownBedsNear, REUSE_BED_M } from '../../src/services/minebot/utils/keptBeds.js';
 
 // 11/30 (reviewer's point 2): a bed left by the gate was not slept in again: every night within 64 m set a new one down and the pack lost one a night (the end fight wants about ten).
 // Now a night is slept in a bed the body left before when it can be walked to; a new bed that is left leaves only the one respawn bed in that place (the old one is taken up when it is
@@ -196,8 +196,77 @@ describe('which beds are the body\'s to take up', () => {
     expect(oldBedsAround(bot(places), { x: 1, y: 64, z: 0 }).map(bed => bed.position.x)).toEqual([40, 50]);
     expect(oldBedsAround(bot(places), { x: 1, y: 64, z: 0 }, 45).map(bed => bed.position.x)).toEqual([40]);
   });
+  it('left by the body itself: kept, the one before it or one to carry; the server\'s word alone (a village\'s bed slept in) is not', () => {
+    const places = [bedPlace(10, { note: BED_OLD_RESPAWN_NOTE }), bedPlace(20), bedPlace(30, { keep: 'respawn', note: RESPAWN_NOTE }), bedPlace(40, { note: BED_CARRY_NOTE }), bedPlace(50, { keep: 'respawn', note: RESPAWN_KEPT_NOTE })];
+    expect([10, 20, 30, 40, 50, 60].map(x => leftNoteAt(bot(places), { x, y: 64, z: 0 }))).toEqual([BED_OLD_RESPAWN_NOTE, null, null, BED_CARRY_NOTE, RESPAWN_KEPT_NOTE, null]);
+  });
   it('a bed to sleep in is the point, an old one or one to carry (within the walk), not a village\'s', () => {
     const places = [bedPlace(10, { note: BED_OLD_RESPAWN_NOTE }), bedPlace(20), bedPlace(30, { keep: 'respawn', note: 'リスポーン地点' }), bedPlace(50, { note: BED_OLD_RESPAWN_NOTE })];
     expect(ownBedsNear(bot(places), REUSE_BED_M).map(bed => bed.position.x)).toEqual([10, 30]);
+  });
+});
+
+describe('a bed that is not one set down this night: whose it is was settled before the body lay down', () => {
+  const notes = (w: ReturnType<typeof setup>, x: number) => w.memory().state.places.filter((place: any) => place.kind === 'bed' && place.position.x === x).map((place: any) => [place.keep, place.note]);
+
+  it('a village\'s bed: slept in, the respawn point, never noted as left; with the point somewhere else it is not one to take up, and is not dug', async () => {
+    const X = 40_000;
+    const w = setup({ x: X, beds: 3 });
+    w.placed.set(`${X + 4},64,0`, 'red_bed');
+    const first = await w.night();
+    expect(first.ok, first.text).toBe(true);
+    expect(w.bot.placeBlock).not.toHaveBeenCalled();
+    expect(first.text).not.toContain('復活用');
+    expect(notes(w, X + 4)).toEqual([['respawn', RESPAWN_NOTE]]);
+    w.memory().remember('nether_portal', GATE(X + 60));
+    const second = await w.night(new Vec3(X + 60.5, 64, 0.5));
+    expect(second.ok, second.text).toBe(true);
+    expect(w.respawnBeds()).toHaveLength(1);
+    expect(w.respawnBeds()[0].note).toBe(RESPAWN_KEPT_GATE_NOTE);
+    expect(notes(w, X + 4)).toEqual([[undefined, undefined]]);
+    expect(second.text).not.toContain('前の復活用ベッド');
+    expect(oldBedsAround(w.bot, { x: X + 10, y: 64, z: 0 })).toEqual([]);
+    expect(w.dug).toEqual([]);
+    expect(w.beds()).toContain(`${X + 4},64,0`);
+  });
+  it('one left only to be carried, far from any gate: taken back in the morning (the pack has it again)', async () => {
+    const X = 50_000;
+    const w = setup({ x: X, beds: 1 });
+    w.placed.set(`${X + 4},64,0`, 'white_bed');
+    w.memory().remember('bed', { x: X + 4, y: 64, z: 0 }, { note: BED_CARRY_NOTE });
+    const out = await w.night();
+    expect(out.ok, out.text).toBe(true);
+    expect(w.bot.placeBlock).not.toHaveBeenCalled();
+    expect(w.dug).toEqual([`${X + 4},64,0`]);
+    expect(w.packBeds()).toBe(2);
+    expect(out.text).toContain('ベッドは拾い直した');
+    expect(w.respawnBeds()).toEqual([]);
+  });
+  it('one left only to be carried, by the gate, with another bed in the pack: kept as the respawn bed (the rule of a bed set down)', async () => {
+    const X = 60_000;
+    const w = setup({ x: X, beds: 1 });
+    w.placed.set(`${X + 4},64,0`, 'white_bed');
+    w.memory().remember('bed', { x: X + 4, y: 64, z: 0 }, { note: BED_CARRY_NOTE });
+    w.memory().remember('nether_portal', GATE(X));
+    const out = await w.night();
+    expect(out.ok, out.text).toBe(true);
+    expect(w.dug).toEqual([]);
+    expect(out.text).toContain('復活用に置いたまま');
+    expect(notes(w, X + 4)).toEqual([['respawn', RESPAWN_KEPT_GATE_NOTE]]);
+  });
+  it('one left only to be carried, an enemy near at the wake: left where it is, and said so with where it stands', async () => {
+    const X = 70_000;
+    const w = setup({ x: X, beds: 1 });
+    w.placed.set(`${X + 4},64,0`, 'white_bed');
+    w.memory().remember('bed', { x: X + 4, y: 64, z: 0 }, { note: BED_CARRY_NOTE });
+    const lie = w.bot.sleep;
+    w.bot.sleep = vi.fn(async (...args: unknown[]) => {
+      await lie(...args);
+      w.bot.entities[5] = { id: 5, name: 'zombie', type: 'hostile', kind: 'Hostile mobs', position: w.bot.entity.position.offset(4, 0, 0), isValid: true, metadata: [] };
+    });
+    const out = await w.night();
+    expect(out.ok, out.text).toBe(true);
+    expect(w.dug).toEqual([]);
+    expect(out.text).toContain(`ベッドは置いたまま（(${X + 4}, 64, 0)）`);
   });
 });
