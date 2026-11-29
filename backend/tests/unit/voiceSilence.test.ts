@@ -106,11 +106,11 @@ describe('speechMode', () => {
     }
   });
 
-  it('is saved at each change (version, mode and rate only) and read again after a restart', () => {
+  it('is saved at each change (version, mode, rate, the write time, and the time of the choice by a person) and read again after a restart', () => {
     const file = tmp();
     const first = new SpeechStore(file);
     first.set({ mode: 'needed', rate: 'low' }, 'rai');
-    expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual({ version: 1, mode: 'needed', rate: 'low', at: expect.any(Number) });
+    expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual({ version: 1, mode: 'needed', rate: 'low', at: expect.any(Number), chosenAt: expect.any(Number) });
     expect(new SpeechStore(file).get()).toEqual({ mode: 'needed', rate: 'low' });
     expect(fs.readdirSync(path.dirname(file))).toEqual(['speech_mode.json']); // no temporary file is left
   });
