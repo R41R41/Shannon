@@ -22,7 +22,7 @@ export const SCAFFOLD_KEEP = 100;
 const SLOT = 64;
 
 const SCRAPS = /^(rotten_flesh|spider_eye|poisonous_potato|leaf_litter|wheat_seeds|beetroot_seeds|pumpkin_seeds|melon_seeds|torchflower_seeds|pitcher_pod|short_grass|tall_grass|fern|large_fern|dead_bush|vine|glow_lichen|dandelion|poppy|blue_orchid|allium|azure_bluet|oxeye_daisy|cornflower|lily_of_the_valley|[a-z]+_tulip)$|_sapling$|_propagule$/u;
-const ROCK = new Set(['dirt', 'coarse_dirt', 'rooted_dirt', 'mud', 'granite', 'diorite', 'andesite', 'tuff', 'sand', 'red_sand', 'basalt', 'smooth_basalt', 'calcite', 'dripstone_block', 'pointed_dripstone', 'deepslate', 'stone']);
+const ROCK = new Set(['dirt', 'coarse_dirt', 'rooted_dirt', 'mud', 'granite', 'diorite', 'andesite', 'tuff', 'sand', 'red_sand', 'basalt', 'smooth_basalt', 'calcite', 'dripstone_block', 'pointed_dripstone', 'deepslate', 'stone', 'crimson_nylium', 'warped_nylium', 'soul_soil']);
 const SCAFFOLD = ['cobblestone', 'cobbled_deepslate'];
 
 /** Whether the body would throw a drop of this kind to make room for something else (a scrap or rock is not worth making room for). */
