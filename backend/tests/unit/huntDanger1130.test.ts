@@ -127,15 +127,19 @@ describe('waitOutThreat', () => {
     bot._client = { on: (event: string, fn: (packet: any) => void) => { (listeners[event] ??= []).push(fn); } };
     installHitRecord(bot);
     bot.entities[9] = mob(9, 'skeleton', 40.5);
+    // A reflex has the body while the blows come (the wait would be over at once with nothing about) and lets go just before the window ends.
+    bot.floorReflexes = { busy: 'eat', retreat: { engaged: false } };
     const running = waitOutThreat(ctxOf(bot) as any, bot, 6_000);
     for (let i = 0; i < 6; i++) {
       listeners.damage_event[0]({ entityId: 1, sourceCauseId: 10, sourceDirectId: 0 });
-      await vi.advanceTimersByTimeAsync(1_000);
+      await vi.advanceTimersByTimeAsync(i < 5 ? 1_000 : 500);
     }
+    bot.floorReflexes.busy = null;
     await vi.advanceTimersByTimeAsync(1_000);
     const out = await running;
     expect(out.clear).toBe(false);
     expect(out.threat).toMatchObject({ name: 'skeleton', how: 'struck' });
+    expect(out.waitedMs).toBeGreaterThanOrEqual(6_000);
   });
   it('says what is still there when the window ends', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
