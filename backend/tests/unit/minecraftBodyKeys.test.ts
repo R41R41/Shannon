@@ -17,6 +17,8 @@ import { installPackTap, trackPack } from '../../src/services/minebot/utils/pack
 import { waterDigWords } from '../../src/services/minebot/utils/waterDigWords.js';
 import { blackBoxOf, installBlackBox } from '../../src/services/minebot/utils/blackbox.js';
 import { bedBurstWorld } from '../../src/services/minebot/utils/bedBurstRuntime.js';
+import { use } from '../../src/services/minebot/utils/primitives/use.js';
+import { makeHandsSim } from '../helpers/handsSim.js';
 
 /**
  * 11/29 filming: every skill run makes a new motor port (`createMotorPort`), so a WeakMap keyed by the port forgot everything by the next action (the furnaces and tables
@@ -350,4 +352,20 @@ describe('16. the black box and the bed-burst world', () => {
     world.stop();
     expect(bedBurstWorld(createMotorPort(bot))).not.toBe(world);
   });
+});
+
+describe('15. the bucket that could not fill: the count of "the same place" is kept across actions', () => {
+  it('the second action that cannot fill at the same cell says it is the second time', async () => {
+    // lava behind a wall of stone: the click along the look finds the wall first
+    const wall = (x: number, y: number, z: number) => x >= 1 && x <= 2 && z === 0 && y >= 64 && y <= 66;
+    const sim = makeHandsSim((x, y, z) => (y < 64 || wall(x, y, z) ? 'stone' : x === 3 && y === 64 && z === 0 ? 'lava' : null), { start: [0.5, 64, 0.5], items: [{ name: 'bucket', count: 1 }] });
+    const ctxOf = (bot: any) => ({ bot, stop: new AbortController().signal, deadline: Date.now() + 30_000, facing: 'north' as const, base: { x: 0, y: 64, z: 0 } });
+    const at = { x: 3, y: 64, z: 0 };
+    const one = await use(ctxOf(createMotorPort(sim.bot)), { item: 'bucket', at });
+    const two = await use(ctxOf(createMotorPort(sim.bot)), { item: 'bucket', at });
+    expect(one.ok, one.text).toBe(false);
+    expect(one.text).not.toContain('同じ座標で');
+    expect(two.ok, two.text).toBe(false);
+    expect(two.text).toContain('同じ座標で 2 回目');
+  }, 30_000);
 });
