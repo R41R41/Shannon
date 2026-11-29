@@ -17,6 +17,12 @@ export const DUEL_MIN_PIECES = 3;
 const STRIKE_RANGE = 2.9;
 const SWORD_COOLDOWN_MS = 650;
 const TICK_MS = 50;
+/** After a blow: back until the creeper is this far off (it was within STRIKE_RANGE), at most this long. */
+export const BLOW_BACK_M = 6;
+export const BLOW_BACK_MAX_MS = 1000;
+/** Lit: out to the blast's reach and a little over (floorReflexes CREEPER_SAFE_METERS = 7), at most this long a run. */
+export const LIT_BACK_M = 7.5;
+export const LIT_BACK_MAX_MS = 1500;
 const SEEN_WITHIN = 24;
 
 interface Item { name?: string }
@@ -111,15 +117,20 @@ export async function duelCreeper(bot: DuelBody, options: { shouldStop?: () => b
       const creeper = chosen.entity;
       const distance = horizontal(creeper.position, here);
       const lit = creeperLit(creeper);
-      // Face away and run: out of the blast when it is lit (and not at once back in: it is let to cool), or one step back after a blow.
-      const stepBack = async (ms: number) => {
+      // Face away and run: out of the blast when it is lit (and not at once back in: it is let to cool), or back after a blow. 11/29 (the owner: "一時的に離れる
+      // 距離が短すぎる。もう 1、2 ブロック離れた方がいい"): the run goes on, a tick at a time, until the creeper is `metres` off (or `maxMs` has passed).
+      const stepBack = async (metres: number, maxMs: number) => {
         result.backOffs++;
         await bot.look?.(Math.atan2(here.x - creeper.position.x, here.z - creeper.position.z) + Math.PI, 0, true);
         bot.setControlState('back', false); bot.setControlState('forward', true); bot.setControlState('sprint', true);
-        await actionDelay(bot as never, ms);
+        for (let spent = 0; spent < maxMs; spent += TICK_MS) {
+          const now = bot.entity?.position;
+          if (!now || !creeper.position || horizontal(creeper.position, now) >= metres) break;
+          await actionDelay(bot as never, TICK_MS);
+        }
         release();
       };
-      if (lit && distance < 6) { await stepBack(450); continue; }
+      if (lit && distance < LIT_BACK_M) { await stepBack(LIT_BACK_M, LIT_BACK_MAX_MS); continue; }
       if (distance > STRIKE_RANGE) {
         await bot.lookAt?.(creeper.position.offset(0, (creeper.height ?? 1.7) * 0.5, 0), true);
         bot.setControlState('forward', true); bot.setControlState('sprint', true);
@@ -133,7 +144,7 @@ export async function duelCreeper(bot: DuelBody, options: { shouldStop?: () => b
         result.blows++; lastBlowAt = Date.now();
         // The blow throws it back; the body steps back too, out of the reach of the blast, before the next.
         await actionDelay(bot as never, 120);
-        if (creeper.id !== undefined && bot.entities?.[creeper.id]) await stepBack(350);
+        if (creeper.id !== undefined && bot.entities?.[creeper.id]) await stepBack(BLOW_BACK_M, BLOW_BACK_MAX_MS);
       } else await actionDelay(bot as never, TICK_MS * 2);
     }
   } finally {

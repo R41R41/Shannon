@@ -189,6 +189,36 @@ describe('a creeper alone is fought with sword and iron: struck, stepped back fr
     expect(log.filter(entry => entry === 'blow')).toHaveLength(4);
   });
 
+  it('steps back after a blow until the creeper is 6 m off, not a fixed 350 ms (11/29: "もう 1、2 ブロック離れた方がいい")', async () => {
+    const { bot, creeper } = duelBody({}, 2);
+    const gaps: number[] = [];
+    const original = bot.attack;
+    // One blow, then the creeper is gone from sight after the step back is measured.
+    bot.attack = vi.fn((target: any) => { original(target); });
+    const look = bot.look;
+    bot.look = vi.fn(async (yaw: number) => { await look(yaw); });
+    const delay = sim.delay;
+    sim.delay = (ms: number) => { delay(ms); gaps.push(Math.abs(creeper.position.x - bot.entity.position.x)); if (gaps.length > 40) delete bot.entities[7]; };
+    await duelCreeper(bot, { deadlineMs: 5_000 });
+    const backs = bot.look.mock.calls.length;
+    expect(backs).toBeGreaterThan(0);
+    // The farthest the body got from the creeper while stepping back reaches 6 m (a 350 ms run at 5.5 m/s from 3.5 m reached about 5.4 m).
+    expect(Math.max(...gaps)).toBeGreaterThanOrEqual(6);
+    expect(Math.max(...gaps)).toBeLessThan(6.6);
+  });
+
+  it('runs from a lit creeper until 7.5 m off, at most 1.5 s a run', async () => {
+    const lit = Array.from({ length: 19 }, (_, i) => (i === 16 ? 1 : null));
+    const { bot, creeper } = duelBody({}, 3, lit);
+    creeper.position = new Vec3(3, 64, 0);
+    let ran = 0;
+    const delay = sim.delay;
+    sim.delay = (ms: number) => { delay(ms); ran += ms; if (ran > 3000) delete bot.entities[7]; };
+    await duelCreeper(bot, { deadlineMs: 400 });
+    expect(Math.abs(creeper.position.x - bot.entity.position.x)).toBeGreaterThanOrEqual(7.5);
+    expect(Math.abs(creeper.position.x - bot.entity.position.x)).toBeLessThan(8.1);
+  });
+
   it('a creeper that lights is stepped back from, not struck; and the fight stops below ten health', async () => {
     const lit = Array.from({ length: 19 }, (_, i) => (i === 16 ? 1 : null));
     const { bot, log, creeper } = duelBody({}, 3, lit);

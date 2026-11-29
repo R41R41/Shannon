@@ -131,6 +131,65 @@ export function ceilingSwimStepCost(bot: { registry?: any; world?: any }): (bloc
   };
 }
 
+/**
+ * Flowing water (11/29, the owner: "シャノンは水流に弱い。流されてしまう"). The route search read every water cell as still, so a way along or across a stream
+ * was taken like any swim, and the body was carried off or held (run 5: 308 s in a shallow stream). A step into a current now costs more than a block laid over it
+ * (placeCost 2 to 5) and more than a short way round, and a step against the current more again; a source and still water (the sea, a lake) cost as before.
+ */
+export const FLOW_STEP_COST = 12;
+export const FALLING_STEP_COST = 16;
+export const FLOW_AGAINST_COST = 12;
+/**
+ * A block laid into flowing water (a floor over a stream) is the last thing tried (the owner, 11/29: "水上を歩くと遅い"; a swim through is faster): it costs more
+ * than a swim through the current, so the route lays one only where it cannot swim (the go's stream dam stays the mend when the body is held).
+ */
+export const FLOW_PLACE_COST = 30;
+/** The level of the water in a block (0 a source, 1 to 7 a current, 8 and over falling), or null when it is not water. */
+export function waterLevelOf(block: any): number | null {
+  if (!block || block.name !== 'water') return null;
+  let level = 0;
+  try { level = Number(block.getProperties?.()?.level ?? block.metadata ?? 0); } catch { level = Number(block.metadata ?? 0); }
+  return Number.isFinite(level) ? level : 0;
+}
+export function flowStepCost(block: any): number {
+  const level = waterLevelOf(block);
+  if (!level) return 0;
+  return level >= 8 ? FALLING_STEP_COST : FLOW_STEP_COST;
+}
+/**
+ * The way a current runs in a cell of level 1 to 7, read from the water beside it: toward a neighbour farther from the source (a higher level, or no water
+ * where it spreads onto an open floor), away from one nearer (a lower level, or a falling column feeding it). Null for still or no water.
+ */
+export function flowDirection(at: (dx: number, dz: number) => any, level: number): { x: number; z: number } | null {
+  if (level < 1 || level > 7) return null;
+  let x = 0, z = 0;
+  for (const dir of CARDINALS) {
+    const near = waterLevelOf(at(dir.x, dir.z));
+    if (near === null) continue;
+    const nearLevel = near >= 8 ? 0 : near;
+    const sign = Math.sign(nearLevel - level);
+    x += dir.x * sign; z += dir.z * sign;
+  }
+  return x === 0 && z === 0 ? null : { x, z };
+}
+/** Adds FLOW_AGAINST_COST to a move whose feet go into a current running toward where the move comes from, and FLOW_PLACE_COST to each block it lays into flowing water. */
+export function installFlowAvoid(movements: any): void {
+  const original = movements.getNeighbors?.bind(movements);
+  if (!original || movements.__flowAvoid) return;
+  movements.__flowAvoid = true;
+  movements.getNeighbors = (node: any) => {
+    const neighbors: any[] = original(node);
+    for (const move of neighbors) {
+      for (const laid of move.toPlace ?? []) if (waterLevelOf(movements.getBlock(laid, 0, 0, 0))) move.cost += FLOW_PLACE_COST;
+      const level = waterLevelOf(movements.getBlock(move, 0, 0, 0));
+      if (!level || level > 7) continue;
+      const flow = flowDirection((dx, dz) => movements.getBlock(move, dx, 0, dz), level);
+      if (flow && flow.x * (move.x - node.x) + flow.z * (move.z - node.z) < 0) move.cost += FLOW_AGAINST_COST;
+    }
+    return neighbors;
+  };
+}
+
 export function setMovements(bot: CustomBot, ...profile: MovementProfile): void {
   bot.pathfinder.setMovements(buildMovements(bot, ...profile));
 }
@@ -261,6 +320,9 @@ export function buildMovements(
   (defaultMove as any).exclusionAreasStep.push(soulSandStepCost(bot as any));
   // Water under ice or rock costs breath the planner does not count (see ceilingSwimStepCost).
   (defaultMove as any).exclusionAreasStep.push(ceilingSwimStepCost(bot as any));
+  // Flowing water costs more than a block laid over it or a short way round, against the current more again (see flowStepCost).
+  (defaultMove as any).exclusionAreasStep.push(flowStepCost);
+  installFlowAvoid(defaultMove);
   // Things the body must not stand in, beyond what the pathfinder knows of (fire, cobweb, lava). Soul fire was
   // not among them: it was a cell to walk through, and the reflex that takes the body out of fire walked it
   // back out, so the two held it in a one-block pocket for nine minutes with every move timing out (lab

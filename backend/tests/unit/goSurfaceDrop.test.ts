@@ -128,7 +128,8 @@ describe('go: a far place that is not loaded, in the overworld', () => {
     const wet = makeSim(valley);
     diving(wet, 2, 30);
     const a = await drive(wet, goTo(wet, { x: 300, y: FLOOR, z: 0 }, { waterOk: true }));
-    expect(a.text).not.toContain('この go を始めた高さ');
+    // 11/29: the sprint-swim crosses the river fast enough to reach the edge of the loaded ground (x 200) within the go; a hold said there is not the rim's.
+    expect(a.text.includes('この go を始めた高さ') ? wet.bot.entity.position.x : Infinity).toBeGreaterThan(150);
     const dry = makeSim((x, y, z) => (Math.abs(x) > 200 || Math.abs(z) > R ? null : x >= 3 ? (y <= 30 ? 'stone' : 'air') : flat(x, y, z)));
     diving(dry, 2, 30);
     const b = await drive(dry, goTo(dry, { x: 300, y: FLOOR, z: 0 }, { waterOk: true }));

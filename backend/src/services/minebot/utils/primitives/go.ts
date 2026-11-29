@@ -29,7 +29,7 @@ import type { Progress } from '../../integration/commonFca/continueContract.js';
 import { meterProgress, round1 } from './progressUnits.js';
 import { ThreatExposedError } from '../exposureGuard.js';
 import { harmfulWetFaces, routeFeetFor, sealedAt, sealWetFaces, wetFaces } from './wetWall.js';
-import { surfaceSwimControls, swimControls, swimPulse } from './swim.js';
+import { installSprintSwim, surfaceSwimControls, swimControls, swimPulse } from './swim.js';
 import { waterExitWords } from './waterExit.js';
 import { stanchStream } from './stanch.js';
 import { cloudReaches, cloudsToAvoid, cloudZoneAtCell, lyingCloudZones } from '../dragonDanger.js';
@@ -42,6 +42,7 @@ import { airPerchHint } from '../shaftDown.js';
 import { framesAround, FRAME_SEARCH_MAX } from '../huntFrameSearch.js';
 import { ROOF_KEEP, roofBlocksKeptFromGo } from '../huntEnderman.js';
 import { laidSneaking } from './placeFaces.js';
+import { crossByBoat } from '../boatCrossing.js';
 
 const waterExitText = (bot: any, feet: Cell) => { const exit = waterExitWords(bot, feet); return exit ? `。${exit}` : ''; };
 
@@ -1142,6 +1143,38 @@ export function sealedGoalWords(bot: any, cell: Cell, range: number, rule: Pick<
   return count && words ? `${range}m以内の到着候補${count}マス全てが塞がっている。${words}` : null;
 }
 
+/** 11/29: the metres one go sprint-swam (and how many of them in a current), for its line. */
+const sprintSwims = new WeakMap<object, { m: number; flowM: number }>();
+function noteSprintSwim(host: object, metres: number, inFlow: boolean): void {
+  if (!Number.isFinite(metres) || metres <= 0 || metres > 3) return;
+  const swum = sprintSwims.get(host) ?? { m: 0, flowM: 0 };
+  swum.m += metres; if (inFlow) swum.flowM += metres;
+  sprintSwims.set(host, swum);
+}
+/** "水を 18m ダッシュ泳ぎで渡った（うち流れる水 6m）", or '' under 3 m; the count is cleared. */
+export function takeSprintSwimWords(host: object): string {
+  const swum = sprintSwims.get(host);
+  sprintSwims.delete(host);
+  if (!swum || swum.m < 3) return '';
+  return `水を ${Math.round(swum.m)}m ダッシュ泳ぎで渡った${swum.flowM >= 1 ? `（うち流れる水 ${Math.round(swum.flowM)}m）` : ''}`;
+}
+
+/** 11/29: the blocks one go laid into flowing water to walk over it (by kind), for its line. */
+const flowFloors = new WeakMap<object, Map<string, number>>();
+function noteFlowFloor(host: object, block: string): void {
+  let counts = flowFloors.get(host);
+  if (!counts) { counts = new Map(); flowFloors.set(host, counts); }
+  counts.set(block || 'ブロック', (counts.get(block || 'ブロック') ?? 0) + 1);
+}
+/** "流れる水を 3 マス、cobblestone を置いて渡った", or '' when nothing was laid into a current; the count is cleared. */
+export function takeFlowFloorWords(host: object): string {
+  const counts = flowFloors.get(host);
+  flowFloors.delete(host);
+  if (!counts?.size) return '';
+  const total = [...counts.values()].reduce((sum, n) => sum + n, 0);
+  return `流れる水を ${total} マス、${[...counts.keys()].join('・')} を置いて渡った（流れに入らず上を歩いた）`;
+}
+
 /** What the water in a cell is when it flows ("水の流れ 2", "落ちる水"), or null: no water, a source or no block. */
 export function flowingWaterAt(bot: any, cell: Cell | null): string | null {
   if (!cell) return null;
@@ -1284,9 +1317,17 @@ export async function go(ctx: StepContext, args: GoArgs): Promise<StepOutcome> {
       return stopped(ctx.bot, 'drop_not_ready', `maxDrop ${askedDrop} で降りない。欠けた条件: ${ready.missing.join('・')}。降り方は 3 つ: 掘って降りる（canDig で縦に掘る）・足場を逆にたどる（来た道を戻る）・待つ（条件がそろうまで）。maxDrop ${BIG_DROP_PLAIN_MAX} 以下の go は今まで通り`, startedAt ?? undefined);
     }
   }
-  const outcome = await goOnce(ctx, moved);
+  // 11/29: a long stretch of water on the way (the sea, a big lake) is rowed across in a boat by the server-side MOD; the walk below goes on from the far shore.
+  // A line with no long water, no wood for a boat, or a server without the MOD: as before (the boat part says nothing, or one sentence).
+  const goal = moved.goals?.[0];
+  const boat = goal && !big ? await crossByBoat(ctx, goal, cell => goOnce(ctx, { ...moved, goals: [cell], range: 2, seconds: Math.min(moved.seconds ?? GO_DEFAULTS.seconds, 30) })) : null;
+  const actionHost = nativeActionHost(ctx.bot) as object;
+  takeFlowFloorWords(actionHost); takeSprintSwimWords(actionHost);
+  const unhookSprintSwim = installSprintSwim(ctx.bot);
+  let outcome: StepOutcome;
+  try { outcome = await goOnce(ctx, moved); } finally { unhookSprintSwim(); }
   if (outcome.ok) noteRouteStops(ctx.bot, startedAt, outcome);
-  let text = said ? `${outcome.text}。${said}` : outcome.text;
+  let text = [outcome.text, boat?.said, takeSprintSwimWords(actionHost), takeFlowFloorWords(actionHost), said].filter(Boolean).join('。');
   if (big && outcome.ok) {
     const landed = feetCell(ctx.bot);
     if (startedAt && landed && startedAt.y - landed.y > BIG_DROP_PLAIN_MAX) text += `。着水で止まる見込みで降りた（落差 ${startedAt.y - landed.y}・体力 ${Math.round(health * 10) / 10}→${Math.round((ctx.bot.health ?? 0) * 10) / 10}）`;
@@ -1976,6 +2017,8 @@ export async function goWalk(ctx: StepContext, args: GoArgs): Promise<StepOutcom
     // hand for its tool between the route's equip and its place; the server laid nothing and the go stopped as refused. The block goes in first.
     if (target) await blockInHand(host, place.held);
     const at = host.entity?.position?.clone?.() ?? null;
+    // 11/29: a block laid into flowing water (the route search prices a step in a current dear, so it lays a floor over it) is counted for the go's line.
+    const intoFlow = counting ? flowingWaterAt(host, placedCell(rest[0], rest[1])) : null;
     const facts = () => { const cell = placedCell(rest[0], rest[1]); return cell ? placeFacts(host, cell, topOfJump(), at ?? undefined) : ''; };
     const heldName = String(host.heldItem?.name ?? '');
     try { result = await laidSneaking(host, rest[0], async () => originalPlace.apply(host, rest)); }
@@ -2000,6 +2043,7 @@ export async function goWalk(ctx: StepContext, args: GoArgs): Promise<StepOutcom
       state.placed++; lastWork = Date.now(); state.refused = 0;
       const laid = placedCell(rest[0], rest[1]);
       if (laid) state.laidCells.add(keyOf(laid));
+      if (intoFlow) noteFlowFloor(host, heldName);
       if (laid && !manualBusy) await wallTheBridge(laid);
       return result;
     }
@@ -2451,7 +2495,7 @@ export async function goWalk(ctx: StepContext, args: GoArgs): Promise<StepOutcom
     }
     return false;
   };
-  let swimBest = Infinity, swimBestAt = Date.now(), faceRestUntil = 0;
+  let swimBest = Infinity, swimBestAt = Date.now(), faceRestUntil = 0, faceSwum = false;
   // Headway is the nearest the body has come to a place; a body that is mended and walks back to the same wall has made none.
   let nearest = distanceTo(bot, near());
   const nowhere: GoOutcome = { reached: false, timedOut: false, stuck: false, error: new Error('NoPath'), search: { status: 'noPath', nodes: 0 }, opens: [], crossed: false };
@@ -2493,10 +2537,22 @@ export async function goWalk(ctx: StepContext, args: GoArgs): Promise<StepOutcom
           continue;
         }
         if (Date.now() - swimBestAt > GO_STUCK_MS) return fail('stuck', '水中の行き先へ泳いでも距離が縮まらない', '水流・通り道・呼吸を調べて別の手を');
+        const was = bot.entity?.position?.clone?.();
+        faceSwum = swimming === open;
         await swimPulse(ctx, swimming, Math.min(100, timeLeft()));
+        if (was && swimming.sprint) noteSprintSwim(host, Math.hypot(bot.entity.position.x - was.x, bot.entity.position.z - was.z), !!flowingWaterAt(bot, feetCell(bot)));
         continue;
       }
       swimBest = Infinity; swimBestAt = Date.now();
+      // 11/29: the face swim hands the last 12 m to the route search wherever the bob has the body; caught a cell under the face, the search saw no way up the
+      // bank (the swim-out is from the face) and stopped dead_end. The body comes up to the face first.
+      if (faceSwum) {
+        faceSwum = false;
+        const feet = feetCell(bot);
+        if (feet && nameAt(bot, feet.x, feet.y, feet.z) === 'water' && nameAt(bot, feet.x, feet.y + 1, feet.z) === 'water' && AIR.test(nameAt(bot, feet.x, feet.y + 2, feet.z) ?? '')) {
+          await swimPulse(ctx, { yaw: bot.entity?.yaw ?? 0, forward: false, jump: true, sneak: false }, Math.min(400, timeLeft()));
+        }
+      }
       const finalGoal = compositeOf(targets, limits.range);
       // A place far off is walked to a leg at a time; a place not loaded is walked as close to as the ground goes.
       const isUnloaded = () => { try { return !bot.blockAt(new Vec3(aim.x, aim.y, aim.z), false); } catch { return true; } };

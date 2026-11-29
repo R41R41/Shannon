@@ -2,7 +2,7 @@ import { Vec3 } from 'vec3';
 import { guard, wait, type StepContext } from './common.js';
 
 interface Point { x: number; y: number; z: number }
-export interface SwimControls { yaw: number; forward: boolean; jump: boolean; sneak: boolean }
+export interface SwimControls { yaw: number; forward: boolean; jump: boolean; sneak: boolean; sprint?: boolean }
 const OPEN = new Set(['water', 'air', 'cave_air', 'void_air']);
 
 /**
@@ -10,7 +10,7 @@ const OPEN = new Set(['water', 'air', 'cave_air', 'void_air']);
  * or an underwater route search. The pathfinder always jumps in water and has
  * no vertical swim edges. Steering this clear corridor needs depth control.
  * A wall, ice, an unloaded cell or a dry feet cell leaves the ordinary route
- * planner in charge. No digging, placing, sprint swimming or new permission.
+ * planner in charge. No digging, placing or new permission; the swim is a sprint-swim (installSprintSwim, 11/29).
  */
 export function swimControls(bot: any, target: Point, allowed: (x: number, y: number, z: number) => boolean = () => true): SwimControls | null {
   const p = bot.entity?.position;
@@ -25,9 +25,8 @@ export function swimControls(bot: any, target: Point, allowed: (x: number, y: nu
     if (!seen.has(key)) {
       const block = bot.blockAt?.(new Vec3(x, y, z), false);
       const level = block?.getProperties?.().level;
-      // Current pushes and falling water need the ordinary route's handling.
-      // An unmeasured liquid is not evidence of a still, controllable corridor.
-      seen.set(key, block?.name === 'water' && Number(level) !== 0 ? 'flowing_water' : block?.name ?? null);
+      // 11/29: a current (level 1 to 7) is sprint-swum through (faster than it runs); falling water and an unmeasured liquid still need the ordinary route.
+      seen.set(key, block?.name === 'water' && !swimmableLevel(level) ? 'flowing_water' : block?.name ?? null);
     }
     return seen.get(key)!;
   };
@@ -68,8 +67,9 @@ export function swimControls(bot: any, target: Point, allowed: (x: number, y: nu
   const ax = aim.x - p.x, ay = aim.y - p.y, az = aim.z - p.z;
   // A 0.6m body has only 0.2m clearance on each side of a one-block hole.
   // Stopping horizontal alignment at 0.25m can pin its shoulders on the rim.
-  return { yaw: Math.atan2(-ax, -az), forward: Math.hypot(ax, az) > 0.1,
-    jump: ay > 0.15, sneak: ay < -0.15 };
+  const forward = Math.hypot(ax, az) > 0.1;
+  return { yaw: Math.atan2(-ax, -az), forward,
+    jump: ay > 0.15, sneak: ay < -0.15, sprint: forward };
 }
 
 const AIR = new Set(['air', 'cave_air', 'void_air']);
@@ -80,7 +80,7 @@ const FACE_LOOKS_M = [8, 4];
  * 0.85 m/s: 35 redraws in two minutes, most run out of their 1.5 s, and a way three times the straight line. Over still water with open
  * air above, a far place is swum to straight along the face: forward and jump held (the body stays at the face), one pulse at a time and
  * re-observed between. Only when the next 8 m (or 4 m) of the face are still water with air over them, the body is at the face, and the
- * caller's hazard check passes every cell. A shore, ice, a roof, flowing water, kelp at the face or a body under the face hands back to
+ * caller's hazard check passes every cell. A shore, ice, a roof, falling water, kelp at the face or a body under the face hands back to
  * the route search. No digging, placing or new permission; the caller's waterOk is the leave to swim.
  */
 export function surfaceSwimControls(bot: any, target: Point, allowed: (x: number, y: number, z: number) => boolean = () => true): SwimControls | null {
@@ -95,7 +95,7 @@ export function surfaceSwimControls(bot: any, target: Point, allowed: (x: number
     if (!seen.has(key)) {
       const block = bot.blockAt?.(new Vec3(x, y, z), false);
       const level = block?.getProperties?.().level;
-      seen.set(key, block?.name === 'water' && Number(level) !== 0 ? 'flowing_water' : block?.name ?? null);
+      seen.set(key, block?.name === 'water' && !swimmableLevel(level) ? 'flowing_water' : block?.name ?? null);
     }
     return seen.get(key)!;
   };
@@ -121,21 +121,61 @@ export function surfaceSwimControls(bot: any, target: Point, allowed: (x: number
     return true;
   };
   if (!FACE_LOOKS_M.some(clear)) return null;
-  return { yaw: Math.atan2(-dx, -dz), forward: true, jump: true, sneak: false };
+  return { yaw: Math.atan2(-dx, -dz), forward: true, jump: true, sneak: false, sprint: true };
 }
 
 /** One bounded motor pulse; the caller re-observes its goal and all guards. */
 export async function swimPulse(ctx: StepContext, controls: SwimControls, ms = 100): Promise<void> {
   const bot = ctx.bot;
+  let unhook = () => {};
   bot.pathfinder?.setGoal?.(null);
   bot.clearControlStates?.();
   try {
     if (controls.forward) await guard(ctx, Promise.resolve(bot.look(controls.yaw, 0, true)), 1000);
+    unhook = installSprintSwim(bot);
     for (const key of ['forward', 'jump', 'sneak'] as const) bot.setControlState(key, controls[key]);
+    if (controls.sprint) bot.setControlState('sprint', true);
     await wait(ctx, ms);
   } finally {
-    for (const key of ['forward', 'jump', 'sneak'] as const) {
+    unhook();
+    for (const key of ['forward', 'jump', 'sneak', ...(controls.sprint ? ['sprint' as const] : [])] as const) {
       try { bot.setControlState(key, false); } catch { /* a reflex may now own the motor port */ }
     }
   }
+}
+
+/** A water level the swim hands steer through: a source (0) or a current (1 to 7). Falling water (8 and over) and an unread level are not. */
+export function swimmableLevel(level: unknown): boolean {
+  const n = Number(level);
+  return Number.isInteger(n) && n >= 0 && n <= 7;
+}
+
+/**
+ * The water's push per tick while sprint-swimming. Vanilla (LivingEntity.travel) keeps 0.9 of the horizontal speed each tick while sprinting in water and 0.8
+ * otherwise, with the same 0.02 push: a top speed of 0.2 m a tick against 0.1. The client physics (prismarine-physics) has one keep for both the horizontal and
+ * the vertical (a 0.9 there sank the body off the face), so the same top speed is given by doubling the horizontal push instead: 0.04 / (1 - 0.8) = 0.2.
+ */
+export const SPRINT_SWIM_ACCELERATION = 0.04;
+export const PLAIN_WATER_ACCELERATION = 0.02;
+/**
+ * Sprint-swimming (11/29, the owner: "泳いで渡ってほしい。水上を歩くと遅い"). The client physics ignored the sprint in water, so a swim was the slow paddle (about
+ * 2 m/s) and a current outran it. Each physics tick the push is set from the keys: sprint and forward held in water (not in a boat), the sprint's; else the plain
+ * one. Held for as long as the caller runs (a go): the returned function takes it off again and puts the plain push back; a second install while one is on
+ * does nothing and its remover does nothing.
+ */
+export function installSprintSwim(bot: any): () => void {
+  if (!bot || bot.__sprintSwim || typeof bot.on !== 'function' || !bot.physics) return () => {};
+  bot.__sprintSwim = true;
+  const onTick = () => {
+    try {
+      const on = !!bot.entity?.isInWater && !bot.vehicle && bot.getControlState?.('sprint') && bot.getControlState?.('forward');
+      bot.physics.liquidAcceleration = on ? SPRINT_SWIM_ACCELERATION : PLAIN_WATER_ACCELERATION;
+    } catch { /* the body may be gone */ }
+  };
+  bot.on('physicsTick', onTick);
+  return () => {
+    bot.removeListener?.('physicsTick', onTick);
+    bot.__sprintSwim = false;
+    try { bot.physics.liquidAcceleration = PLAIN_WATER_ACCELERATION; } catch { /* gone */ }
+  };
 }
