@@ -1193,7 +1193,7 @@ async function fightOnce(ctx: StepContext, args: FightArgs): Promise<StepOutcome
    * near and no reflex at the body: the mark is put up again and the hunt goes on in this same hand (null); a reflex that cuts the act itself is the act's, which goes on
    * with the hunt after it (goResume). Still there after the wait: the hand ends with `danger`, naming the creature, how far and its number.
    */
-  let threatSince = started;
+  let threatSince = started, gaveUp = false;
   const standAside = async (why: string): Promise<StepOutcome | null> => {
     unfollow(); releaseKeys(); endermanCamp?.release();
     endOwner(); dropEndedMarks(host);
@@ -1205,6 +1205,7 @@ async function fightOnce(ctx: StepContext, args: FightArgs): Promise<StepOutcome
       standNote = `${why}ので反射に任せ ${(aside.waitedMs / 1000).toFixed(1)} 秒後に続けた`;
       return null;
     }
+    gaveUp = true;
     const hp = r1(Number(bot.health ?? 0));
     return { ...fail('danger', `狩りの途中で${aside.threat ? threatWords(aside.threat) : why}。反射に任せて ${(aside.waitedMs / 1000).toFixed(1)} 秒待ったが収まらない（体力 ${hp}）。続けるかは頭が決める`), code: 'hunt_danger' };
   };
@@ -1674,7 +1675,7 @@ async function fightOnce(ctx: StepContext, args: FightArgs): Promise<StepOutcome
     endEngagement();
     // end1109p02: in the gap between two fight acts the floor-melee reflex stepped back from the rim and walled the still-angry target out with a block.
     // An angry enderman kept near stays the planner's own fight a little longer (the reflex leaves it alone; under FLEE_HEALTH it does not).
-    if (ender) {
+    if (ender && !gaveUp) {
       try {
         const left = bot.entities?.[target.id];
         if (left?.isValid !== false && left?.position && endermanAngry(bot.registry, left) && left.position.distanceTo(bot.entity.position) <= ENDER_KEEP_M) engageFor(host, ['enderman'], ENDER_KEEP_MS);
