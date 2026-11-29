@@ -2939,19 +2939,19 @@ export function meleeChoice(bot: FloorBody, threats: MeleeThreat[], options: { h
         .sort((a, b) => rimMargin({ x: b.cell.x + 0.5, z: b.cell.z + 0.5 }, b.cell, b.footing) - rimMargin({ x: a.cell.x + 0.5, z: a.cell.z + 0.5 }, a.cell, a.footing))[0];
       if (inward) return { hand: stepHand(inward, '縁から外へ押され続けたので内側へ戻る'), why: '', footing: here, quiet: false };
     }
-    // 11/30 (2): only weak melee enemies near (silverfish, zombies ...): a blow back with the blade, at a rim too, while the health holds and the blow is in reach.
-    const weakOnly = threats.every(({ entity }) => RIM_WEAK.has(String(entity.name ?? '').toLowerCase()));
-    const rimBlade = weakOnly ? bestBlade(items) : null;
-    if (rimBlade && (bot.health ?? 20) > MELEE_HIT_HEALTH) {
-      const reached = threats.find(({ entity }) => { try { return inReachOfBlow(bot, entity); } catch { return false; } });
-      if (reached) return { hand: { kind: 'hit', target: reached.entity, weapon: rimBlade, detail: `縁で ${reached.entity.name} に ${rimBlade.name} で打ち返す`, ...(hasMeleeShield(bot) ? {} : { bare: true }), crowd: true }, why: '', footing: here, quiet: false };
-    }
     // (a) away from the drop: a cell with fewer open-over-air cells round it.
     const fewer = steps.filter(step => step.footing.count < here.count && step.gain >= -0.5).sort(order)[0];
     if (fewer) return { hand: stepHand(fewer, '空所から離れる向きへ'), why: '', footing: here, quiet: false };
     // (b) a block in the cell toward the enemy (over the first one when it is in).
     const placed = blockBetween();
     if (placed) return { hand: placed, why: '', footing: here, quiet: false };
+    // 11/30 (2): no step off the rim and no block between (a silverfish at the feet leaves neither): with only weak melee enemies near (silverfish, zombies ...), a blow back with the blade, while the health holds and the blow is in reach.
+    const weakOnly = threats.every(({ entity }) => RIM_WEAK.has(String(entity.name ?? '').toLowerCase()));
+    const rimBlade = weakOnly ? bestBlade(items) : null;
+    if (rimBlade && (bot.health ?? 20) > MELEE_HIT_HEALTH) {
+      const reached = threats.find(({ entity }) => { try { return inReachOfBlow(bot, entity); } catch { return false; } });
+      if (reached) return { hand: { kind: 'hit', target: reached.entity, weapon: rimBlade, detail: `縁で ${reached.entity.name} に ${rimBlade.name} で打ち返す`, ...(hasMeleeShield(bot) ? {} : { bare: true }), crowd: true }, why: '', footing: here, quiet: false };
+    }
   } else {
     // run62 #5: only one ordinary melee enemy can be countered, and only behind a shield. A group or heavy enemy gets a two-high barrier,
     // then one shielded step back, then a three-block pillar; these are bounded safety hands, not a fight chosen by the body.

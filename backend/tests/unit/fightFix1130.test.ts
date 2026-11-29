@@ -80,9 +80,9 @@ describe('A1: a weapon that does not sweep (death 1: the sweep at an enderman an
     expect(SWEEP_GUARD_M).toBe(4);
   });
   it('17:04:45: the piglin came from 2.2 m to 1.1 m in 0.55 s; the weapon is read again at the swing, so a piglin that came inside the guard turns the sword into the axe', () => {
-    const bot = body({ mobs: [enderman, piglinAt(6, new Vec3(0.5 + 2.2 + 2.0, 64, 0.5))] });
+    const bot = body({ mobs: [enderman, piglinAt(6, new Vec3(2.5 + 5.0, 64, 0.5))] });
     expect(sweepFreeWeapon(bot, IRON_SWORD, [IRON_SWORD, STONE_AXE], enderman as never)?.name).toBe('iron_sword');
-    (bot.entities[6] as any).position = new Vec3(0.5 + 1.1 + 1.2, 64, 0.5);
+    (bot.entities[6] as any).position = new Vec3(2.5 + 1.1, 64, 0.5);
     expect(sweepFreeWeapon(bot, IRON_SWORD, [IRON_SWORD, STONE_AXE], enderman as never)?.name).toBe('stone_axe');
   });
   it('with no axe the sword is kept, and the blow is struck sprinting (the game does not sweep a sprinting blow); a pickaxe is no swap', async () => {
@@ -245,7 +245,8 @@ describe('E: the portal room spawner', () => {
     expect(breakWanted(bot)).toBeNull();
     bot.game.dimension = 'overworld'; scan.frames = [];
     expect(breakWanted(bot)).toBeNull();
-    scan.frames = frames; scan.spawner = null;
+    // (the spawner is read again after 0.8 s or when the body has moved a cell)
+    scan.frames = frames; scan.spawner = null; bot.entity.position = new Vec3(5.5, 64, 3.5);
     expect(breakWanted(bot)).toBeNull();
     // A spawner of another kind is not it.
     scan.spawner = SPAWNER;
