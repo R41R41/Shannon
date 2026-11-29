@@ -22,10 +22,10 @@ const ORE = cell(17, 64, 8);
 describe('mine: the advice at the way\'s dig limit', () => {
   it('names a maxDig above the limit just reached, at the start of the line', async () => {
     const g = build();
-    const outcome = await mine(stepContext(g.bot, undefined, 100), { block: 'iron_ore', at: [ORE], count: 1, canDig: ['stone'], maxDig: 3, seconds: 90 });
+    const outcome = await mine(stepContext(g.bot, undefined, 100), { block: 'iron_ore', at: [ORE], count: 1, canDig: ['stone'], maxDig: 1, seconds: 90 });
     expect(outcome.reason).toBe('limit_dig');
     const said = Number(/maxDig=(\d+)/u.exec(outcome.text)?.[1]);
-    expect(said).toBeGreaterThan(3 + 1);
+    expect(said).toBeGreaterThan(1 + 1);
     const total = Number(/合計 (\d+)/u.exec(outcome.text)?.[1]);
     expect(said).toBeGreaterThanOrEqual(total + 2);
     expect(outcome.text.indexOf('maxDig=')).toBeLessThan(100);
@@ -35,7 +35,7 @@ describe('mine: the advice at the way\'s dig limit', () => {
     const g = build();
     noteMapStop(g.bot, { kind: 'mine', at: ORE, reason: closedWord('limit_dig') });
     expect(peekMapStop(g.bot, { kind: 'mine', at: ORE, reason: closedWord('limit_dig') })).toBe(1);
-    const outcome = await mine(stepContext(g.bot, undefined, 100), { block: 'iron_ore', at: [ORE], count: 1, canDig: ['stone'], maxDig: 3, seconds: 90 });
+    const outcome = await mine(stepContext(g.bot, undefined, 100), { block: 'iron_ore', at: [ORE], count: 1, canDig: ['stone'], maxDig: 1, seconds: 90 });
     expect(outcome.reason).toBe('limit_dig');
     expect(outcome.text).toContain('前にも止まった所');
     expect(outcome.text).toContain('(17,65,8)');
