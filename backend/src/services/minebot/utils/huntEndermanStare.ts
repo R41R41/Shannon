@@ -41,8 +41,8 @@ export function coneHalfAngle(d: number): number { return Math.acos(Math.max(-1,
  * Counts the time the look is in the cone, in ms (not frames: one frame took 150 ms in the record). `sample` is called each time the loop looks;
  * the state at the last sample holds until the next. Anger ends it for good ('angry'); STARE_CONE_MS in the cone with no anger is 'missed'.
  */
-/** Two samples farther apart than this are not one look: the line was cut, or the loop did not look, between them (that stretch counts neither as time in the cone nor toward the wall). */
-export const STARE_GAP_MS = 600;
+/** Two samples farther apart than this are not one look: the loop did not look between them (a cut line is reset by the camp when it sees it; this is the second guard). That stretch counts neither as time in the cone nor toward the wall. */
+export const STARE_GAP_MS = 2_000;
 export class StareClock {
   private last = 0;
   private lastIn = false;

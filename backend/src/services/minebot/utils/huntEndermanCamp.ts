@@ -1335,6 +1335,8 @@ export class EndermanCamp {
             this.restares++; this.staredSince = 0; this.observation.stareEndedAt = null;
           }
         }
+        // The line was cut: what was counted in the cone before it is not a stare the enderman saw, and the cut stretch is not counted when the line is back.
+        if (!this.stareDone()) this.clock.reset();
         this.blindSince ||= now;
         // Under the roof first (a step inside it), out past its edge only when that finds no line (Codex's pre-deploy review 5, 11/5).
         if (now - this.blindSince <= SIGHT_MS && this.recover(live, view, now)) this.moveShift(now);
