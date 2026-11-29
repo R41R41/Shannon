@@ -264,7 +264,7 @@ describe('the height of a far leg', () => {
 });
 
 describe('the height of a far leg (M4, M5)', () => {
-  it('a column with a cave under a hill gets the ground's height for a leg, not the cave's, when the body is down in the cave', () => {
+  it("a column with a cave under a hill gets the ground's height for a leg, not the cave's, when the body is down in the cave", () => {
     // Stone to y 63 everywhere but a cave 38 to 42 under the column at x 30; the body stands in the cave of the column it is in.
     const hill: Ground = (px, y, z) => (Math.abs(px) > 60 || Math.abs(z) > 60 ? null : y >= 38 && y <= 42 ? 'air' : y < 64 ? 'stone' : 'air');
     const sim = makeSim(hill, { start: [0.5, 38, 0.5] });
