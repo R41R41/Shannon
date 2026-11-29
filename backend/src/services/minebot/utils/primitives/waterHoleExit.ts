@@ -257,22 +257,41 @@ export async function exitWaterHole(bot: any, options: HoleExitOptions = {}): Pr
     : { ok: false, text: `水の穴から出る: 足場を作ったが水から出られなかった（掘 ${digs}${laid ? '・置 1' : ''}）`, digs, laid };
 }
 
+/** The priority the exit takes the body at: over the planner's act (0), under the meal (200), the flee (250), the retreat (350) and the clutch (380) of the floor reflexes. */
+export const WATER_HOLE_EXIT_PRIORITY = 120;
+
 /**
- * The one call: a ticker gives the body now and what it knows (`held`: a reflex or another owner holds the body; `oxygen`). Samples it, and when it is stuck runs the exit
- * (once at a time, with a cooldown). Returns null when nothing was done, the exit's result when it ran.
+ * For the floor reflexes' tick: samples the body and says whether it is stuck in a water hole now (and notes the attempt, so the next waits). `held` is true while the breathing or lava
+ * reflex has the body, or the planner's hand is one that puts the body in the water on purpose (INTENT_HANDS).
  */
-export async function maybeExitWaterHole(bot: any, input: { held?: boolean; yields?: () => boolean; signal?: AbortSignal; now?: number } = {}): Promise<HoleExitResult | null> {
-  if (running.has(bot)) return null;
-  const t = input.now ?? Date.now();
-  const sample = holeSample(bot, t);
-  if (!sample) return null;
+export function waterHoleExitWanted(bot: any, now = Date.now()): HoleDecision {
+  const sample = holeSample(bot, now);
+  if (!sample) return { start: false, why: 'no_body' };
   let watch = watches.get(bot);
   if (!watch) { watch = new WaterHoleWatch(); watches.set(bot, watch); }
   const hand = String((bot as { actHandNow?: string }).actHandNow ?? '');
-  const decision = watch.observe(sample, Number(bot.oxygenLevel ?? 20), input.held === true || INTENT_HANDS.has(hand));
-  if (!decision.start) return null;
+  const held = INTENT_HANDS.has(hand) || running.has(bot) || bot.breathingReflex?.engaged === true || bot.lavaReflex?.engaged === true;
+  const decision = watch.observe(sample, Number(bot.oxygenLevel ?? 20), held);
+  if (decision.start) watch.attempted(now);
+  return decision;
+}
+
+/** The exit as a reflex's work: `port` is the motor port of the action that holds the body (createMotorPort(bot)). */
+export async function runWaterHoleExit(bot: any, port: any = bot, signal?: AbortSignal): Promise<{ success: boolean; result: string }> {
   running.add(bot);
-  watch.attempted(t);
+  try {
+    const out = await exitWaterHole(port, { signal });
+    return { success: out.ok, result: out.text };
+  } catch (error) {
+    return { success: false, result: `水の穴から出る: ${String((error as Error)?.message ?? error).slice(0, 80)}` };
+  } finally { running.delete(bot); }
+}
+
+/** One call for a ticker that owns the body itself (tests, a probe): samples, and when it is stuck runs the exit. Null when nothing was done. */
+export async function maybeExitWaterHole(bot: any, input: { held?: boolean; yields?: () => boolean; signal?: AbortSignal; now?: number } = {}): Promise<HoleExitResult | null> {
+  if (running.has(bot) || input.held === true) return null;
+  if (!waterHoleExitWanted(bot, input.now ?? Date.now()).start) return null;
+  running.add(bot);
   try { return await exitWaterHole(bot, { yields: input.yields, signal: input.signal }); }
   catch (error) { return { ok: false, text: `水の穴から出る: ${String((error as Error)?.message ?? error).slice(0, 80)}` }; }
   finally { running.delete(bot); }

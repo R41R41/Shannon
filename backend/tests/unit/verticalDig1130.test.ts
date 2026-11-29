@@ -173,6 +173,10 @@ describe('the pure parts', () => {
     expect(chooseToward(far, { x: 0, y: 64, z: 0 }, 'south', true, 20)).toMatchObject({ toward: 'south', changed: false });
     const all = rows((x, y) => y <= 62);
     expect(chooseToward(all, { x: 0, y: 64, z: 0 }, 'south', true, 20)).toMatchObject({ toward: 'south', changed: false });
+    // a way that opens within 3 steps as well is no way round (north opens at 3 here, the sides at 1): the stair is not moved about
+    const near = rows((x, y, z) => (x === 0 && z === 1 && y <= 62) || (x === 0 && z === -3 && y <= 60) || (Math.abs(x) === 1 && z === 0 && y <= 62));
+    expect(openStep(near, { x: 0, y: 64, z: 0 }, 'north', true, 10)).toBe(3);
+    expect(chooseToward(near, { x: 0, y: 64, z: 0 }, 'south', true, 20)).toMatchObject({ toward: 'south', changed: false });
   });
   it('the way left is the look: a stair with 2 levels to go does not turn for a cave beyond them', () => {
     const read = rows((x, y, z) => z === 5 && y <= 58);

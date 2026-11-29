@@ -37,7 +37,7 @@ export interface AheadChoice { toward: AheadToward; changed: boolean; /** The st
 
 /**
  * The direction to take from `from`: the one asked for when it runs through rock for more than NEAR_STEPS steps; otherwise the one whose first opening is the furthest
- * (a run with no opening is the furthest), and the one asked for when none of them is better. Ties keep the way asked for, then the order north, east, south, west.
+ * (a run with no opening is the furthest) when that one has more than NEAR_STEPS steps of rock, and the one asked for otherwise. Ties keep the way asked for, then the order north, east, south, west.
  */
 export function chooseToward(read: AheadReader, from: Cell, asked: AheadToward, down: boolean, left: number): AheadChoice {
   const steps = Math.max(1, Math.min(AHEAD_STEPS, left));
@@ -50,6 +50,7 @@ export function chooseToward(read: AheadReader, from: Cell, asked: AheadToward, 
     const reach = at === null ? Infinity : at;
     if (reach > bestAt) { best = toward; bestAt = reach; }
   }
-  if (best === asked) return { toward: asked, changed: false, was, now: was };
+  // A way that opens within NEAR_STEPS as well is no way round: turning to it only moves the stair about (it is bridged where it stands instead).
+  if (best === asked || bestAt <= NEAR_STEPS) return { toward: asked, changed: false, was, now: was };
   return { toward: best, changed: true, was, now: Number.isFinite(bestAt) ? bestAt : null };
 }
