@@ -568,17 +568,21 @@ async function fightWatched(ctx: StepContext, args: FightArgs): Promise<StepOutc
   const kills: StepOutcome[] = [];
   // Each kill adds a round (round 9: four rounds ended the watch with seconds still left): the watch goes on while seconds are left.
   let rounds = want ? HUNT_ROUNDS : WATCH_ROUNDS;
-  let waitedMs = 0, relocations = 0, goal = '';
+  let waitedMs = 0, relocations = 0, moveTries = 0, goal = '';
   for (let round = 0; round < rounds; round++) {
     const killedOne = out.ok && out.code === 'target_killed';
-    if (out !== counted) { counted = out; accountFight(tally, out.text ?? '', killedOne); }
-    if (killedOne) { kills.push(out); rounds++; }
+    const fresh = out !== counted;
+    if (fresh) { counted = out; accountFight(tally, out.text ?? '', killedOne); }
+    if (killedOne) { if (fresh) { kills.push(out); rounds++; } }
     // end1109p05: 15 of 28 stops were enderman_did_not_arrive (all #619, 6-9 below in a hollow), each one a head turn and most a roof moved;
     // the kind's pick already passes over the stuck one for 5 minutes, so the rest of the seconds watch for another as after not_visible.
     else if (!watchesOnAfter(out) && !(want && huntGoesOnAfter(out))) break;
     if (want && pearlsHeld(bot) - pearls0 >= want) { goal = '目標のパールに届いた'; break; }
     const lost = /enderman #(\d+)/u.exec(out.text);
     if (out.reason === 'not_visible' && lost) tried.add(Number(lost[1]));
+    // end1108h31 (11/9): 43 such stops, 32 of them right after go to a roof site where no roof stood yet (fightOnce lays it only once it has a
+    // target), so this watch ran 4 times and the head spent about 12 s a round on the rest (514 s of 30 min). Watching needs no roof: fightOnce
+    // lays one before it strikes. The words say where it watched.
     if (!bot.entity?.position || ctx.stop?.aborted || Date.now() >= endAt - WATCH_LEFT_MS) break;
     // After a kill, watch only while another enderman is about (WATCH_NEAR_M, eyes seen or not): with none, the seconds go back to the head
     // (the practice field: 24 s under the roof for nobody). A hunt with a pearl goal moves instead (below).
@@ -586,9 +590,10 @@ async function fightWatched(ctx: StepContext, args: FightArgs): Promise<StepOutc
     // Drops left at a stop (the walk out was cut short): picked up now when it is quiet (health 15 or more, no angry one near), then back under the roof.
     if (hunt) { try { const got = await pickUpRemembered(ctx); if (got) notes.push(got); } catch (error) { if (error instanceof StepStopped) throw error; } }
     // Fewer than two fit endermen within 64 m: the hunt moves to the densest group within 128 m (at most HUNT_MOVES times) and builds its roof there.
-    if (want && relocations < HUNT_MOVES && !reflexHeld(bot) && !piglinNear(bot, 12)) {
+    if (want && relocations < HUNT_MOVES && moveTries < 2 * HUNT_MOVES && !reflexHeld(bot) && !piglinNear(bot, 12)) {
       const group = moveTarget(bot, range, e => !!stuckWhere(bot, e));
       if (group) {
+        moveTries++;
         const moved = await moveToGroup(ctx, group);
         notes.push(moved.words);
         if (moved.moved) { relocations++; tally.moves++; rounds++; }
@@ -614,7 +619,7 @@ async function fightWatched(ctx: StepContext, args: FightArgs): Promise<StepOutc
     if (!next) {
       if (Date.now() - from >= WATCH_POLL_MS) notes.push(`${after}${place} ${watched} 秒見張ったが、目の見える個体は来なかった`);
       // A hunt with a goal does not hand the hand back for want of one in sight: it moves on (above) until its moves are spent.
-      if (want && relocations < HUNT_MOVES && Date.now() < endAt - WATCH_LEFT_MS && !reflexHeld(bot) && moveTarget(bot, range, e => !!stuckWhere(bot, e))) { rounds++; continue; }
+      if (want && relocations < HUNT_MOVES && moveTries < 2 * HUNT_MOVES && Date.now() < endAt - WATCH_LEFT_MS && !reflexHeld(bot) && moveTarget(bot, range, e => !!stuckWhere(bot, e))) { rounds++; continue; }
       break;
     }
     notes.push(`${after}${place} ${watched} 秒見張り、#${next.id}（${next.position.distanceTo(bot.entity.position).toFixed(1)}m）の目が見えた`);
