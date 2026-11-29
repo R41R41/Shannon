@@ -15,6 +15,8 @@ import type { BlockReader } from './localMap.js';
 export const STARE_CONE_MS = 700;
 /** Stares from one stand, then the next enderman (the third sideways stare is the last). */
 export const STARE_TRIES = 3;
+/** A stare that has gone this long (ms, wall clock) without STARE_CONE_MS in the cone is a miss too (the look was pushed off, the target moved): it never hangs. */
+export const STARE_WALL_MS = 2_500;
 /** The sneak shrinks the gaze reach from 64 to 51: the stare is made standing. */
 export const STARE_RANGE_MIN = 12, STARE_RANGE_MAX = 64;
 /** Higher or lower than this and an enderman is not picked (9-13 off: 25-128 s or never; the 17 near ones: median 3.8 s). Within PREFER_DY first. */
@@ -40,20 +42,25 @@ export function coneHalfAngle(d: number): number { return Math.acos(Math.max(-1,
 export class StareClock {
   private last = 0;
   private lastIn = false;
+  private beganAt = 0;
+  /** A miss has been called (700 ms in the cone, or the wall-clock cap) and not yet reset. */
+  missed = false;
   inConeMs = 0;
   firstInAt = 0;
   angryAt = 0;
   samples = 0;
   sample(now: number, inCone: boolean, angry: boolean): 'angry' | 'missed' | 'keep' {
     this.samples++;
+    this.beganAt ||= now;
     if (this.last && this.lastIn) this.inConeMs += Math.max(0, now - this.last);
     if (inCone && !this.firstInAt) this.firstInAt = now;
     this.last = now; this.lastIn = inCone;
     if (angry) { this.angryAt ||= now; return 'angry'; }
-    return this.inConeMs >= STARE_CONE_MS ? 'missed' : 'keep';
+    this.missed = this.inConeMs >= STARE_CONE_MS || now - this.beganAt >= STARE_WALL_MS;
+    return this.missed ? 'missed' : 'keep';
   }
   /** A new stare (after a step sideways): the time starts again. */
-  reset(): void { this.last = 0; this.lastIn = false; this.inConeMs = 0; this.firstInAt = 0; this.angryAt = 0; this.samples = 0; }
+  reset(): void { this.missed = false; this.beganAt = 0; this.last = 0; this.lastIn = false; this.inConeMs = 0; this.firstInAt = 0; this.angryAt = 0; this.samples = 0; }
 }
 
 /**

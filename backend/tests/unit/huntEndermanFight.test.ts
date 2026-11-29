@@ -455,18 +455,21 @@ describe('roof centre and short eye contact', () => {
     } finally { camp.release(); }
   });
 
-  it('counts the stare in ms in the cone: 699 ms is still a stare, 700 ms with no anger is a miss that steps sideways in the roof', async () => {
+  it('counts the stare in ms in the cone: 699 ms is still a stare, 700 ms with no anger is a miss that steps out sideways and stares again', async () => {
     const field = makeField({ at: new Vec3(12.5, FLOOR, 0.5), walls: roofWalls() }); field.stop();
     const camp = new EndermanCamp(contextFor(field.bot), field.mob), look = vi.spyOn(field.bot, 'lookAt');
     try {
       const now = Date.now(); await camp.advance(field.mob, now, 12, false);
       expect((await camp.advance(field.mob, now + STARE_CONE_MS - 1, 12, false)).kind).toBe('wait');
       expect(look.mock.calls.at(-1)?.[0]).toEqual(field.mob.position.offset(0, ENDERMAN_EYE, 0));
-      expect(endermanCampObservation(field.bot)!.recovery).toHaveLength(0);
+      expect(endermanCampObservation(field.bot)!.exits).toHaveLength(0);
       expect((await camp.advance(field.mob, now + STARE_CONE_MS, 12, false)).kind).toBe('wait');
-      // A miss: one step sideways to a roof cell, the gaze lease let go meanwhile.
-      expect(endermanCampObservation(field.bot)!.recovery).toHaveLength(1);
-      expect(field.control).toMatchObject({ sneak: true });
+      // A miss: the two-cell exit across the line to it (a roof's cells are no place to stand but its centre), the gaze lease let go meanwhile.
+      const exits = endermanCampObservation(field.bot)!.exits;
+      expect(exits).toHaveLength(1);
+      expect(exits[0]).toMatchObject({ result: 'moving' });
+      expect(Math.abs(exits[0].to.x - exits[0].from.x) + Math.abs(exits[0].to.z - exits[0].from.z)).toBe(2);
+      expect(exits[0].to.x).toBe(exits[0].from.x);
     } finally { camp.release(); }
   });
 

@@ -1,9 +1,9 @@
 import { gazeLeaseIds, gazeSuspendRefusal, resumeGaze, suspendGaze } from './gazeGuard.js';
-import { inCone, PICK_DY_MAX, roofWalkable, sidestepCells, StareClock, STARE_CONE_MS, STARE_TRIES, BLIND_WATCH_MS } from './huntEndermanStare.js';
+import { goOutOk, inCone, PICK_DY_MAX, roofWalkable, sidestepCells, StareClock, STARE_CONE_MS, STARE_TRIES, BLIND_WATCH_MS } from './huntEndermanStare.js';
 import { Vec3 } from 'vec3';
 import pathfinder from 'mineflayer-pathfinder';
 import { ENDERMAN_ANGRY_STRIKE_HEIGHTS, ENDERMAN_EYE, ENDERMAN_LEGS, endermanLine, atRoofCentre, endermanAngry, endermanStrikePoint, endermanView,
-  planRoof, noteRoofHunt, roofBlockFor, roofBlocksHeld, roofCellOccupied, roofExitForSight, roofExitStep, roofInterior, roofInteriorStep, roofSites,
+  planRoof, noteRoofHunt, roofBlockFor, roofBlocksHeld, roofCellOccupied, roofExitCandidates, roofExitForSight, roofExitStep, roofInterior, roofInteriorStep, roofSites,
   type EndermanLine, type EndermanView, type RoofPlan, type RoofWorld } from './huntEnderman.js';
 import { bodyReader, feetCell, type BlockReader, type Cell } from './localMap.js';
 import { huntCandidates } from './huntEndermanProbe.js';
@@ -387,6 +387,8 @@ export class EndermanCamp {
   private clock = new StareClock();
   private stareTries = 0;
   private sidesteps = 0;
+  /** Exits made for a stare that missed (not for hidden eyes): they do not use up the exits ROOF_EXIT_LIMIT lets a hidden target have. */
+  private sideExits = 0;
   private dugCells = 0;
   private dugNames = new Map<string, number>();
   /** One sneaking step under the roof toward an angry enderman that stopped just out of a blow's reach (end1109p02: four fights of 20-40 s at 3.5-3.9 m, no swing). */
@@ -465,7 +467,7 @@ export class EndermanCamp {
     const look = inCone(new Vec3(p.x, p.y + 1.62, p.z), bot.entity.yaw, bot.entity.pitch, live.position);
     return this.clock.sample(now, look, this.angeredAt > 0 || endermanAngry(bot.registry, live));
   }
-  private stareDone(): boolean { return this.clock.inConeMs >= STARE_CONE_MS; }
+  private stareDone(): boolean { return this.clock.missed; }
   /** Put everything back (the hand's end). */
   release(): void { this.stopShift(); this.stopReach(); this.stopExit(); this.stopSight(); this.guard(true); }
 
@@ -629,7 +631,7 @@ export class EndermanCamp {
     if (this.angeredAt) return { why: '怒らせた後' };
     if (this.observation.stareEndedAt !== null) return { why: '注視は済んだ' };
     if (this.exitStare === this.restares) return { why: 'この注視では出た後' };
-    if (this.observation.exits.length >= ROOF_EXIT_LIMIT) return { why: '回数の上限' };
+    if (this.observation.exits.length >= ROOF_EXIT_LIMIT + this.sideExits) return { why: '回数の上限' };
     if (!atRoofCentre(this.ctx.bot.entity.position, this.cell)) return { why: '屋根の中央にいない' };
     if (view.eyes.clear) return { why: null };
     const read = bodyReader(this.ctx.bot);
@@ -663,6 +665,31 @@ export class EndermanCamp {
     this.exitRefused = null;
     const to = refusal.to;
     this.exitStare = this.restares;
+    this.exit = { to, stage: 'out', at: now };
+    this.observation.exits.push({ from: { ...this.cell }, to, at: now, result: 'moving', reason: null });
+    return true;
+  }
+
+  /**
+   * A stare that missed (700 ms in the cone, no anger): the step sideways. A roof's own cells are never a place to stand but the centre (roofInterior wants a cap
+   * over each of the nine cells round it), so the step is the two-cell exit that turns the look most: out, a new stare there, and back (the exit's own distances
+   * and the way back's time, goOutOk: the run back is 1 s shorter than the enderman's way in). False: none is safe, and the stare is made again from here.
+   */
+  private startSideExit(live: any, now: number): boolean {
+    if (this.angeredAt || this.exit || this.sight || this.shift || this.reach) return false;
+    if (!atRoofCentre(this.ctx.bot.entity.position, this.cell)) return false;
+    const read = bodyReader(this.ctx.bot), here = Math.atan2(live.position.z - (this.cell.z + 0.5), live.position.x - (this.cell.x + 0.5));
+    const side = (c: Cell) => Math.abs(Math.sin(Math.atan2(c.z - this.cell.z, c.x - this.cell.x) - here));
+    const to = roofExitCandidates(read, this.cell, live.position).filter(c => !this.exitOccupied(c, c)).sort((a, b) => side(b) - side(a))[0];
+    if (!to) return false;
+    const at = new Vec3(to.x + 0.5, to.y, to.z + 0.5);
+    if (live.position.distanceTo(at) < EXIT_MIN_GAP) return false;
+    if (!goOutOk(2, Math.hypot(live.position.x - (this.cell.x + 0.5), live.position.z - (this.cell.z + 0.5)))) return false;
+    const bot = this.ctx.bot;
+    if ((Object.values(bot.entities ?? {}) as any[]).some(e => e && e.id !== this.targetId && e !== bot.entity && e.position && e.isValid !== false
+      && (e.name === 'enderman' || isHostileEntity(e, bot) || PIGLIN_KIND.test(String(e.name ?? ''))) && e.position.distanceTo(at) < EXIT_CLEAR)) return false;
+    this.sideExits++;
+    this.restares++; this.exitStare = this.restares;
     this.exit = { to, stage: 'out', at: now };
     this.observation.exits.push({ from: { ...this.cell }, to, at: now, result: 'moving', reason: null });
     return true;
@@ -733,7 +760,7 @@ export class EndermanCamp {
       this.stopExit(); this.standing = this.cell;
       // Only an interrupted stare gets the already bounded retry. A completed stare is never repeated.
       if (!this.angeredAt && this.staredSince && this.observation.stareEndedAt !== null
-        && this.clock.inConeMs < STARE_CONE_MS && this.restares < 1) {
+        && !this.stareDone() && this.restares < 1) {
         this.restares++; this.staredSince = 0; this.observation.stareEndedAt = null;
       } else if (!this.angeredAt && this.staredSince && this.stareDone()) {
         // A finished stare from outside that did not anger it is one try spent; another go out is allowed (STARE_TRIES in all).
@@ -756,7 +783,8 @@ export class EndermanCamp {
         try {
           const turned = await guard(this.ctx, Promise.resolve(bot.lookAt(live.position.offset(0, ENDERMAN_EYE, 0), true)), 300);
           this.stareSample(live, now);
-          if (!turned) await this.returnFromExit(live, now, 'not_visible');
+          if (this.stareDone()) await this.returnFromExit(live, now, 'stared');
+          else if (!turned) await this.returnFromExit(live, now, 'not_visible');
         }
         catch { await this.returnFromExit(live, now, 'not_visible'); }
         return { kind: 'wait' };
@@ -886,6 +914,7 @@ export class EndermanCamp {
         this.staredSince ||= now; this.observation.stareAt ??= now;
         try { await guard(this.ctx, Promise.resolve(bot.lookAt(live.position.offset(0, ENDERMAN_EYE, 0), true)), 300); } catch { /* the next tick */ }
         this.stareSample(live, now);
+        if (this.stareDone()) back('stared');
         return { kind: 'wait' };
       }
     }
@@ -1292,7 +1321,7 @@ export class EndermanCamp {
           this.shift = { from: { ...this.standing }, to: side, at: now };
           this.observation.recovery.push({ from: { ...this.standing }, to: side, at: now, result: 'moving' });
           this.moveShift(now);
-        }
+        } else if (this.startSideExit(live, now)) return (await this.advanceExit(live, now)) ?? { kind: 'wait' };
       }
       return { kind: 'wait' };
     }
