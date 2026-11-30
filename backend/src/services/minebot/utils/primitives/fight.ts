@@ -594,7 +594,10 @@ async function fightWatched(ctx: StepContext, args: FightArgs): Promise<StepOutc
     if (hunt) huntStage(bot, '一体へ向かう', `対象 ${String(next.target)}`);
     try {
       const done = await fightOnce(ctx, next);
-      if (hunt) huntStage(bot, `この一体は終わり: ${done.ok ? (done.code ?? '済') : String((done as { reason?: string }).reason ?? done.code ?? '止まった')}`, `対象 ${String(next.target)}`);
+      // The root cause of a stop goes with it (no coordinates): the fourth run 8a (11/30) gave seven angry ones up and the log did not say why.
+      const why = done.ok ? '' : String((done as { cause?: string }).cause ?? '').replace(/\(\s*-?\d+(?:\s*,\s*-?\d+){1,2}\s*\)/gu, '').slice(0, 140);
+      if (hunt) huntStage(bot, `この一体は終わり: ${done.ok ? (done.code ?? '済') : String((done as { reason?: string }).reason ?? done.code ?? '止まった')}`,
+        `対象 ${String(next.target)}${why ? `・理由: ${why}` : ''}`);
       return done;
     }
     catch (error) {
