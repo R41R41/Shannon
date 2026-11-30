@@ -4,7 +4,7 @@ import { actionLeaseStatus, actionSignal, activeActionCapabilities, cancelCapabi
 import { armourWorn, closeInAdvised, headFightsKind, headRunsKind, isHeadCombatActive, isHeadCombatRunning, isSkeletonKind, struckByKindLately } from './combatOwner.js';
 import { creeperLit } from './creeperFuse.js';
 import { dynamicFleeHealth } from './healthTrail.js';
-import { fightOdds } from '../combat/fightOdds.js';
+import { blowOf, fightOdds } from '../combat/fightOdds.js';
 import { BREAK_WALK_MS, breakWanted, inOverworld, otherEnemyBreaking, pushedToLava, silverfishSpawnerNear } from './spawnerBreak.js';
 import { FALLBACK_FOOD_POINTS, RAW_FOOD } from '../constantSkills/autoEat.js';
 import { edgeRisk, fallIsDangerous } from './edgeGuard.js';
@@ -3401,7 +3401,7 @@ export interface EngageRead {
   near: MeleeThreat[];
   n4: number;
   n8: number;
-  /** The rule holds: at least one enemy near, at most ENGAGE_MAX_NEAR near, at most ENGAGE_MAX_WIDE within ENGAGE_WIDE_M, no boss. */
+  /** The rule holds: at least one enemy near, at most ENGAGE_MAX_NEAR near, at most ENGAGE_MAX_WIDE within ENGAGE_WIDE_M (enemies that one blow kills not counted in these two, 12/1), no boss. */
   inRule: boolean;
   /** Why it does not hold (empty when it does). */
   why: string;
@@ -3456,10 +3456,29 @@ export function engageRead(bot: FloorBody, state: FloorState | undefined, t = Da
   });
   const near = open.filter(threat => threat.distance <= ENGAGE_NEAR_M);
   const n4 = near.length, n8 = open.length;
-  const counted = boss || n4 === 0 || n4 > ENGAGE_MAX_NEAR || n8 > ENGAGE_MAX_WIDE;
+  // 12/1 (the nether death, 11.6 to 1.1 health in 5.5 s with nothing struck): the caps are for enemies that take a fight. One that a single blow kills (a small magma cube or slime, its health read from
+  // the entity) is left out of the two caps and weighed by the odds below like the rest; the count shown (n4, n8) stays the whole one. Health not read: it counts.
+  const oneBlow = oneBlowHealth(bot, near[0] ?? open[0]);
+  const heavy = (threats: MeleeThreat[]): number => threats.filter(({ entity }) => !(oneBlow > 0 && isOneBlow(bot, entity, oneBlow))).length;
+  const counted = boss || n4 === 0 || heavy(near) > ENGAGE_MAX_NEAR || heavy(open) > ENGAGE_MAX_WIDE;
   const losing = counted ? '' : losingFight(bot, near);
-  const why = boss ? `${boss} が近い` : n4 === 0 ? '4m内に敵が居ない' : n4 > ENGAGE_MAX_NEAR ? `4m内の敵が${n4}体（${ENGAGE_MAX_NEAR}体まで）` : n8 > ENGAGE_MAX_WIDE ? `8m内の敵が${n8}体（${ENGAGE_MAX_WIDE}体まで）` : losing;
+  const why = boss ? `${boss} が近い` : n4 === 0 ? '4m内に敵が居ない' : heavy(near) > ENGAGE_MAX_NEAR ? `4m内の敵が${n4}体（${ENGAGE_MAX_NEAR}体まで${n4 > heavy(near) ? '。一打ちで倒せる小さい敵は数えない' : ''}）` : heavy(open) > ENGAGE_MAX_WIDE ? `8m内の敵が${n8}体（${ENGAGE_MAX_WIDE}体まで）` : losing;
   return { near, n4, n8, inRule: why === '', why, ...(losing && why === losing ? { losing } : {}) };
+}
+
+/** The damage of the blow the body swings at the nearest enemy (the same weapon the odds use), or 0 when it carries none. */
+function oneBlowHealth(bot: FloorBody, nearest: MeleeThreat | undefined): number {
+  try {
+    const items = bot.inventory?.items() ?? [];
+    const best = bestMeleeWeapon(items);
+    if (!best) return 0;
+    const weapon = nearest ? sweepFreeWeapon(bot, best, items, nearest.entity) ?? best : best;
+    return blowOf(weapon.name).damage;
+  } catch { return 0; }
+}
+/** Whether one blow of this damage kills the enemy (its health is read: a creature whose health is not known is not taken for one). */
+function isOneBlow(bot: FloorBody, entity: FloorEntity, damage: number): boolean {
+  try { const health = entityHealth(bot as never, entity as never); return typeof health === 'number' && health > 0 && health <= damage; } catch { return false; }
 }
 
 /**
