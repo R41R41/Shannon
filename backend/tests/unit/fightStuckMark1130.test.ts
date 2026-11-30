@@ -171,7 +171,8 @@ describe('A1 (last part): a hand that gave up on its enderman as "did not arrive
     const attacks: number[] = [];
     bot.attack = (e: any) => { attacks.push(e.id); };
     const running = fight(ctx(bot) as any, { target: 'enderman', seconds: 40, pearls: 2 } as any);
-    await vi.advanceTimersByTimeAsync(8_000);
+    // 3 s: the hand is still on #7. At 8 s (ANGRY_STUCK_MS) it ends as "did not come" and the hunt may take #8 as its own, whose blows cannot be told from the blow back.
+    await vi.advanceTimersByTimeAsync(3_000);
     attacks.length = 0;
     act();
     await vi.advanceTimersByTimeAsync(afterMs);
@@ -184,25 +185,27 @@ describe('A1 (last part): a hand that gave up on its enderman as "did not arrive
     const { bot, hit } = pit(64);
     const { seen, out } = await inHand(bot, () => { other(bot, 8, new Vec3(0.5, 64, 3.0)); hit(8); });
     expect(seen).toContain(8);
-    expect(out.text).toMatch(/#8 に打たれたので打ち返した \d+ 回/u);
+    expect(out.text, out.text).toMatch(/#8 に打たれたので打ち返した \d+ 回/u);
   });
   it('E3: the hand\'s own target struck the body: the hand strikes as before and the line has no word of another', async () => {
     const { bot, hit } = pit(64);
     const { seen, out } = await inHand(bot, () => { bot.entities[7].position = new Vec3(0.5, 64, 3.0); hit(7); });
     expect(seen.filter(id => id !== 7)).toEqual([]);
-    expect(out.text).not.toContain('打ち返した');
+    expect(out.text, out.text).not.toContain('打ち返した');
   });
   it('E4: another enderman, angry but not striking, 3 m off: not struck', async () => {
     const { bot } = pit(64);
     const { seen, out } = await inHand(bot, () => { other(bot, 8, new Vec3(0.5, 64, 3.0)); });
-    expect(seen).not.toContain(8);
-    expect(out.text).not.toContain('打ち返した');
+    expect(seen, out.text).not.toContain(8);
+    expect(out.text, out.text).not.toContain('打ち返した');
   });
-  it('E4b: it struck 5 s ago (not "lately": 3 s): not struck now', async () => {
+  it('E4b: its blow is more than 3 s old when it comes within a blow (not "lately"): not struck', async () => {
     const { bot, hit } = pit(64);
-    other(bot, 8, new Vec3(0.5, 64, 3.0)); hit(8);
-    await vi.advanceTimersByTimeAsync(5_000);                          // the blow is 5 s old when the hand begins
-    const { seen } = await inHand(bot, () => { /* nothing new */ });
+    // It strikes from 10 m off (no blow of the hand reaches it there) and stands 2.5 m off 3.5 s later, before the hand on #7 ends (8 s).
+    const { seen } = await inHand(bot, () => {
+      other(bot, 8, new Vec3(0.5, 64, 10)); hit(8);
+      setTimeout(() => { if (bot.entities[8]) bot.entities[8].position = new Vec3(0.5, 64, 3.0); }, 3_500);
+    }, 4_500);
     expect(seen).not.toContain(8);
   });
   it('E6: a creature of another kind struck the body: the hand does not strike it (the old break-in rule is the floor\'s)', async () => {
@@ -221,7 +224,7 @@ describe('A1 (last part): a hand that gave up on its enderman as "did not arrive
     const attacks: number[] = [];
     bot.attack = (e: any) => { attacks.push(e.id); };
     const running = fight(ctx(bot) as any, { target: 'enderman', seconds: 40, pearls: 2 } as any);
-    await vi.advanceTimersByTimeAsync(8_000);
+    await vi.advanceTimersByTimeAsync(3_000);
     other(bot, 8, new Vec3(0.5, 64, 3.0)); hit(8);
     await vi.advanceTimersByTimeAsync(2_000);
     expect(attacks).toContain(8);
