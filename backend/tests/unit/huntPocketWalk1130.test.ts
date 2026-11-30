@@ -14,6 +14,12 @@ vi.mock('../../src/services/minebot/utils/primitives/walk.js', () => ({
   },
 }));
 
+// 11/30 fix 8 (C4): the line of a walk's end is caught as it is made.
+const walkEnds = vi.hoisted(() => [] as string[]);
+vi.mock('../../src/services/minebot/utils/huntStageLog.js', async importOriginal => {
+  const actual = await importOriginal<typeof import('../../src/services/minebot/utils/huntStageLog.js')>();
+  return { ...actual, huntWalkEnd: (reason: string, seconds: number, from: number, to: number, _sink?: unknown, detail = '') => actual.huntWalkEnd(reason, seconds, from, to, line => walkEnds.push(line), detail) };
+});
 import { walkDetail } from '../../src/services/minebot/utils/huntStageLog.js';
 import { inFailedGroup, keepOutOfPockets, moveTarget, moveToGroup, POCKET_FILTER_MS, POCKET_REPLANS } from '../../src/services/minebot/utils/huntEndermanMove.js';
 
@@ -156,12 +162,31 @@ describe('the walk to a group from a closed place', () => {
     expect(out.useless).toBeFalsy();
     expect(inFailedGroup(bot, { position: { x: 92, z: 0 } })).toBe(false);
     expect(moveTarget(bot, 64, () => false, () => false, 1, true)?.n).toBe(3);
-    // the reason leads, then the way out, then the walk
-    expect(out.words.startsWith('今いる所は、歩いて行ける床が25 マス（東西 5・南北 5・上下 1）だけで、歩いてはここから出られない。')).toBe(true);
-    expect(out.words).toContain('maxDig 40〜60');
-    expect(out.words).toContain('canDig');
-    expect(out.words).toContain('群れへは近づけなかった（90m→90m）');
+    // 11/30 fix 8 (C1): the pocket and the way out are one short sentence of their own (`pocketWords`, for the head of the hunt's line); the walk's words do not say it again
+    expect(out.pocketWords).toBe('囲いの中: 歩いて行ける床が25 マス（東西 5・南北 5）だけで歩いては出られない・出方: go に canDig ["stone"]・maxDig 50 を付けて掘る');
+    expect(out.pocketWords!.length).toBeLessThanOrEqual(120);
+    expect(out.words).toBe('歩いて出られない囲いの中にいて、群れへは近づけなかった（90m→90m）');
+    expect(out.words).not.toContain('maxDig');
     expect(out.words).not.toContain('選び直さない');
+  });
+
+  it('C4: the line of the walk\'s end tells the floor at the start and at the end (closed, open) and keeps the form tools/walkstat.py reads', async () => {
+    walkEnds.length = 0;
+    const bot = worldBot(hollow(3), { x: 0, y: 61, z: 0 });
+    groupBy(bot);
+    script.leg = () => ({ noPath: true });
+    await moveToGroup(ctxOf(bot), GROUP);
+    expect(walkEnds).toHaveLength(1);
+    expect(walkEnds[0]).toMatch(/床 始め 閉 25 マス・終わり 閉 25 マス/u);
+    // the form walkstat.py reads: reason, seconds, metres to the group before and after
+    expect(walkEnds[0]).toMatch(/群れへの歩きの終わり: ([^・]+)・([0-9.]+) 秒・(\d+)m→(\d+)m/u);
+    expect(walkEnds[0]).not.toMatch(/\(\s*-?\d+\s*,/u);
+    walkEnds.length = 0;
+    const plain = worldBot(hollow(3), { x: 10, y: 64, z: 0 });
+    groupBy(plain);
+    script.leg = () => ({ noPath: true });
+    await moveToGroup(ctxOf(plain), GROUP);
+    expect(walkEnds[0]).toMatch(/床 始め 開 \d+ マス以上・終わり 開 \d+ マス以上/u);
   });
 
   it('the same legs on open ground are as they were: the group is marked and the words are the walk\'s', async () => {

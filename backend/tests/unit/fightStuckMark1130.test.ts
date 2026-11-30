@@ -5,13 +5,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 // 11/30 fix 8, A3 (7th run, 21:28:19 to 21:28:27): the "did not arrive" mark kept a coming enderman out of the hunt's own pick (19.27: a named fight ended at 0.0 s), and was put on one 3 m off
 // that had struck the body for 6 s (27.75), after which the pick went for one 53 m away. B: the walk's stop for an angry one takes the mark off it. D: one near and striking has no mark.
 // What stays: one standing 6 m off, in a pit or behind a wall, does not strike and keeps its mark. Also A1's last part: a hand that gave up on its enderman keeps no `engageFor`.
-const script = vi.hoisted(() => ({ left: 0, walks: 0, came: () => ({ id: 7, distance: 5 }) as { id: number; distance: number } | null }));
+const script = vi.hoisted(() => ({ left: 0, walks: 0, trapped: false, came: () => ({ id: 7, distance: 5 }) as { id: number; distance: number } | null }));
 vi.mock('../../src/services/minebot/utils/huntEndermanMove.js', async (importOriginal: any) => ({
   ...(await importOriginal()),
   moveTarget: () => (script.left > 0 ? { x: 90.5, y: 64, z: 0.5, n: 3, d: 90 } : null),
   moveToGroup: async () => {
     script.walks++; script.left--;
     await new Promise(resolve => setTimeout(resolve, 3_000));
+    // C1 (11/30 fix 8): the walk showed the body to be in a closed pocket of floor: the words of the walk and, apart, the pocket with its way out.
+    if (script.trapped) return { moved: false, trapped: true, words: '歩いて出られない囲いの中にいて、群れへは近づけなかった（90m→90m）', pocketWords: '囲いの中: 歩いて行ける床が約 160 マス（東西 14・南北 12）だけで歩いては出られない・出方: go に canDig ["stone","dirt"]・maxDig 50 を付けて掘る' };
     const near = script.came();
     return near ? { moved: false, angry: near, words: `怒った #${near.id} が来たので止めた` } : { moved: false, useless: true, words: '歩き' };
   },
@@ -44,7 +46,7 @@ function body(health = 20) {
 }
 const ctx = (bot: any) => ({ bot, stop: new AbortController().signal, deadline: Date.now() + 300_000, facing: 'north' as const, base: { x: 0, y: 64, z: 0 } });
 
-beforeEach(() => { vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] }); script.left = 0; script.walks = 0; script.came = () => ({ id: 7, distance: 5 }); });
+beforeEach(() => { vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] }); script.left = 0; script.walks = 0; script.trapped = false; script.came = () => ({ id: 7, distance: 5 }); });
 afterEach(() => { vi.useRealTimers(); });
 
 describe('A3-B: the walk stopped for an angry one that comes: its old mark is taken off before the named fight', () => {
@@ -173,5 +175,31 @@ describe('A1 (last part): a hand that gave up on its enderman as "did not arrive
     const out: any = await run(bot, { target: 'enderman', seconds: 30 }, 40_000);
     expect(out.reason).toBe('limit_time');
     expect((bot.engagements ?? []).some((entry: any) => entry.afterHand === true && entry.kinds.includes('enderman'))).toBe(true);
+  });
+});
+
+describe('C1 (11/30 fix 8): a hand whose walk showed the body in a closed pocket says it, and the way out, at the head of its line', () => {
+  it('the pocket sentence comes right after the stop word and before the hunt numbers, whole inside the first 240 characters, and once', async () => {
+    const { bot } = body();
+    noteStuckAngry(bot, 7, { x: 12, y: 64, z: 0 });                  // nothing to pick: the hunt walks to a group
+    script.left = 1; script.trapped = true;
+    const running = fight(ctx(bot) as any, { target: 'enderman', seconds: 90, pearls: 2 } as any);
+    await vi.advanceTimersByTimeAsync(100_000);
+    const out: any = await running;
+    expect(out.text).toMatch(/^fight (?:済 |止まった [a-z_]+: )囲いの中: [^。]{20,120}。狩りの数: /u);
+    const sentence = /囲いの中: [^。]+。/u.exec(out.text)![0];
+    expect(out.text.indexOf(sentence) + sentence.length).toBeLessThanOrEqual(240);
+    expect(sentence).toContain('go に canDig');
+    expect(out.text.match(/出方/gu)).toHaveLength(1);                   // not said again behind
+    expect(out.text).toContain('歩いて出られない囲いの中にいて');          // the walk's own words stay, short
+  });
+  it('no pocket (the walk was open): the line is the hunt line as it was, not a character of the sentence', async () => {
+    const { bot } = body();
+    script.left = 1; script.trapped = false;
+    const running = fight(ctx(bot) as any, { target: 'enderman', seconds: 90, pearls: 2 } as any);
+    await vi.advanceTimersByTimeAsync(100_000);
+    const out: any = await running;
+    expect(out.text).not.toContain('囲いの中');
+    expect(out.text).not.toContain('出方');
   });
 });

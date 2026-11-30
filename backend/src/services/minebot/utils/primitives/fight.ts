@@ -301,7 +301,7 @@ export function endermanMissCount(bot: any, id: number, now = Date.now()): numbe
 export function withMissStreak(bot: any, out: StepOutcome): StepOutcome {
   const host = nativeActionHost(bot);
   if (out.code === 'target_killed') { missStreaks.delete(host); return out; }
-  const head = /^fight (?:止まった ([a-z_]+): |済 )(?:狩りの数: [^。]*。)?enderman #(\d+)/u.exec(out.text ?? '');
+  const head = /^fight (?:止まった ([a-z_]+): |済 )(?:囲いの中: [^。]*。)?(?:狩りの数: [^。]*。)?enderman #(\d+)/u.exec(out.text ?? '');
   if (!head) return out;
   const id = Number(head[2]);
   if (out.ok) { missStreaks.delete(host); return out; }
@@ -665,7 +665,7 @@ async function fightWatched(ctx: StepContext, args: FightArgs): Promise<StepOutc
   /** Failures in a row at different endermen (3: the place is the trouble, the hunt moves), pushes off the roof in a row, since when a hit by another creature counts. */
   let failedInRow = 0, movedInRow = 0, forceMove = false, threatSince = started, resumeOnce = false;
   /** A walk to a group went nowhere because the body stands in a closed pocket of floor: no other group is walked to in this hand (none is reachable from here either). */
-  let walkedTrapped = false;
+  let walkedTrapped = false, trappedWords = '';
   /** The endermen a walk to a group stopped for in this hand (the walk does not stop for one twice). */
   const stoppedFor = new Set<number>();
   const pickupHp = args.retreatHp ?? HUNT_RETREAT_HP;
@@ -755,7 +755,7 @@ async function fightWatched(ctx: StepContext, args: FightArgs): Promise<StepOutc
         };
         const moved = await moveToGroup(ctx, group, { endAt: endAt - WATCH_LEFT_MS, watch: () => huntThreat(bot, walkFrom), targets: mayStopFor, range });
         notes.push(moved.words);
-        if (moved.trapped) walkedTrapped = true;
+        if (moved.trapped) { walkedTrapped = true; if (moved.pocketWords) trappedWords = moved.pocketWords; }
         // One came in sight (the walk ended in a cell that sees it, or stopped for it): the body steps off a rim first if it stands on one, and the pick below takes it.
         if (moved.sighted) {
           stoppedFor.add(moved.sighted.id);
@@ -830,7 +830,7 @@ async function fightWatched(ctx: StepContext, args: FightArgs): Promise<StepOutc
   // characters from its end (actReport), and the head reads by them how far the hunt is. Without one they stay at the end, as before.
   const told = hunt && (want || kills.length || tally.moves || tally.blows) ? tally.words(want || undefined, pearlsHeld(bot)) : '';
   const numbers = told && !want ? `・${told}` : '';
-  const withNumbers = (done: StepOutcome): StepOutcome => want && told ? { ...done, text: numbersFirst(done.text, told) } : done;
+  const withNumbers = (done: StepOutcome): StepOutcome => pocketFirst(want && told ? { ...done, text: numbersFirst(done.text, told) } : done, walkedTrapped ? trappedWords : '');
   if (kills.length) {
     // Told as a kill (ok, target_killed: the streak and the head read it so), every kill's line with its drops first, then how the watch ended.
     // A line holds 160 characters (actReport): with more than one kill the line is the kills, their drops summed and the health lost first
@@ -848,6 +848,17 @@ async function fightWatched(ctx: StepContext, args: FightArgs): Promise<StepOutc
   if (out === first && prefix) return withNumbers({ ...out, text: `${prefix}${notes.length ? `${notes.join('→')}。` : ''}${out.text.slice(prefix.length)}${numbers}` });
   if (out === first) return withNumbers({ ...out, text: `${out.text}${notes.length ? `（${notes.join('→')}）` : ''}${numbers}` });
   return withNumbers({ ...out, text: `${out.text}（${notes.join('→')}。最初の止まり: ${(first.cause ?? first.text).slice(0, 80)}）${numbers}` });
+}
+/**
+ * 11/30 fix 8 (C1): a hand whose walk showed the body to be in a closed pocket of floor says so (and how to get out: the go to give, with its arguments) at the head of its line, right after
+ * the word that it is done or stopped and before the hunt's numbers: the 7th run's lines were cut at 240 characters before the way out. Said once (the walk's own words do not repeat it).
+ * A line with no pocket in it is returned as it was.
+ */
+export function pocketFirst(done: StepOutcome, words: string): StepOutcome {
+  if (!words) return done;
+  const start = /^fight (?:済 |止まった [a-z_]+: )/u.exec(done.text ?? '')?.[0];
+  if (!start) return done;
+  return { ...done, text: `${start}${words}。${done.text.slice(start.length)}` };
 }
 /** The hunt's numbers right after the line's own start (`fight 済 ` or `fight 止まった <reason>: `), where the cut at the line's end does not reach them. */
 export function numbersFirst(text: string, told: string): string {

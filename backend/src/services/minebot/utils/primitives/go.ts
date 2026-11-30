@@ -7,6 +7,7 @@ import { buildMovements } from '../setMovements.js';
 import { installGroundSprint } from '../groundSprint.js';
 import { airborneGround, buriedSurface, BURIED_FAR_M, dipsBelowLine, dropsBelowGoLine, FAR_LEG_M, inOverworld, LINE_DROP_MAX_M, netherOf, nextLeg, OVERWORLD_LINE_DROP_MAX_M, surfaceFirst, SURFACE_FIRST_HINT, surfaceY, underSky } from '../farLegs.js';
 import { bodyReader, feetCell, type BlockReader, type Cell } from '../localMap.js';
+import { arrivalPocketWords, countPocketNoted, type Pocket } from '../walkPocket.js';
 import { chooseTool, canHarvest, nearlyBroken, handDigForWay } from '../toolChoice.js';
 import { floorOf, installDoorRules, isDoorlike, isPortal, mapBlockOf, nodeCell, NO_ENTER, standable, standableBeside } from '../walkRules.js';
 import { clip, LINE_MAX } from '../actReport.js';
@@ -1829,6 +1830,10 @@ export async function goWalk(ctx: StepContext, args: GoArgs): Promise<StepOutcom
   const wet = { sealed: 0, left: 0 };
   const start = feetCell(bot)!;
   const picksAtStart = pickaxesOf(bot);
+  // 11/30 fix 8 (C2): a go that may dig or lay counts the floor under the body where it begins (100 ms at most), so that its arrival line can say when the body ends in a closed place smaller than that
+  // (the 7th run: a go that dug the body into a pocket of 160 cells said only that it had arrived). A go that may do neither is not counted (it only walks, and the walk's own rule is the count's).
+  let floorAtStart: Pocket | null = null;
+  if (args.canDig?.length || args.canPlace?.length) { try { floorAtStart = countPocketNoted(bodyReader(bot), [start], { way: 'out' }, 'go の始め'); } catch { floorAtStart = null; } }
   /** S8: the times this go cut its way itself at a point on the line (relay). */
   let relays = 0;
   // Continue contracts (1): the stop's progress in metres, from where the body began to where it stopped, and the last route search the go made.
@@ -1927,7 +1932,18 @@ export async function goWalk(ctx: StepContext, args: GoArgs): Promise<StepOutcom
   const noBlocksHint = (fallback = '置ける物を集めるか、canPlace を足す'): string => { const held = bridgeBlocksHeld(bot, args.canPlace); return held ? `荷の ${held} を canPlace に足すか、集める` : fallback; };
   /** Run 5: the stream stopped by a block upstream (how many tries, and the last words: what was laid, or why nothing could be). */
   let streamDams = 0, streamWords = '', streamWhy = '';
-  const arrived = (): StepOutcome => ({ ok: true, text: arrivedWithFrames(`go 着いた ${tail()}${doused ? `。火を ${doused} 個消した` : ''}${streamWords.startsWith('流れを止めた') ? `。${streamWords}` : ''}${(() => { const full = packNote(); return full ? `。${full}` : ''; })()}`, bot), at: feetCell(bot) ?? start, progress: progressNow(true),
+  /** C2 (walkPocket.arrivalPocketWords): the arrival line's sentence on a closed place the go dug or laid its way into; '' in every other case. */
+  const arrivalPocket = (): string => {
+    try { const here = feetCell(bot); return here ? arrivalPocketWords(bodyReader(bot), floorAtStart, here, state.dug + state.placed) : ''; } catch { return ''; }
+  };
+  /** The sentence goes right after the first clause of the tail (the cell and the counts, `(x,y,z) 道 N 歩・掘 N・置 N・引き直し N 回`, which the readers of the line take as it was), not before it. */
+  const withArrivalPocket = (text: string): string => {
+    const said = arrivalPocket();
+    if (!said) return text;
+    const head = /^\S+ 道 \d+ 歩・掘 \d+・置 \d+・引き直し \d+ 回/u.exec(text)?.[0] ?? '';
+    return head ? `${head}。${said.slice(0, -1)}${text.slice(head.length)}` : `${said}${text}`;
+  };
+  const arrived = (): StepOutcome => ({ ok: true, text: arrivedWithFrames(`go 着いた ${withArrivalPocket(tail())}${doused ? `。火を ${doused} 個消した` : ''}${streamWords.startsWith('流れを止めた') ? `。${streamWords}` : ''}${(() => { const full = packNote(); return full ? `。${full}` : ''; })()}`, bot), at: feetCell(bot) ?? start, progress: progressNow(true),
     data: { work: { dug: state.dug, placed: state.placed, steps: state.steps, redraws: state.redraws } } });
 
   /** The stop at the time limit: when the body is held in flowing water, that is in the line (whatever the length of `seconds`). */

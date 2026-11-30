@@ -14,7 +14,7 @@ import { inventoryCount, letGo, StepStopped, type StepContext } from './primitiv
 import { goWith, walkMovements, type GoOutcome } from './primitives/walk.js';
 import { closeNearestWalk, newNearestWalk } from './walkNearest.js';
 import { seesFrom, SightGoal, sightFarOf, SIGHT_NEAR_M, type SightTarget } from './huntSightGoal.js';
-import { countPocket, POCKET_WAY_OUT, pocketSizeWords } from './walkPocket.js';
+import { countPocketNoted, pocketHeadWords, pocketRecordWords } from './walkPocket.js';
 
 const { goals } = pathfinder;
 
@@ -130,7 +130,7 @@ export function keepOutOfPockets(movements: any, bot: any, goal: { isEnd(node: a
   const bodyInside = (): boolean => {
     if (inside === undefined) {
       const feet = feetCell(bot);
-      try { inside = !!feet && countPocket(read, [feet], { way: 'out' }).state === 'closed'; } catch { inside = false; }
+      try { inside = !!feet && countPocketNoted(read, [feet], { way: 'out' }, '降り先の確かめの前に、体のいる所').state === 'closed'; } catch { inside = false; }
     }
     return inside;
   };
@@ -160,7 +160,7 @@ export function keepOutOfPockets(movements: any, bot: any, goal: { isEnd(node: a
     const began = performance.now();
     try {
       if (bodyInside()) { fine.add(key); return false; }
-      const pocket = countPocket(read, [landing], { way: 'out' });
+      const pocket = countPocketNoted(read, [landing], { way: 'out' }, '降り先');
       said.counted++;
       if (pocket.state === 'closed' && !pocket.some(cell => goal.isEnd(cell))) {
         // Every cell of a closed pocket without the goal is one that no drop into may use: what is walked to from any of them is part of it.
@@ -190,7 +190,7 @@ const edgeStops = (bot: any): number => Number(bot.edgeGuard?.stops ?? 0);
  * to blame, so none is marked and the hand does not walk to another group (the others are as far). The words say how big the pocket is and how a go gets out.
  * Already within 9 m with no enderman's eyes in sight (the hunt waited 8 s there, again and again: 8 such "walks" of 0 s on 11/30): steps to the nearest stand that sees one (moveToSightOf).
  */
-export async function moveToGroup(ctx: StepContext, group: { x: number; y: number; z: number; n: number; d: number }, options: { endAt?: number; watch?: () => HuntThreat | null; /** The endermen the walk may stop for when one is in sight and can be stared at (the hunt's picks, none it has given up on). */ targets?: () => Array<{ id: number; position: { x: number; y: number; z: number } }>; /** The hand's pick range (the head's `range`, at most 64): no walk stops for one farther than that less a margin (sightFarOf). */ range?: number } = {}): Promise<{ moved: boolean; words: string; sighted?: { id: number; distance: number | null }; threat?: HuntThreat; useless?: boolean; trapped?: boolean; angry?: AngryOne; rimBlocked?: boolean }> {
+export async function moveToGroup(ctx: StepContext, group: { x: number; y: number; z: number; n: number; d: number }, options: { endAt?: number; watch?: () => HuntThreat | null; /** The endermen the walk may stop for when one is in sight and can be stared at (the hunt's picks, none it has given up on). */ targets?: () => Array<{ id: number; position: { x: number; y: number; z: number } }>; /** The hand's pick range (the head's `range`, at most 64): no walk stops for one farther than that less a margin (sightFarOf). */ range?: number } = {}): Promise<{ moved: boolean; words: string; sighted?: { id: number; distance: number | null }; threat?: HuntThreat; useless?: boolean; trapped?: boolean; /** The pocket and its way out in one sentence for the head of the hunt's line (walkPocket.pocketHeadWords), when `trapped`. */ pocketWords?: string; angry?: AngryOne; rimBlocked?: boolean }> {
   const bot = ctx.bot, navigator = bot.pathfinder, previous = navigator?.movements;
   if (!navigator || !bot.entity?.position) return { moved: false, words: '歩く道具が無い' };
   const stop = Math.min(options.endAt ?? Infinity, ctx.deadline);
@@ -198,6 +198,10 @@ export async function moveToGroup(ctx: StepContext, group: { x: number; y: numbe
   const before = bot.entity.position.distanceTo({ x: group.x, y: bot.entity.position.y, z: group.z } as any);
   const began = Date.now();
   if (before <= 9) return await standNear(ctx, group, before);
+  // 11/30 fix 8 (C4): the floor under the body at the start and at the end of the walk goes into the line of its end (a record only: nothing is decided by it).
+  const floorAt = (reason: string): string => { try { const here = feetCell(bot); return here ? pocketRecordWords(countPocketNoted(bodyReader(bot), [here], { way: 'out' }, reason)) : '不明'; } catch { return '不明'; } };
+  const floorStart = floorAt('群れへの歩きの始め');
+  let floorEnd: string | null = null;
   let threat: HuntThreat | null = null;
   let ended: WalkEnd = 'time';
   const legs = new Map<string, number>(), stopsBefore = edgeStops(bot);
@@ -326,7 +330,7 @@ export async function moveToGroup(ctx: StepContext, group: { x: number; y: numbe
   const seconds = (Date.now() - began) / 1000;
   // What the walk did that the line of its end tells (no coordinates): how it ended where one was in sight, the ways walked to the cell nearest the group (and kept from leg to leg),
   // the seconds the route search took, the lines of sight read. The line's own first part (the legs) is as it was.
-  const told = (extra = ''): string => walkDetail(legs, Date.now() - circleAt, edgeStops(bot) - stopsBefore, [extra, pocketDetail(pockets?.said ?? null),
+  const told = (extra = ''): string => walkDetail(legs, Date.now() - circleAt, edgeStops(bot) - stopsBefore, [extra, pocketDetail(pockets?.said ?? null), `床 始め ${floorStart}・終わり ${floorEnd ??= floorAt('群れへの歩きの終わり')}`,
     sighted ? `見える所: ${ended === 'sight' && sightHow === 'goal' ? '着いて終わった' : '途中で見えて止めた'}（#${sighted.id} まで ${Math.round(sighted.distance ?? 0)}m・歩き始めから ${seconds.toFixed(0)} 秒）` : '',
     nearest.walks ? `道を捨てずに歩いた ${nearest.walks} 回（${(nearest.ms / 1000).toFixed(0)} 秒・${Math.round(nearest.metres)}m・探し直し ${nearest.replans} 回${nearest.nomore ? '・これ以上近づけないと答えた' : ''}）` : '',
     searchMs ? `道探し ${(searchMs / 1000).toFixed(1)} 秒` : '',
@@ -355,9 +359,9 @@ export async function moveToGroup(ctx: StepContext, group: { x: number; y: numbe
   // A walk that went nowhere from a closed pocket of floor (no step the walk can take leads out of it, and nothing of the group's range is in it) says nothing of the group: the
   // trouble is where the body stands. 11/30, run 8a, fifth try: from a hollow of about 240 cells 18 walks ended "no way", each one marked a group that was only out of reach of
   // the hollow, and the head, told only "no way" (30m to 30m), hunted on from the hollow for about 6 minutes.
-  let pocket: ReturnType<typeof countPocket> | null = null;
+  let pocket: ReturnType<typeof countPocketNoted> | null = null;
   if (!moved && feet && (noWayOn || ended === 'time')) {
-    try { const found = countPocket(bodyReader(bot), [feet], { way: 'out' }); if (found.state === 'closed' && !found.some(cell => goal.isEnd(cell as any))) pocket = found; } catch { /* as if open */ }
+    try { const found = countPocketNoted(bodyReader(bot), [feet], { way: 'out' }, '歩いて進めなかった理由の確かめ'); floorEnd = pocketRecordWords(found); if (found.state === 'closed' && !found.some(cell => goal.isEnd(cell as any))) pocket = found; } catch { /* as if open */ }
   }
   if (pocket) ended = 'trapped';
   // The walk went nowhere while an angry one was left and moves into rims were refused: the walk may have been kept from the only way (not known: the search was not run again without
@@ -376,13 +380,15 @@ export async function moveToGroup(ctx: StepContext, group: { x: number; y: numbe
   const later = useless ? '。この群れは 2 分ほど選び直さない' : '';
   // The reason leads (a line is cut from its end): where the body is, then how it gets out, then the walk.
   const words = rimBlocked ? `怒ったエンダーマンが ${leftCount} 体まだ残っていて、縁の隣（深い穴や溶岩の隣）を通らないようにして歩いたが、近づけなかった（縁の隣の手を ${rims?.refused ?? 0} 回外した。縁の隣を通る道しか無かったのかもしれない）。先に倒すか、広い所へ移ってから歩く（${metres}）`
-    : pocket ? `今いる所は、歩いて行ける床が${pocketSizeWords(pocket)}だけで、歩いてはここから出られない。${POCKET_WAY_OUT}。群れへは近づけなかった（${metres}）`
+    : pocket ? `歩いて出られない囲いの中にいて、群れへは近づけなかった（${metres}）`
     : moved ? `エンダーマン ${group.n} 体の群れ（${Math.round(group.d)}m 先）の近く ${where} へ歩いた（${metres}）`
     : ended === 'arrived' && level ? `群れの近く（${Math.round(after)}m）まで来た（${metres}）`
     : ended === 'arrived' ? `群れの近くまで歩いたが、高さが合わず（${Math.round(heightOff)} 差）狙える所ではなかった${later}`
     : before - after >= 8 ? `群れへ歩く途中で終わった（${metres}、高さの差 ${Math.round(heightOff)}）。${why}${later}`
     : `群れへ歩いたが近づけなかった（${metres}）。${why}${later}`;
-  return { moved, words, useless, ...(pocket ? { trapped: true } : {}), ...(rimBlocked ? { rimBlocked: true } : {}) };
+  let pocketWords = '';
+  if (pocket && feet) { try { pocketWords = pocketHeadWords(bodyReader(bot), feet, pocket); } catch { pocketWords = ''; } }
+  return { moved, words, useless, ...(pocket ? { trapped: true, ...(pocketWords ? { pocketWords } : {}) } : {}), ...(rimBlocked ? { rimBlocked: true } : {}) };
 }
 
 /**
