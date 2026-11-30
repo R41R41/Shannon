@@ -18,7 +18,7 @@ interface Seen { at: number; dimension: string; /** How it was last counted: 'an
 /**
  * Ones that died (entityDead) stay out for DEAD_KEEP_MS even while the list still holds them: the entity shows its flags through the death animation (about a second, health not
  * always read as 0) and it is gone from the list only after, so the look just after a kill put it back in the memory and a walk was kept off the rims for the minute after it
- * (11/30, run 8a, eighth try: 8 of the 9 walks that ended "the rim" began within 60 s of a kill, the first four with no angry one left but the one just killed).
+ * (12/1, run 8a, eighth try: 8 of the 9 walks that ended "the rim" began within 60 s of a kill, the first four with no angry one left but the one just killed).
  */
 const DEAD_KEEP_MS = 10 * 60_000;
 const memory = new BodyMap<{ seen: Map<number, Seen>; dead: Map<number, number>; listening: boolean; dimension: string }>();
@@ -87,9 +87,12 @@ export function angryLeft(bot: any, now = Date.now()): AngryOne[] {
 }
 
 /**
- * A walk's look for an angry one that comes (not one `passOver` names: waited for from a roof again and again with no blow landed, fight.ts noHitPass): the nearest within COMES_NEAR_M that has closed in by COMES_CLOSING_M since it was first seen within COMES_WINDOW_MS ago, or is
+ * A walk's look for an angry one that comes: the nearest within COMES_NEAR_M that has closed in by COMES_CLOSING_M since it was first seen within COMES_WINDOW_MS ago, or is
  * within COMES_CLOSE_M. Why not the distance alone: one that cannot come (it stands in a hollow 5 below, held at a roof it could not climb) stays at the same distance for minutes and
  * would stop every walk.
+ * One `passOver` names (fought again and again with no blow landed, fight.ts noHitPass) is not told for closing in from farther than COMES_CLOSE_M (12/1, run 8a, eighth try: the walk
+ * stopped for #1093 at 5, 12 and 10 m, and none of the roofs built for it led to a blow). Within COMES_CLOSE_M it is told as any other: from there it strikes, and a blow beside lava is
+ * what the two deaths were (the fourth and the sixth try).
  * Why COMES_NEAR_M is 12: the one at the sixth try's death crossed 2.4 m in 0.23 s (about 10 m/s, the log's own times), and the body needs about a second from the stop to a safe
  * stand (the next look is 150 ms off; a step or two). 4 m, where the rim's own hand starts, was too late.
  */
@@ -106,14 +109,14 @@ export function angryComing(passOver: (id: number) => boolean = () => false): { 
       const all = angryLeft(bot, now);
       if (first) { first = false; for (const one of all) if (one.distance !== null && one.distance <= COMES_CLOSE_M) close.add(one.id); }
       for (const one of all) {
-        if (one.distance === null || passOver(one.id)) continue;
+        if (one.distance === null) continue;
         if (close.has(one.id) && one.distance > COMES_CLOSE_M) close.delete(one.id);
         const list = (samples.get(one.id) ?? []).filter(sample => now - sample.at <= COMES_WINDOW_MS);
         list.push({ at: now, distance: one.distance });
         samples.set(one.id, list);
         if (one.distance > COMES_NEAR_M) continue;
         const earliest = list[0];
-        const closing = earliest.distance - one.distance >= COMES_CLOSING_M && now - earliest.at >= 200;
+        const closing = earliest.distance - one.distance >= COMES_CLOSING_M && now - earliest.at >= 200 && !(one.distance > COMES_CLOSE_M && passOver(one.id));
         if ((closing || (one.distance <= COMES_CLOSE_M && !close.has(one.id))) && (!best || one.distance < (best.distance ?? Infinity))) best = one;
       }
       return best;

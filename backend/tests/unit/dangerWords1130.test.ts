@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { closedWord, dangerReason, stoppedLine } from '../../src/services/minebot/utils/actReport.js';
 
-// 11/30, run 8a, eighth try: a blaze's fireball and fire stopped a fight with `danger`, which read 溶岩が流れ込む, and the head read lava.
+// 12/1, run 8a, eighth try: a blaze's fireball and fire stopped a fight with `danger`, which read 溶岩が流れ込む, and the head read lava.
 describe('the closed word of a danger stop', () => {
   it('mine keeps lava flowing in, whatever else it said', () => {
     expect(closedWord(dangerReason('mine', 'danger', 'lava が流れ込んだ'))).toBe('溶岩が流れ込む');

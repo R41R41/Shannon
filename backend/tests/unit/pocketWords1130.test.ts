@@ -126,7 +126,7 @@ describe('C2: the sentence a go\'s arrival takes', () => {
   it('the start was not counted (a go that may neither dig nor lay): no sentence', () => {
     expect(arrivalPocketWords(worldOf(7), null, BOTTOM, 5)).toBe('');
   });
-  // 11/30 run 8a, eighth try: a go that laid 14 blocks began at "不明 800 マス（時間切れ）" and came to a closed bridge of 33 cells, and said nothing. A cut count is a lower bound.
+  // 12/1 run 8a, eighth try: a go that laid 14 blocks began at "不明 800 マス（時間切れ）" and came to a closed bridge of 33 cells, and said nothing. A cut count is a lower bound.
   it('the start count was cut (time): the place it came to counts as smaller when it is closed at fewer cells than the cut count had; not when it is not', () => {
     const cutStart = { ...plainStart(), state: 'unknown' as const, unknownBecause: 'time' as const, cells: 800 };
     expect(arrivalPocketWords(worldOf(7), cutStart, BOTTOM, 14)).toContain('着いた所は');

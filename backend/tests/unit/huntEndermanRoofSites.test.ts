@@ -167,7 +167,7 @@ describe('netherrackNear (h28: the kit cobblestone ran out and the shortage line
     expect(roofBlocksKeptFromGo(host, many, ['cobblestone'], 2_000)).toEqual([]);
     expect(roofBlocksKeptFromGo(host, few, ['cobblestone'], 1_000 + 11 * 60_000)).toEqual([]);
   });
-  // 11/30 run 8a, eighth try: a go that began with 16 roof blocks laid 14 and left 2, and the roof (11 blocks) could not be built for the last 3 minutes.
+  // 12/1 run 8a, eighth try: a go that began with 16 roof blocks laid 14 and left 2, and the roof (11 blocks) could not be built for the last 3 minutes.
   it('lets go lay only what is over the roof share, in the middle of a go too, and anything outside a roof hunt', () => {
     const host = {};
     const bag = (n: number) => ({ inventory: { items: () => [{ name: 'cobblestone', count: n }, { name: 'glass', count: 3 }] } });

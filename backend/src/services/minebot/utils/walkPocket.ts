@@ -59,7 +59,7 @@ export const POCKET_MAX_MS = 100;
 
 /**
  * A cell as one number (x and z within a million, y within -64..960): the count's sets and memo are keyed by it. A string key (`x,y,z`) was built for every read and every neighbour,
- * more than twice the time of the sets alone in a count of 800 cells (11/30, run 8a, eighth try: the count took 80 ms on average, 22% of them cut at the 100 ms limit).
+ * more than twice the time of the sets alone in a count of 800 cells (12/1, run 8a, eighth try: the count took 80 ms on average, 22% of them cut at the 100 ms limit).
  */
 const keyOf = (x: number, y: number, z: number): number => ((x + 1_048_576) * 2_097_152 + (z + 1_048_576)) * 1024 + (y + 64);
 
@@ -203,7 +203,7 @@ export function arrivalPocketWords(read: BlockReader, began: Pocket | null, here
   if (!(worked > 0) || !began) return '';
   const now = countPocketNoted(read, [here], { way: 'out' }, 'go が着いた所');
   log.info(`🧱 go の着いた所の床: 始め ${pocketRecordWords(began)}・着いた所 ${pocketRecordWords(now)}`);
-  // A start count cut by time (or by a cell not loaded) still says the floor was at least `cells` large: a place closed at fewer cells than that is smaller. 11/30, run 8a, eighth try: the go that
+  // A start count cut by time (or by a cell not loaded) still says the floor was at least `cells` large: a place closed at fewer cells than that is smaller. 12/1, run 8a, eighth try: the go that
   // laid 14 blocks began at "不明 800 マス（時間切れ）" and ended in a closed 33-cell bridge, and no sentence came (the start's 'unknown' ended it before the count).
   if (now.state !== 'closed' || began.cells <= now.cells) return '';
   return `${pocketHeadWords(read, here, now, 'arrived')}。`;

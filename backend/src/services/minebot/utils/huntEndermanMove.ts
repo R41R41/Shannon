@@ -93,7 +93,7 @@ const MOVE_BLOCKED_LEGS = 2, MOVE_STILL_M = 1.5, MOVE_NO_WAY_MS = 15_000;
 const MOVE_LOITER_M = 6, MOVE_LOITER_MS = 15_000;
 const MOVE_EDGE_MS = 30_000, MOVE_EDGE_STOPS = 8, MOVE_EDGE_GAIN_M = 4;
 /**
- * The edge guard held the body back over and over (11/30, run 8a, eighth try: three walks, 153, 157 and 129 stops, about 40 s, the body 0 to 4 m on): MOVE_EDGE_FAST_STOPS stops in
+ * The edge guard held the body back over and over (12/1, run 8a, eighth try: three walks, 153, 157 and 129 stops, about 40 s, the body 0 to 4 m on): MOVE_EDGE_FAST_STOPS stops in
  * MOVE_EDGE_FAST_MS without the group MOVE_EDGE_GAIN_M nearer end the walk as "edge" without the 30 s above, and a walk that ended "no way" with MOVE_EDGE_AS_STOPS or more of the guard's
  * stops in it is told as the edge too: the head read 「道が無い」 for a body that was held at a drop, and the group is left out the same (a walk on to the next one at once).
  */
@@ -202,7 +202,7 @@ const edgeStops = (bot: any): number => Number(bot.edgeGuard?.stops ?? 0);
  * to blame, so none is marked and the hand does not walk to another group (the others are as far). The words say how big the pocket is and how a go gets out.
  * Already within 9 m with no enderman's eyes in sight (the hunt waited 8 s there, again and again: 8 such "walks" of 0 s on 11/30): steps to the nearest stand that sees one (moveToSightOf).
  */
-export async function moveToGroup(ctx: StepContext, group: { x: number; y: number; z: number; n: number; d: number }, options: { endAt?: number; watch?: () => HuntThreat | null; /** The endermen the walk may stop for when one is in sight and can be stared at (the hunt's picks, none it has given up on). */ targets?: () => Array<{ id: number; position: { x: number; y: number; z: number } }>; /** The hand's pick range (the head's `range`, at most 64): no walk stops for one farther than that less a margin (sightFarOf). */ range?: number; /** Ones the walk does not stop for when they come (waited for again and again with no blow landed). */ passOver?: (id: number) => boolean } = {}): Promise<{ moved: boolean; words: string; sighted?: { id: number; distance: number | null }; threat?: HuntThreat; useless?: boolean; trapped?: boolean; /** The pocket and its way out in one sentence for the head of the hunt's line (walkPocket.pocketHeadWords), when `trapped`. */ pocketWords?: string; angry?: AngryOne; rimBlocked?: boolean }> {
+export async function moveToGroup(ctx: StepContext, group: { x: number; y: number; z: number; n: number; d: number }, options: { endAt?: number; watch?: () => HuntThreat | null; /** The endermen the walk may stop for when one is in sight and can be stared at (the hunt's picks, none it has given up on). */ targets?: () => Array<{ id: number; position: { x: number; y: number; z: number } }>; /** The hand's pick range (the head's `range`, at most 64): no walk stops for one farther than that less a margin (sightFarOf). */ range?: number; /** Ones the walk does not stop for when they come, until they are within 4 m (fought again and again with no blow landed). */ passOver?: (id: number) => boolean } = {}): Promise<{ moved: boolean; words: string; sighted?: { id: number; distance: number | null }; threat?: HuntThreat; useless?: boolean; trapped?: boolean; /** The pocket and its way out in one sentence for the head of the hunt's line (walkPocket.pocketHeadWords), when `trapped`. */ pocketWords?: string; angry?: AngryOne; rimBlocked?: boolean }> {
   const bot = ctx.bot, navigator = bot.pathfinder, previous = navigator?.movements;
   if (!navigator || !bot.entity?.position) return { moved: false, words: '歩く道具が無い' };
   const stop = Math.min(options.endAt ?? Infinity, ctx.deadline);
@@ -388,7 +388,7 @@ export async function moveToGroup(ctx: StepContext, group: { x: number; y: numbe
   const leftNow = angryLeft(bot), leftCount = leftNow.length;
   const rimBlocked = !moved && !pocket && noWayOn && leftCount > 0 && (rims?.refused ?? 0) > 0;
   if (rimBlocked) ended = 'rim';
-  // The log says which ones were counted (11/30, run 8a, eighth try: nine walks ended here and the count could not be told from the log).
+  // The log says which ones were counted (12/1, run 8a, eighth try: nine walks ended here and the count could not be told from the log).
   huntWalkEnd(endWords[ended], seconds, Math.round(before), Math.round(after), undefined, told(pocket ? `床 ${pocket.cells} マス` : rimBlocked ? `残っている怒った相手 ${leftCount} 体: ${angryLeftWords(leftNow)}` : ''));
   // Not marked as no use (the rims were refused, the only way may have been one), but left out for a short while: the hunt goes on to another group at once instead of waiting 8 s here.
   if (rimBlocked) markGroupFailed(bot, group, Date.now(), RIM_GROUP_FORGET_MS);

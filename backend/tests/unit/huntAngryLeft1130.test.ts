@@ -48,7 +48,7 @@ describe('angryLeft: the angry endermen the hunt has left', () => {
     bot.emit('entityDead', { id: 9 });
     expect(angryLeft(bot, 6_001)).toEqual([]);
   });
-  // 11/30 run 8a, eighth try: the one just killed was still in the list for the death animation, still showing its flag; the look put it back in the memory, it left the list and counted
+  // 12/1 run 8a, eighth try: the one just killed was still in the list for the death animation, still showing its flag; the look put it back in the memory, it left the list and counted
   // for the next 60 s, so the walks after a kill ended "the rim" with no angry one left.
   it('one that died is not counted when the list still holds it with its flag, nor after the list has dropped it', () => {
     const bot = body([enderman(7, 10.5, 64, 0.5)]);
@@ -98,14 +98,21 @@ describe('angryComing: one that comes to the body in the walk', () => {
     expect(found?.id).toBe(1);
     expect(found?.distance).toBeCloseTo(9, 3);
   });
-  it('one the walk is told to pass over (waited for with no blow landed) is not told when it appears within 4 m or closes in; the others are', () => {
-    const bot = body([enderman(1, 30.5, 64, 0.5), enderman(2, 30.5, 64, 4.5)]);
-    const look = angryComing(id => id === 1);
-    expect(look.check(bot, 1_000)).toBeNull();
+  it('one the walk is told to pass over (fought with no blow landed) is not told for closing in from farther than 4 m; within 4 m it is told as any other', () => {
+    const bot = body([enderman(1, 11.5, 64, 0.5)]);
+    const passed = angryComing(id => id === 1), plain = angryComing();
+    expect(passed.check(bot, 1_000)).toBeNull();
+    expect(plain.check(bot, 1_000)).toBeNull();
+    bot.entities[1].position = new Vec3(8.5, 64, 0.5);
+    expect(passed.check(bot, 1_400)).toBeNull();
+    expect(plain.check(bot, 1_400)?.id).toBe(1);
     bot.entities[1].position = new Vec3(3.5, 64, 0.5);
-    expect(look.check(bot, 1_150)).toBeNull();
-    bot.entities[2].position = new Vec3(3.5, 64, 2.5);
-    expect(look.check(bot, 1_300)?.id).toBe(2);
+    expect(passed.check(bot, 1_550)?.id).toBe(1);
+    // Beside the body when the walk began, and closing in: told too.
+    const beside = body([enderman(1, 4.2, 64, 0.5)]), look = angryComing(() => true);
+    expect(look.check(beside, 1_000)).toBeNull();
+    beside.entities[1].position = new Vec3(2.7, 64, 0.5);
+    expect(look.check(beside, 1_400)?.id).toBe(1);
   });
   it('one that stands off within 12 m and does not close in is not told (a stuck one: 5 below in a hollow)', () => {
     const bot = body([enderman(2, 8.5, 59, 0.5)]);

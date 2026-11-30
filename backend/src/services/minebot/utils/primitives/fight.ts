@@ -340,15 +340,16 @@ export function tallyEndermanFight(bot: any, id: number, ms: number, landed: num
 }
 export function forgetEndermanTally(bot: any, id: number): void { endermanTallies.get(nativeActionHost(bot))?.delete(id); }
 /**
- * One that was waited for from a roof in at least NOHIT_HANDS hands without a blow landed, within NOHIT_PASS_MS of the last of them, is passed over for now: the pick takes another one
- * first (it still takes this one when there is no other), and a walk to a group is not stopped for it. Not one that strikes the body now (strikingTheBody). Why: 11/30, run 8a, eighth
+ * One that was fought in at least NOHIT_HANDS hands, NOHIT_MS or more in all, without a blow landed, within NOHIT_PASS_MS of the last of them, is passed over for now: the pick takes
+ * another one first (it still takes this one when there is no other), and a walk to a group is not stopped for it until it is within 4 m (huntAngryLeft angryComing). Not one that
+ * strikes the body now (strikingTheBody). NOHIT_MS is there because every hand counts, one that a danger or a reflex cut after a second too: two of those say nothing of it. Why: 12/1, run 8a, eighth
  * try: #1093 got a roof five times (61 s) and #905 six times (47 s), 0 blows each, because an angry one is always the pick's first and the walk stopped for every one that came near.
  */
-export const NOHIT_HANDS = 2, NOHIT_PASS_MS = 90_000;
+export const NOHIT_HANDS = 2, NOHIT_MS = 15_000, NOHIT_PASS_MS = 90_000;
 export function noHitPass(bot: any, id: number, now = Date.now()): boolean {
   try {
     const entry = endermanTallies.get(nativeActionHost(bot))?.get(id);
-    if (!entry || entry.hands < NOHIT_HANDS || entry.landed > 0 || now - entry.at > NOHIT_PASS_MS) return false;
+    if (!entry || entry.hands < NOHIT_HANDS || entry.ms < NOHIT_MS || entry.landed > 0 || now - entry.at > NOHIT_PASS_MS) return false;
     return !strikingTheBody(bot, bot.entities?.[id], now);
   } catch { return false; }
 }
@@ -840,7 +841,7 @@ async function fightWatched(ctx: StepContext, args: FightArgs): Promise<StepOutc
   tally.pearls = Math.max(0, pearlsHeld(bot) - pearls0);
   tally.waitedMs = waitedMs;
   if (goal) notes.push(goal);
-  // The roof material runs low (11/30, run 8a, eighth try: 9 short at 00:31, and the last 3 minutes had no roof): said only then, in plain words, first among the notes (a line is cut from its end).
+  // The roof material runs low (12/1, run 8a, eighth try: 9 short at 00:31, and the last 3 minutes had no roof): said only then, in plain words, first among the notes (a line is cut from its end).
   if (hunt) { const low = roofsLeftWords(bot); if (low) notes.unshift(low); }
   // The numbers of the hunt, whole (kills, pearls got and carried, angered, blows, moves, seconds waited). With a pearl goal they come first: a line is cut at 160
   // characters from its end (actReport), and the head reads by them how far the hunt is. Without one they stay at the end, as before.

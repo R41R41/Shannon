@@ -68,7 +68,7 @@ describe('keepOutOfPockets: a drop into a closed place with none of the goal in 
     expect(movements.getNeighbors(cell(4, 64, 0)).length).toBe(1);
   });
 
-  // 11/30 run 8a, eighth try: the floor under the body was counted at the walk's start and again at once for the drop checks: 42 counts of 80 ms went on records and repeats in 14 minutes.
+  // 12/1 run 8a, eighth try: the floor under the body was counted at the walk's start and again at once for the drop checks: 42 counts of 80 ms went on records and repeats in 14 minutes.
   it('the count made where the walk began answers "is the body in a closed place" while it stands in that cell, and the same count is not made twice', () => {
     const bot = worldBot(hollow(3), { x: 10, y: 64, z: 0 });
     const same = { x: 10, y: 64, z: 0 };

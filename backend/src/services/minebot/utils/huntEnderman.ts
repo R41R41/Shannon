@@ -373,7 +373,7 @@ export function roofBlocksKeptFromGo(host: object, bot: Parameters<typeof roofBl
 }
 /**
  * How many of the blocks named (what go may lay) it may lay now without taking the roof's ROOF_KEEP: Infinity outside a roof hunt. The check above is made when a go begins, so a go that
- * began with 16 roof blocks laid 14 and left 2 (11/30, run 8a, eighth try: the roof, which needs 11, could not be built for the last 3 minutes). Blocks that are not roof blocks are all spendable.
+ * began with 16 roof blocks laid 14 and left 2 (12/1, run 8a, eighth try: the roof, which needs 11, could not be built for the last 3 minutes). Blocks that are not roof blocks are all spendable.
  */
 export function roofBlocksSpendableByGo(host: object, bot: Parameters<typeof roofBlocksHeld>[0], names: readonly string[], now = Date.now()): number {
   const at = roofHuntAt.get(host);

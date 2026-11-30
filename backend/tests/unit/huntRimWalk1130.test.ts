@@ -138,7 +138,7 @@ describe('a walk to a group with an angry one left', () => {
     expect(out.words).not.toMatch(/\(-?\d+,\s*-?\d+,\s*-?\d+\)/u);
     expect(script.calls).toBeLessThanOrEqual(3);
   });
-  // 11/30 run 8a, eighth try: three walks with 153, 157 and 129 stops of the edge guard, the body 0 to 4 m on, were told 「道が無いか行き詰まった」.
+  // 12/1 run 8a, eighth try: three walks with 153, 157 and 129 stops of the edge guard, the body 0 to 4 m on, were told 「道が無いか行き詰まった」.
   it('no way, with the edge guard holding the body back many times: told as the edge, not as no way, and the group is passed over', async () => {
     const { ctx, bot } = world();
     script.movements = { canDig: true, getNeighbors: () => [move(8, 64, 0)] };

@@ -129,7 +129,7 @@ const CLOSED: Record<string, string> = {
   // vertical (continue contracts 6): its lines carry the contract's own code; these words only count where it stopped (lava, no_floor, limit_* are above).
   world_limit: '歩いて進めない', displaced: '歩いて進めない', no_foothold: '足場が無い', water: '歩いて進めない', cannot_dig: '掘れない', no_place: '置けない', seal_failed: '置けない', place_unconfirmed: '置けない',
   ...MINE_MAKE_SMELT_WORDS,
-  // `danger` is mine's lava (above), but a fight's or a pickup's `danger` is a creature or a fireball or footing, not lava (11/30, run 8a, eighth try: a blaze's fireball read 溶岩が流れ込む).
+  // `danger` is mine's lava (above), but a fight's or a pickup's `danger` is a creature or a fireball or footing, not lava (12/1, run 8a, eighth try: a blaze's fireball read 溶岩が流れ込む).
   // Existing words only (the head reads them): the reflexes had the body and it did not clear; no footing to fight on. See dangerReason.
   danger_creature: '反射', danger_footing: '足場が無い',
 };

@@ -43,7 +43,7 @@ describe('fight picks the enderman of a roof hunt', () => {
     expect(pickEnderman(body({}, [enderman(3, 40.5), enderman(4, 20.5, 5.5), enderman(5, 45.5, -9.5, true)]))?.id).toBe(5);
   });
 
-  // 11/30 run 8a, eighth try: an angry one that two roofs were built for with no blow landed was the pick's first again and again (#1093: five roofs, 61 s).
+  // 12/1 run 8a, eighth try: an angry one that two roofs were built for with no blow landed was the pick's first again and again (#1093: five roofs, 61 s).
   it('passes over an angry one that two hands waited for with no blow landed, for another; takes it again when it is the only one, and after the pass has run out', () => {
     const bot = body({}, [enderman(1, 20.5, 5.5, true), enderman(2, 25.5, -9.5)]);
     expect(pickEnderman(bot)?.id).toBe(1);
@@ -59,6 +59,16 @@ describe('fight picks the enderman of a roof hunt', () => {
     tallyEndermanFight(late, 1, 15_000, 0, Date.now() - 100_000);
     expect(noHitPass(late, 1)).toBe(false);
     expect(pickEnderman(late)?.id).toBe(1);
+  });
+  it('hands cut short (a danger, a reflex) do not pass one over: the time with no blow landed must come to 15 s', () => {
+    const bot = body({}, [enderman(1, 20.5, 5.5, true), enderman(2, 25.5, -9.5)]);
+    tallyEndermanFight(bot, 1, 1_200, 0);
+    tallyEndermanFight(bot, 1, 3_000, 0);
+    expect(noHitPass(bot, 1)).toBe(false);
+    expect(pickEnderman(bot)?.id).toBe(1);
+    tallyEndermanFight(bot, 1, 12_000, 0);
+    expect(noHitPass(bot, 1)).toBe(true);
+    expect(pickEnderman(bot)?.id).toBe(2);
   });
   it('a blow landed in any hand, or its death, ends the pass', () => {
     const bot = body({}, [enderman(1, 20.5, 5.5, true), enderman(2, 25.5, -9.5)]);
