@@ -110,10 +110,17 @@ describe('an enderman walking to a roof', () => {
     expect(way.comers).toBe(way.of);
   });
 
-  it('an enderman met on the way ends the count at once (the ground is not shut in against it)', () => {
+  it('every enderman met on the way ends the count at once (the ground is not shut in against any of them)', () => {
     const read = worldOf(ground);
-    const way = endermenWalkTo(read, { x: 0, y: 64, z: 0 }, [{ x: 3.5, y: 64, z: 3.5 }]);
+    const way = endermenWalkTo(read, { x: 0, y: 64, z: 0 }, [{ x: 3.5, y: 64, z: 3.5 }, { x: -4.5, y: 64, z: 2.5 }]);
     expect(way.state).toBe('open');
+    expect(way.all).toBe(true);
     expect(way.pocket.cells).toBeLessThan(200);
+  });
+
+  it('one met among several does not end it: a closed count still says how many can come', () => {
+    const read = worldOf(pit(7));
+    const way = endermenWalkTo(read, { x: 0, y: FLOOR - 6, z: 0 }, [{ x: 2.5, y: FLOOR - 6, z: 1.5 }, { x: 20.5, y: 64, z: 0.5 }]);
+    expect(way).toMatchObject({ state: 'closed', of: 2, comers: 1, all: false });
   });
 });

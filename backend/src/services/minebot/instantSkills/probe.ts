@@ -16,7 +16,18 @@ import { keepProbeScan, scanWorld } from '../utils/worldScan.js';
 import { isThreatEntity, NEUTRAL_UNTIL_STRUCK } from '../utils/hostileMobHints.js';
 import { closingSpeed } from '../utils/threatTracker.js';
 import { blazeCampReport, blazeLaneReport, strongholdFramesReport } from '../utils/huntStructures.js';
+
 import { laneProbeFields, LANE_PROJECTION_NOTE } from '../utils/huntLane.js';
+import { countPocket, POCKET_WAY_OUT, pocketSizeWords } from '../utils/walkPocket.js';
+/**
+ * What the walk-in count (walkPocket) said of a roof site, in the words the head reads: no enderman in range can walk to it (the site is listed after the ones they can walk to), or how many can.
+ * Nothing when the ground round the site goes on (no enderman is ruled out).
+ */
+function walkWords(site: { walk?: { comers: number; of: number } }): string {
+  const walk = site.walk;
+  if (!walk) return '';
+  return walk.comers === 0 ? `・見えているエンダーマンは、ここまで歩いて来られない（来られるのは 0/${walk.of} 体。歩いて来られる所の候補は先に並べている）` : `・歩いて来られるのは ${walk.comers}/${walk.of} 体`;
+}
 
 /**
  * mc.probe (r4 contract 1, 2026-10-22): the body's reading tools. Read only, a fixed computation each, no LLM, no choice; the category is a
@@ -182,7 +193,7 @@ export async function runProbe(bot: any, input: ProbeInput): Promise<{ success: 
       // found sites with 4 in sight 23 m off. A blind answer at a smaller radius reads the widest one itself before saying so.
       let widened = false;
       if (blind(report) && radius < 24) { const wide = endermanRoofSites(bot, 24); if (!blind(wide)) { report = wide; widened = true; } }
-      const lines = report.sites.map(s => `(${s.cell.x},${s.cell.y},${s.cell.z}) 完成屋根から目が見える見込み ${s.seen} 体・見通し ${s.open}%${s.above >= 3 ? `・エンダーマンの立つ高さより ${s.above} 上（歩いて登れないと来ない）` : ''}・ブロック ${s.blocks}・${s.distance}m・足元 ${s.floor}${s.treeTop ? TREE_TOP_WORDS : ''}`);
+      const lines = report.sites.map(s => `(${s.cell.x},${s.cell.y},${s.cell.z}) 完成屋根から目が見える見込み ${s.seen} 体・見通し ${s.open}%${s.above >= 3 ? `・エンダーマンの立つ高さより ${s.above} 上（歩いて登れないと来ない）` : ''}・ブロック ${s.blocks}・${s.distance}m・足元 ${s.floor}${s.treeTop ? TREE_TOP_WORDS : ''}${walkWords(s)}`);
       // Where the endermen are, when no site here sees them: the old words "move somewhere open or high, or wait" kept p07b waiting and probing in place.
       const way = endermenWay(bot);
       const toward = `${way}そちらへ go で歩いて（囲まれた所からは maxDig 40〜60・maxPlace 24〜30、canDig に足元の周りの石も入れる）、着いてから probe kind=roofsite で読み直す`;
@@ -190,8 +201,10 @@ export async function runProbe(bot: any, input: ProbeInput): Promise<{ success: 
       const text = !report.sites.length ? `半径 24 内に完成屋根を計画できる所を確認できない（エンダーマン ${report.endermen} 体が 64m 内に見えている）。${toward}`
         : blind(report) ? `半径 24 までの${report.sites.some(s => s.treeTop && s.seen > 0) ? '地面の' : ''}候補では完成屋根から 8〜48m に見える目を確認できない（64m 内に ${report.endermen} 体）。${toward}。今の候補: ${lines.slice(0, 3).join(' / ')}`
           : `屋根の場所の候補（${widened ? `半径 ${radius} では見える目が 0 だったので半径 24 で読んだ。` : ''}今見える目と見通しの良い順。見通しは 12・24m 先の目の高さへの線が通る割合で、開けた所ほど後から来る個体も見える。実fightで再確認）: ${lines.join(' / ')}`;
+      // Every site listed is one that no enderman in range can walk to: where the body stands is read as well (a closed pocket it cannot walk out of is said, with how a go gets out).
+      const closedIn = report.sites.length > 0 && report.sites.every(s => s.walk?.comers === 0) ? pocketHere(bot, read) : '';
       const treeNote = report.sites.some(s => s.treeTop) ? TREE_TOP_NOTE : '';
-      return answer({ v: 1, kind: 'roofsite', text: `${text}${treeNote}`, endermen: report.endermen, sites: report.sites, ...(widened ? { radius: 24 } : {}) } as any);
+      return answer({ v: 1, kind: 'roofsite', text: `${text}${closedIn}${treeNote}`, endermen: report.endermen, sites: report.sites, ...(widened ? { radius: 24 } : {}) } as any);
     }
     case 'worksite': {
       if (!input.target || typeof input.target !== 'object') return bad('worksite には target のブロック座標が要る');
@@ -327,3 +340,14 @@ export async function runProbe(bot: any, input: ProbeInput): Promise<{ success: 
 }
 
 export default Probe;
+
+/** Said when no enderman in range can walk to any roof site read: whether the body itself stands in a closed pocket of floor (and how big), and the way out. */
+function pocketHere(bot: any, read: ReturnType<typeof bodyReader>): string {
+  try {
+    const feet = feetCell(bot);
+    const mine = feet ? countPocket(read, [feet], { way: 'out' }) : null;
+    return mine?.state === 'closed'
+      ? `。今いる所は、歩いて行ける床が${pocketSizeWords(mine)}だけで、歩いてはここから出られない。${POCKET_WAY_OUT}`
+      : '。この候補はどれも、見えているエンダーマンが歩いて来られない囲いの中: 開けた所へ移ってから読み直す';
+  } catch { return ''; }
+}

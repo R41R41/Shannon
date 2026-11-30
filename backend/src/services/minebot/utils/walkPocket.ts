@@ -152,24 +152,35 @@ export function roofApproach(read: BlockReader, roof: Cell): Cell[] {
 export const feetOf = (position: { x: number; y: number; z: number }): Cell => ({ x: Math.floor(position.x), y: Math.floor(position.y + 1e-3), z: Math.floor(position.z) });
 
 export interface EndermenWay {
-  /** 'closed': the cells an enderman walks to the roof from were all counted (`cells` of them); 'open': they go on (or could not be counted): nothing is known of any one enderman. */
+  /** 'closed': the cells an enderman walks to the roof from were all counted (`cells` of them); 'open': they go on (or could not be counted): nothing is known of any one enderman that was not met. */
   state: PocketState;
   cells: number;
   /** The endermen asked about, and how many of them stand where the roof can be walked to from ('closed' only; `of` otherwise: no enderman is ruled out). */
   of: number;
   comers: number;
+  /** Every one of them was met on the way (so each has a way to the roof, shown), whatever the ground does after. */
+  all: boolean;
   pocket: Pocket;
 }
 /**
  * Whether the endermen can walk to a roof at `roof` (the count 'in' from the roof's ring). A closed count rules out the ones that stand outside it. An open one rules out none,
- * and so does an unknown one (time, cells not loaded): every one of them "can come", which is what the callers did before this existed.
+ * and so does an unknown one (time, cells not loaded): every one of them "can come", which is what the callers did before this existed. The count ends early only when it has met
+ * every one of the endermen (the ground is then not shut in against any of them); one met among several does not end it, so a closed count still says how many can come.
  */
 export function endermenWalkTo(read: BlockReader, roof: Cell, endermen: Array<{ x: number; y: number; z: number }>, options: { maxMs?: number; maxCells?: number } = {}): EndermenWay {
   const where = endermen.map(feetOf);
-  // An enderman met on the way proves the ground is not shut in against all of them at once: the count ends there (and says 'open').
-  const at = new Set(where.flatMap(cell => [0, 1, -1].map(dy => keyOf(cell.x, cell.y + dy, cell.z))));
-  const pocket = countPocket(read, roofApproach(read, roof), { way: 'in', ...options, stopAt: (x, y, z) => at.has(keyOf(x, y, z)) });
-  if (pocket.state !== 'closed') return { state: pocket.state, cells: pocket.cells, of: where.length, comers: where.length, pocket };
+  const keysOf = where.map(cell => new Set([0, 1, -1].map(dy => keyOf(cell.x, cell.y + dy, cell.z))));
+  const met = new Set<number>();
+  const pocket = countPocket(read, roofApproach(read, roof), {
+    way: 'in', ...options,
+    stopAt: (x, y, z) => {
+      const key = keyOf(x, y, z);
+      keysOf.forEach((keys, i) => { if (keys.has(key)) met.add(i); });
+      return where.length > 0 && met.size === where.length;
+    },
+  });
+  const all = where.length > 0 && met.size === where.length;
+  if (pocket.state !== 'closed') return { state: pocket.state, cells: pocket.cells, of: where.length, comers: where.length, all, pocket };
   const comers = where.filter(cell => [0, 1, -1].some(dy => pocket.has({ x: cell.x, y: cell.y + dy, z: cell.z }))).length;
-  return { state: 'closed', cells: pocket.cells, of: where.length, comers, pocket };
+  return { state: 'closed', cells: pocket.cells, of: where.length, comers, all: comers === where.length && where.length > 0, pocket };
 }

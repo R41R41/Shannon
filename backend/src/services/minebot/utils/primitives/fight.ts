@@ -33,6 +33,7 @@ import { clearRoofToReturn, EndermanCamp, endermanRoofSites, hiddenFromRoof, hid
 import { huntCandidates } from '../huntEndermanProbe.js';
 import { ANGRY_STUCK_MS, BLIND_WATCH_MS, HuntTally, PICK_DY_MAX, STARE_RANGE_MAX, STARE_RANGE_MIN } from '../huntEndermanStare.js';
 import { accountFight, moveTarget, moveToGroup, moveToSightOf, pearlsHeld } from '../huntEndermanMove.js';
+import { endermenWalkTo } from '../walkPocket.js';
 import { ENDERMAN_EYE, endermanAngry, endermanLine } from '../huntEnderman.js';
 import { hideoutsFrom } from '../huntCamp.js';
 import { scanLoadedBlocks } from '../loadedBlockScan.js';
@@ -238,6 +239,23 @@ const STUCK_BELOW_NEAR_M = 12;
  * distance of 3.7-4.5 m, inside STUCK_FAR_M, and still cannot come up (11/26, 5th run: two fights, 181 s, 0 blows, nothing marked and nothing returned early).
  */
 function angryStandsOff(gap: number, below: number): boolean { return gap > STUCK_FAR_M || below >= STUCK_BELOW; }
+/**
+ * What the head is told of the way an angry enderman that stands off would take to the roof. It was always "屋根まで歩ける道が無い", said from the time alone (no metre gained in
+ * 8 s), with no look at the ground. It is read now (walkPocket, an enderman's way in, counted from the ring round the roof): "no way" only when that ground was counted whole and the
+ * enderman is not on it; "there is a way" when it is on it; else the walk is said not to be known (the ground goes on, the count ran out of time, cells not loaded). The time and the
+ * rule that gives it up are as they were (11/30, run 8a, fifth try: three such stops at an enderman outside a hollow of about 300 cells).
+ */
+export function roofWayWords(bot: any, angryAt: Cell): string {
+  try {
+    const feet = feetCell(bot);
+    if (feet) {
+      const way = endermenWalkTo(bodyReader(bot), feet, [{ x: angryAt.x, y: angryAt.y, z: angryAt.z }]);
+      if (way.all) return '屋根まで歩いて来られる道はあるのに近づかない';
+      if (way.state === 'closed') return way.comers === 0 ? '屋根まで歩いて来られる道が無い' : '屋根まで歩いて来られる道はあるのに近づかない';
+    }
+  } catch { /* not known */ }
+  return '屋根まで歩いて来られる道は確かめられなかった';
+}
 /** The step down to the creature that counts for the stand-off test: a blow landed within the last ANGRY_STUCK_MS means it is within reach from here (an enderman 3 below
  *  has its head near the feet), so only the far test applies; a blow long past (one early hit, then 100 s of waiting at a pit) no longer excuses the step. */
 export function standoffBelow(lastLandedAt: number, now: number, below: number): number { return lastLandedAt > 0 && now - lastLandedAt < ANGRY_STUCK_MS ? 0 : below; }
@@ -382,12 +400,12 @@ export function endermenFarther(bot: any): string {
 export function sightSiteHint(bot: any): string {
   const at = bot.entity?.position;
   const way = (dx: number, dz: number) => { const deg = (Math.atan2(dx, -dz) * 180 / Math.PI + 360) % 360; return ['北', '北東', '東', '南東', '南', '南西', '西', '北西'][Math.round(deg / 45) % 8]; };
-  const words = (best: { cell: Cell; seen: number; open: number; above: number; blocks: number; floor?: string; treeTop?: boolean }, near = '') => {
+  const words = (best: { cell: Cell; seen: number; open: number; above: number; blocks: number; floor?: string; treeTop?: boolean; walk?: { comers: number } }, near = '') => {
     // end1109p08b: the stop line is cut at 160 and these words came after the count of hidden ones, so the head read 「屋根の場所 (9…」 and no
     // more, 15 times. The way on leads now (the caller puts it first), the cell first in it.
     const height = best.above > 2 ? `・相手より ${best.above} 上` : best.above < 0 ? `・${-best.above} 下` : '';
     const distance = at ? Math.hypot(best.cell.x + 0.5 - at.x, best.cell.y - at.y, best.cell.z + 0.5 - at.z) : 0;
-    return `屋根の場所 (${best.cell.x},${best.cell.y},${best.cell.z})${near} へ go で行ってから fight target=enderman（その屋根から見込み ${best.seen >= 4 ? '4 体以上' : `${best.seen} 体`}・見通し ${best.open}%・${distance.toFixed(1)}m${height}・ブロック ${best.blocks}${best.treeTop ? `・足元 ${best.floor} の木の上` : ''}）`;
+    return `屋根の場所 (${best.cell.x},${best.cell.y},${best.cell.z})${near} へ go で行ってから fight target=enderman（その屋根から見込み ${best.seen >= 4 ? '4 体以上' : `${best.seen} 体`}・見通し ${best.open}%・${distance.toFixed(1)}m${height}・ブロック ${best.blocks}${best.treeTop ? `・足元 ${best.floor} の木の上` : ''}${best.walk?.comers === 0 ? '・見えているエンダーマンはここまで歩いて来られない' : ''}）`;
   };
   // end1109p09 (11/9, warped forest): six stops in 110 s named a site that would see 0 endermen (open 38%, 14-17 below where they stood) while 4-6
   // stood hidden within 48 m; the head went elsewhere each time, rightly. A site that sees none is named only when no enderman is near to go after:
@@ -621,6 +639,8 @@ async function fightWatched(ctx: StepContext, args: FightArgs): Promise<StepOutc
   let waitedMs = 0, relocations = 0, moveTries = 0, goal = '';
   /** Failures in a row at different endermen (3: the place is the trouble, the hunt moves), pushes off the roof in a row, since when a hit by another creature counts. */
   let failedInRow = 0, movedInRow = 0, forceMove = false, threatSince = started, resumeOnce = false;
+  /** A walk to a group went nowhere because the body stands in a closed pocket of floor: no other group is walked to in this hand (none is reachable from here either). */
+  let walkedTrapped = false;
   const pickupHp = args.retreatHp ?? HUNT_RETREAT_HP;
   const visible = (entity: any) => eyesClear(bot, entity);
   const skipped = (entity: any) => !!stuckWhere(bot, entity) || huntSkipped(bot, entity.id);
@@ -639,8 +659,6 @@ async function fightWatched(ctx: StepContext, args: FightArgs): Promise<StepOutc
     huntStage(bot, '反射や別の敵に任せて待つ', why);
     const aside = await waitOutThreat(ctx, bot, THREAT_YIELD_MS, endAt);
     threatSince = Date.now();
-  /** A walk to a group went nowhere because the body stands in a closed pocket of floor: no other group is walked to in this hand (none is reachable from here either). */
-  let walkedTrapped = false;
     waitedMs += aside.waitedMs;
     if (aside.clear) { notes.push(`${why}ので反射に任せ、${(aside.waitedMs / 1000).toFixed(1)} 秒で狩りへ戻った`); return null; }
     return danger(aside.threat ? threatWords(aside.threat) : why, aside.waitedMs);
@@ -700,6 +718,7 @@ async function fightWatched(ctx: StepContext, args: FightArgs): Promise<StepOutc
         const walkFrom = Date.now();
         const moved = await moveToGroup(ctx, group, { endAt: endAt - WATCH_LEFT_MS, watch: () => huntThreat(bot, walkFrom) });
         notes.push(moved.words);
+        if (moved.trapped) walkedTrapped = true;
         if (moved.moved) { relocations++; tally.moves++; rounds++; forceMove = false; }
         if (moved.threat) { const down = await standAside(threatWords(moved.threat)); if (down) { out = down; break; } }
         // No way to that group (or no use of it): none was in sight before the walk either, so on to the next group at once. The watch below is for after the last of them.
@@ -718,7 +737,6 @@ async function fightWatched(ctx: StepContext, args: FightArgs): Promise<StepOutc
     // 8 s at the longest, after a kill too (it was the seconds left: 294 s of nothing in one hand).
     const until = Math.min(endAt - WATCH_LEFT_MS, from + WATCH_BLIND_MS);
     while (Date.now() < until) {
-        if (moved.trapped) walkedTrapped = true;
       if (Number(bot.health ?? 20) < 8) break;
       const held = reflexHeld(bot);
       if (held) { aside = `反射 ${held} が体を握った`; break; }
@@ -1428,7 +1446,7 @@ async function fightOnce(ctx: StepContext, args: FightArgs): Promise<StepOutcome
           const below = standoffBelow(lastLandedAt, now, Math.floor(bot.entity.position.y) - lastAt.y);
           if (ender && endermanCamp && below >= STUCK_BELOW && endermanAngry(bot.registry, live)) {
             return fail('limit_time', `は ${seconds} 秒来なかった（相手は足元より ${below} 下）: 高い所の屋根へは歩いて登れない。${lowSiteWords(bot, lastAt.y, lastAt)}別の個体を fight target=enderman で呼ぶ。この高さで屋根を作り直さない`, lastAt,
-              `怒っているが ${seconds} 秒近づかない: 屋根まで歩ける道が無い（相手は足元より ${below} 下）${ANGRY_STAYS}`);
+              `怒っているが ${seconds} 秒近づかない: ${roofWayWords(bot, lastAt)}（相手は足元より ${below} 下）${ANGRY_STAYS}`);
           }
           return fail('limit_time', `は ${seconds} 秒で倒れなかった`);
         }
@@ -1464,7 +1482,7 @@ async function fightOnce(ctx: StepContext, args: FightArgs): Promise<StepOutcome
           // the roof along the high ground nine times. The way on leads; why it did not come is the root cause (kept whole, CAUSE_MAX).
           const below = belowNow;
           return fail('enderman_did_not_arrive', `は選ばない（そこに居る間 ${STUCK_FORGET_MS / 60_000} 分）: ${below >= STUCK_BELOW ? `足元より ${below} 下で高い所の屋根へは歩いて登れない。${lowSiteWords(bot, lastAt.y, lastAt)}` : '屋根をそちら側の開けた所に作り直すか、'}別の個体を fight target=enderman で呼ぶ。(${lastAt.x},${lastAt.y},${lastAt.z})・${r1(box)}m`, lastAt,
-            `怒っているが ${ANGRY_STUCK_MS / 1000} 秒近づかない: 屋根まで歩ける道が無い${below >= STUCK_BELOW ? `（相手は足元より ${below} 下）${ANGRY_STAYS}` : ''}`);
+            `怒っているが ${ANGRY_STUCK_MS / 1000} 秒近づかない: ${roofWayWords(bot, lastAt)}${below >= STUCK_BELOW ? `（相手は足元より ${below} 下）${ANGRY_STAYS}` : ''}`);
         }
       } else { angryBest = Infinity; angryBestAt = now; }
         if (!ender && farSince && now - farSince >= OUT_OF_RANGE_MS) {

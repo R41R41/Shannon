@@ -1,4 +1,5 @@
 import { gazeLeaseIds, gazeSuspendRefusal, resumeGaze, suspendGaze } from './gazeGuard.js';
+import { endermenWalkTo, POCKET_MAX_MS, roofApproach } from './walkPocket.js';
 import { goOutOk, inCone, SNEAK_SPEED, mutualSight, PICK_DY_MAX, roofWalkable, sidestepCells, StareClock, STARE_CONE_MS, STARE_TRIES, BLIND_WATCH_MS } from './huntEndermanStare.js';
 import { Vec3 } from 'vec3';
 import pathfinder from 'mineflayer-pathfinder';
@@ -1485,7 +1486,14 @@ function reachableNetherrack(bot: any, read: BlockReader, here: Cell, limit: num
  * open, so they won on openness, while an enderman on the ground does not climb a cap and finds no room to teleport beside one. It angered one
  * there, then dug down into the cap where two stood and died in 7 s. A hunter stands on the ground with a two-high roof.
  */
-export interface EndermanRoofSite { cell: Cell; blocks: number; distance: number; seen: number; seenIds: number[]; open: number; above: number; floor: string; treeTop: boolean }
+export interface EndermanRoofSite {
+  cell: Cell; blocks: number; distance: number; seen: number; seenIds: number[]; open: number; above: number; floor: string; treeTop: boolean;
+  /**
+   * Set only when the ground an enderman walks to the site from is a closed pocket (walkPocket 'in'): how many of the endermen within reach of the site (`of`) stand in it (`comers`).
+   * 0 of them: none of those in sight can walk to this site (it is read after the ones they can, not left out).
+   */
+  walk?: { comers: number; of: number; cells: number };
+}
 const TREE_PART = /(_wart_block|_stem|_hyphae|_log|_wood|_leaves|^shroomlight|^mushroom_stem|_mushroom_block)$/u;
 export function isTreeTopFloor(name: string): boolean { return TREE_PART.test(String(name ?? '').replace(/^minecraft:/u, '')); }
 /** How many points a tree-top site loses: more than full openness gives (100/25), so ground with a roof wins whenever there is some in reach. */
@@ -1550,6 +1558,8 @@ export const roofSitesBudget = { stopMs: 300, probeMs: 800 };
 const roofSitesCache = new WeakMap<object, Map<string, { at: number; value: { sites: EndermanRoofSite[]; endermen: number } }>>();
 /** The ground read for one site may take this long at most, and at least this many sites are read before the deadline counts. */
 const ROOF_WALK_SITE_MS = 120, ROOF_WALK_MIN = 6;
+/** The count of the way an enderman walks to a site (walkPocket): the share of what is left of the read's budget it may use, and how many sites it is made for. */
+const ROOF_WAY_SHARE = 0.25, ROOF_WAY_SITES = 4;
 export function endermanRoofSites(bot: any, radius = 16, limit = 5, seenCap = Infinity, around?: Cell): { sites: EndermanRoofSite[]; endermen: number } {
   const feetNow = feetCell(bot);
   if (!feetNow) return { sites: [], endermen: 0 };
@@ -1613,15 +1623,42 @@ function readRoofSites(bot: any, radius: number, limit: number, seenCap: number,
   // 11/30: a site more than PICK_DY_MAX above or below where they stand is never chosen (9-13 off took 25-128 s or never: the plateau hut of 11/29 sat about 27 above
   // the forest), nor one whose ground does not walk out to the 10-16 m ring they jump to (a tree top, a plateau with a cliff all round). Only the best few are read for this.
   // Each read of the ground has its own cap (ROOF_WALK_SITE_MS) and the whole has the deadline: at least ROOF_WALK_MIN sites are read, then the clock decides.
-  const fit: EndermanRoofSite[] = [];
-  let read1 = 0;
+  // 11/30, run 8a, fifth try: the sites read round a hollow of about 300 cells of floor were in the hollow, and an enderman had no way to walk into it (three angry ones
+  // stood off for 8 s each: "no way to the roof"). A site whose ground an enderman walks to it from is a closed pocket that none of the endermen in range stand in is read
+  // after the others (not left out: the count may be wrong, and a hunt with nothing else still has it). Each count is cut at its own time and at the read's deadline: past it
+  // the order is as it was.
+  const fit: EndermanRoofSite[] = [], behind: EndermanRoofSite[] = [];
+  let read1 = 0, counted = 0;
+  // The counts have a share of the read's own budget (a quarter of what is left when they begin) and each its own cap; at most ROOF_WAY_SITES sites are counted.
+  const wayUntil = Date.now() + Math.max(0, (deadline - Date.now()) * ROOF_WAY_SHARE);
+  // Closed ground no enderman of the read stands on (walkPocket 'in'). A site whose whole ring lies on one of them has nobody walking to it either: whatever walks to a ring cell of
+  // it walks to a cell of that ground (a way is a chain of steps), so the count of the first such site answers for the rest of its hollow, and they are not counted again.
+  const empty: Array<{ has(cell: Cell): boolean; cells: number }> = [];
+  const noOne = (site: EndermanRoofSite, cells: number): EndermanRoofSite => ({ ...site, walk: { comers: 0, of: endermen.length, cells } });
   for (const site of sites) {
     if (fit.length >= limit) break;
     if (level !== null && Math.abs(site.above) > PICK_DY_MAX) continue;
     if (read1 >= ROOF_WALK_MIN && Date.now() > deadline) break;
     read1++;
     if (!roofWalkable(read, site.cell, undefined, Math.min(deadline + 200, Date.now() + ROOF_WALK_SITE_MS))) continue;
+    if (endermen.length) {
+      try {
+        const ring = roofApproach(read, site.cell);
+        const ground = ring.length ? empty.find(g => ring.every(cell => g.has(cell))) : undefined;
+        if (ground) { behind.push(noOne(site, ground.cells)); continue; }
+        const left = Math.min(POCKET_MAX_MS, wayUntil - Date.now());
+        if (ring.length && left > 5 && counted < ROOF_WAY_SITES) {
+          counted++;
+          const way = endermenWalkTo(read, site.cell, endermen.map(e => e.position), { maxMs: left });
+          if (way.state === 'closed') {
+            if (way.comers === 0) { empty.push({ has: way.pocket.has, cells: way.cells }); behind.push(noOne(site, way.cells)); continue; }
+            fit.push({ ...site, walk: { comers: way.comers, of: way.of, cells: way.cells } });
+            continue;
+          }
+        }
+      } catch { /* the order as it was */ }
+    }
     fit.push(site);
   }
-  return { sites: fit, endermen: endermen.length };
+  return { sites: [...fit, ...behind].slice(0, limit), endermen: endermen.length };
 }
