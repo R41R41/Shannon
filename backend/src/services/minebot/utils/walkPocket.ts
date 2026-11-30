@@ -196,14 +196,16 @@ export function pocketHeadWords(read: BlockReader, feet: Cell, pocket: Pocket, l
 /**
  * The sentence a go's arrival line takes when the go dug or laid its way into a closed place (11/30 fix 8, C2; the 7th run: a go dug the body into a pocket of 160 cells and said only that it had arrived).
  * `began`: the count of the floor where the go began (null when it was not counted: a go that may neither dig nor lay), `worked`: the cells dug and laid. The count is made here ('out', 100 ms at most) and only when
- * something was dug or laid. Said when the place is closed (every cell counted) and smaller than where the go began (open, or closed with more cells); '' for open, unknown (time, a cell not loaded),
+ * something was dug or laid. Said when the place is closed (every cell counted) and smaller than where the go began (open, closed with more cells, or counted only in part with more cells than this); '' for open, unknown (time, a cell not loaded: the arrival's own count),
  * a place that is not smaller, and a go that dug and laid nothing: a house or a mine entered would say it every time.
  */
 export function arrivalPocketWords(read: BlockReader, began: Pocket | null, here: Cell, worked: number): string {
-  if (!(worked > 0) || !began || began.state === 'unknown') return '';
+  if (!(worked > 0) || !began) return '';
   const now = countPocketNoted(read, [here], { way: 'out' }, 'go が着いた所');
   log.info(`🧱 go の着いた所の床: 始め ${pocketRecordWords(began)}・着いた所 ${pocketRecordWords(now)}`);
-  if (now.state !== 'closed' || (began.state === 'closed' && began.cells <= now.cells)) return '';
+  // A start count cut by time (or by a cell not loaded) still says the floor was at least `cells` large: a place closed at fewer cells than that is smaller. 11/30, run 8a, eighth try: the go that
+  // laid 14 blocks began at "不明 800 マス（時間切れ）" and ended in a closed 33-cell bridge, and no sentence came (the start's 'unknown' ended it before the count).
+  if (now.state !== 'closed' || began.cells <= now.cells) return '';
   return `${pocketHeadWords(read, here, now, 'arrived')}。`;
 }
 /** How a body gets out of a pocket it cannot walk out of, as probe kind=roofsite says it (maxDig 40〜60・maxPlace 24〜30, canDig with the stone round the feet): one way of saying it for the head. */

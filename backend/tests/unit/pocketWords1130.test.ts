@@ -123,9 +123,14 @@ describe('C2: the sentence a go\'s arrival takes', () => {
     const unloaded = worldOf(7, {}, (x, y) => x === 3 && y >= FLOOR - 6);
     expect(arrivalPocketWords(unloaded, plainStart(), BOTTOM, 5)).toBe('');
   });
-  it('the start was not counted (a go that may neither dig nor lay) or could not be: no sentence', () => {
+  it('the start was not counted (a go that may neither dig nor lay): no sentence', () => {
     expect(arrivalPocketWords(worldOf(7), null, BOTTOM, 5)).toBe('');
-    const unknownStart = { ...plainStart(), state: 'unknown' as const };
-    expect(arrivalPocketWords(worldOf(7), unknownStart, BOTTOM, 5)).toBe('');
+  });
+  // 11/30 run 8a, eighth try: a go that laid 14 blocks began at "不明 800 マス（時間切れ）" and came to a closed bridge of 33 cells, and said nothing. A cut count is a lower bound.
+  it('the start count was cut (time): the place it came to counts as smaller when it is closed at fewer cells than the cut count had; not when it is not', () => {
+    const cutStart = { ...plainStart(), state: 'unknown' as const, unknownBecause: 'time' as const, cells: 800 };
+    expect(arrivalPocketWords(worldOf(7), cutStart, BOTTOM, 14)).toContain('着いた所は');
+    expect(arrivalPocketWords(worldOf(7), { ...cutStart, cells: 10 }, BOTTOM, 14)).toBe('');
+    expect(arrivalPocketWords(worldOf(1), cutStart, { x: 10, y: 64, z: 10 }, 14)).toBe('');
   });
 });
