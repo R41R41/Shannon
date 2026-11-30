@@ -31,3 +31,13 @@ export function huntStage(bot: object, stage: string, detail = '', sink: StageSi
 
 /** A hand's start or end: the next stage is told again even when it equals the last one of the hand before. */
 export function resetHuntStage(bot: object): void { lastStage.delete(nativeActionHost(bot)); }
+
+/**
+ * The end of a walk to a group, one line of its own (not a stage: the stage lines keep their form for the tools that read them): why it ended, how long it took,
+ * and the metres to the group before and after. Plain words, no coordinates.
+ */
+export function huntWalkEnd(reason: string, seconds: number, from: number, to: number, sink: StageSink = line => log.info(line)): string {
+  const line = `🎯 群れへの歩きの終わり: ${reason}・${seconds.toFixed(1)} 秒・${from}m→${to}m`;
+  sink(line);
+  return line;
+}

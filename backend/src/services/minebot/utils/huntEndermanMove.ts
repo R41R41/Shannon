@@ -1,10 +1,13 @@
 import pathfinder from 'mineflayer-pathfinder';
 import { bodyReader, feetCell } from './localMap.js';
 import { sightStand } from './huntEndermanCamp.js';
+import { ENDERMAN_EYE, endermanLine } from './huntEnderman.js';
+import { huntWalkEnd } from './huntStageLog.js';
+import { nativeActionHost } from '../execution/ActionExecution.js';
 import { densestGroup, HuntTally, MOVE_BELOW, MOVE_MAX_M, PICK_DY_MAX, pickable, STARE_RANGE_MAX } from './huntEndermanStare.js';
 import type { HuntThreat } from './huntDanger.js';
 import { inventoryCount, letGo, StepStopped, type StepContext } from './primitives/common.js';
-import { goWith, walkMovements } from './primitives/walk.js';
+import { goWith, walkMovements, type GoOutcome } from './primitives/walk.js';
 
 const { goals } = pathfinder;
 
@@ -36,16 +39,54 @@ export function fitCount(bot: any, range: number, skip: (e: any) => boolean = ()
 export function moveTarget(bot: any, range: number, skip: (e: any) => boolean = () => false, visible: (e: any) => boolean = () => true, below = MOVE_BELOW, force = false): ReturnType<typeof densestGroup> {
   const me = bot.entity?.position;
   if (!me || (!force && fitCount(bot, range, skip, visible) >= below)) return null;
-  return densestGroup(me, endermenKnown(bot, skip).filter(e => Math.abs(e.position.y - me.y) <= 40));
+  return densestGroup(me, endermenKnown(bot, skip).filter(e => Math.abs(e.position.y - me.y) <= 40 && !inFailedGroup(bot, e)));
+}
+
+/**
+ * The groups the hunt walked to and could not use (no way to them, no nearer, or a height the stare cannot use): left out of the next choice of a group, and forgotten
+ * after GROUP_FORGET_MS (endermen move: a place is not written off for good). Kept under the body, so the next hand of the hunt knows too. Why: 11/30 (run 8a, second try),
+ * 91 m off for 60 s, then 88 m off for 60 s: the same group, picked again at once because the most endermen and then the nearest decide the choice.
+ * No coordinates are told anywhere: the mark is a place and a time only.
+ */
+export const GROUP_FORGET_MS = 120_000, GROUP_NEAR_M = 24;
+const failedGroups = new WeakMap<object, Array<{ x: number; z: number; until: number; dimension: string }>>();
+const dimensionOf = (bot: any): string => String(bot?.game?.dimension ?? '');
+export function markGroupFailed(bot: any, group: { x: number; z: number }, now = Date.now()): void {
+  const host = nativeActionHost(bot);
+  const marks = (failedGroups.get(host) ?? []).filter(m => m.until > now);
+  marks.push({ x: group.x, z: group.z, until: now + GROUP_FORGET_MS, dimension: dimensionOf(bot) });
+  failedGroups.set(host, marks);
+}
+/** Whether an enderman stands within GROUP_NEAR_M of a group that failed and has not been forgotten yet. */
+export function inFailedGroup(bot: any, entity: { position: { x: number; z: number } }, now = Date.now()): boolean {
+  const marks = failedGroups.get(nativeActionHost(bot));
+  return !!marks?.some(m => m.until > now && m.dimension === dimensionOf(bot) && Math.hypot(entity.position.x - m.x, entity.position.z - m.z) <= GROUP_NEAR_M);
 }
 
 /** One leg of the walk to a group (a look at the creatures about between legs). */
 const MOVE_LEG_MS = 5_000;
 /**
+ * A walk that goes nowhere ends before MOVE_WALK_MS (11/30, run 8a, second try: 7 of 24 walks used the whole minute, about 416 s of 859 s, three of them with the edge guard
+ * holding the body back the whole way). Three signs, none of them the distance alone (a way round a ravine takes the body farther off for a while):
+ * - MOVE_BLOCKED_LEGS legs in a row that ended stuck or with the route search saying there is no way (one such leg is not the end: the next leg searches again);
+ * - the body has not left a MOVE_LOITER_M circle for MOVE_LOITER_MS (a body held at a rim, or jiggling, has 0.5 m of headway now and then, so goWith's own stuck time never comes);
+ * - MOVE_EDGE_MS without the group MOVE_EDGE_GAIN_M nearer while the edge guard held the body back MOVE_EDGE_STOPS times or more.
+ * A walk that is getting on is never cut by these, only by MOVE_WALK_MS.
+ */
+const MOVE_BLOCKED_LEGS = 2;
+const MOVE_LOITER_M = 6, MOVE_LOITER_MS = 15_000;
+const MOVE_EDGE_MS = 30_000, MOVE_EDGE_STOPS = 8, MOVE_EDGE_GAIN_M = 4;
+type WalkEnd = 'arrived' | 'time' | 'blocked' | 'loiter' | 'edge' | 'threat' | 'cut';
+const endWords: Record<WalkEnd, string> = { arrived: '着いた', time: '上限の時間まで歩いた', blocked: '道が無いか行き詰まった', loiter: '同じ所から動けなかった', edge: '崖際で止められ続けた', threat: '危険で止めた', cut: '歩きが途中で切れた' };
+const noWayOf = (out: GoOutcome): boolean => out.search?.status === 'noPath' || /NoPath/iu.test(String((out.error as Error | null)?.message ?? out.error ?? ''));
+/** The edge guard's count of the stops it made (a body without it has none). */
+const edgeStops = (bot: any): number => Number(bot.edgeGuard?.stops ?? 0);
+/**
  * Walks toward `group` (stops 8 m short of its middle, on foot: no dig, no block laid, a drop of two at most), in legs of MOVE_LEG_MS, at most until `endAt` (the hand's own
- * end: it was the act's deadline before, so a walk could outlast the seconds the hand was given) and MOVE_WALK_MS. `watch` is asked between legs: a threat (huntDanger) ends
- * the walk at once and is told back. Says what happened, in plain words. `moved` is true when the body ended at least 8 m nearer and at a height the hunt can use
- * (within PICK_DY_MAX of the group: a plateau above it that the walk could not leave is no arrival).
+ * end: it was the act's deadline before, so a walk could outlast the seconds the hand was given) and MOVE_WALK_MS, and not past the signs above. `watch` is asked between legs: a threat (huntDanger) ends
+ * the walk at once and is told back (the group is not marked failed then). Says what happened, in plain words. `moved` is true when the body ended at least 8 m nearer and at a height the hunt can use
+ * (within PICK_DY_MAX of the group: a plateau above it that the walk could not leave is no arrival). A group that gave no use is marked (markGroupFailed).
+ * Already within 9 m with no enderman's eyes in sight (the hunt waited 8 s there, again and again: 8 such "walks" of 0 s on 11/30): steps to the nearest stand that sees one (moveToSightOf).
  */
 export async function moveToGroup(ctx: StepContext, group: { x: number; y: number; z: number; n: number; d: number }, options: { endAt?: number; watch?: () => HuntThreat | null } = {}): Promise<{ moved: boolean; words: string; threat?: HuntThreat }> {
   const bot = ctx.bot, navigator = bot.pathfinder, previous = navigator?.movements;
@@ -53,7 +94,10 @@ export async function moveToGroup(ctx: StepContext, group: { x: number; y: numbe
   const stop = Math.min(options.endAt ?? Infinity, ctx.deadline);
   if (stop - Date.now() < 3_000) return { moved: false, words: '手の残り秒数が足りず、群れへは歩かなかった' };
   const before = bot.entity.position.distanceTo({ x: group.x, y: bot.entity.position.y, z: group.z } as any);
+  const began = Date.now();
+  if (before <= 9) return await standNear(ctx, group, before);
   let threat: HuntThreat | null = null;
+  let ended: WalkEnd = 'time';
   const walkEnd = Math.min(Date.now() + MOVE_WALK_MS, stop - 1_000);
   const flat = () => Math.hypot(bot.entity.position.x - group.x, bot.entity.position.z - group.z);
   try {
@@ -63,22 +107,54 @@ export async function moveToGroup(ctx: StepContext, group: { x: number; y: numbe
       navigator.setMovements(movements);
     } catch { /* the walk with the movements it has */ }
     const goal = new goals.GoalNear(Math.floor(group.x), Math.floor(group.y), Math.floor(group.z), 8);
-    while (Date.now() + 800 < walkEnd && flat() > 9) {
+    let blocked = 0, anchor = bot.entity.position.clone(), anchorAt = Date.now();
+    let best = flat(), bestAt = Date.now(), bestStops = edgeStops(bot);
+    while (Date.now() + 800 < walkEnd) {
+      if (flat() <= 9) { ended = 'arrived'; break; }
       if (ctx.stop?.aborted) throw new StepStopped(String(ctx.stop.reason));
-      try { await goWith(ctx, goal, Math.min(MOVE_LEG_MS, walkEnd - Date.now()), { opened: [], leaves: 0 }); }
-      catch (error) { if (error instanceof StepStopped) throw error; break; }
+      let out: GoOutcome;
+      try { out = await goWith(ctx, goal, Math.min(MOVE_LEG_MS, walkEnd - Date.now()), { opened: [], leaves: 0 }); }
+      catch (error) { if (error instanceof StepStopped) throw error; ended = 'cut'; break; }
       threat = options.watch?.() ?? null;
-      if (threat) break;
+      if (threat) { ended = 'threat'; break; }
+      blocked = out.stuck || noWayOf(out) ? blocked + 1 : 0;
+      if (blocked >= MOVE_BLOCKED_LEGS) { ended = 'blocked'; break; }
+      const now = Date.now(), here = bot.entity.position;
+      if (here.distanceTo(anchor) >= MOVE_LOITER_M) { anchor = here.clone(); anchorAt = now; }
+      else if (now - anchorAt >= MOVE_LOITER_MS) { ended = 'loiter'; break; }
+      const gap = flat();
+      if (gap <= best - MOVE_EDGE_GAIN_M) { best = gap; bestAt = now; bestStops = edgeStops(bot); }
+      else if (now - bestAt >= MOVE_EDGE_MS && edgeStops(bot) - bestStops >= MOVE_EDGE_STOPS) { ended = 'edge'; break; }
     }
+    if (ended === 'time' && flat() <= 9) ended = 'arrived';
   } finally { letGo(bot); try { if (previous) navigator.setMovements(previous); } catch { /* kept */ } }
   const feet = feetCell(bot);
   const after = bot.entity.position.distanceTo({ x: group.x, y: bot.entity.position.y, z: group.z } as any);
   const where = feet ? `(${feet.x},${feet.y},${feet.z})` : '';
+  const seconds = (Date.now() - began) / 1000;
+  huntWalkEnd(endWords[ended], seconds, Math.round(before), Math.round(after));
   if (threat) return { moved: false, threat, words: `群れへ歩く途中で止めた（${Math.round(before)}m→${Math.round(after)}m）` };
-  const level = Math.abs(bot.entity.position.y - group.y) <= PICK_DY_MAX;
+  const heightOff = Math.abs(bot.entity.position.y - group.y);
+  const level = heightOff <= PICK_DY_MAX;
   const moved = before - after >= 8 && level;
+  if (!moved) markGroupFailed(bot, group);
+  const later = 'この群れは 2 分ほど選び直さない';
   return { moved, words: moved ? `エンダーマン ${group.n} 体の群れ（${Math.round(group.d)}m 先）の近く ${where} へ歩いた（${Math.round(before)}m→${Math.round(after)}m）`
-    : before - after >= 8 ? `群れの近くまで歩いたが、高さが合わず（${Math.round(Math.abs(bot.entity.position.y - group.y))} 差）狙える所ではなかった` : `群れへ歩いたが近づけなかった（${Math.round(before)}m→${Math.round(after)}m）` };
+    : before - after >= 8 ? `群れの近くまで歩いたが、高さが合わず（${Math.round(heightOff)} 差）狙える所ではなかった。${later}`
+      : `群れへ歩いたが近づけなかった（${Math.round(before)}m→${Math.round(after)}m）。訳: ${endWords[ended]}（${Math.round(seconds)} 秒）。${later}` };
+}
+
+/** The group is within 9 m already: nothing to walk. With no enderman's eyes in sight, steps to a stand that sees the nearest one; with no such stand, the group is marked. */
+async function standNear(ctx: StepContext, group: { x: number; y: number; z: number; n: number; d: number }, before: number): Promise<{ moved: boolean; words: string }> {
+  const bot = ctx.bot, me = bot.entity.position, began = Date.now();
+  const about = endermenKnown(bot).filter(e => Math.hypot(e.position.x - group.x, e.position.z - group.z) <= GROUP_NEAR_M).sort((a, b) => a.position.distanceTo(me) - b.position.distanceTo(me));
+  const clear = (e: any) => { try { return endermanLine(bodyReader(bot), me, e.position, ENDERMAN_EYE).clear; } catch { return false; } };
+  const done = (reason: string, words: string) => { huntWalkEnd(reason, (Date.now() - began) / 1000, Math.round(before), Math.round(bot.entity.position.distanceTo({ x: group.x, y: bot.entity.position.y, z: group.z } as any))); return { moved: false, words }; };
+  if (!about.length || about.some(clear)) return done('もう群れの近くで、目も見える', `群れは ${Math.round(before)}m 先で、もう近い`);
+  const stand = await moveToSightOf(ctx, about[0].position);
+  if (stand) return done('目の見える所へ歩いた', `群れのすぐ近く（${Math.round(before)}m）で目が見えなかったので、見える所 ${stand} へ歩いた`);
+  markGroupFailed(bot, group);
+  return done('近くに目の見える所が無い', `群れのすぐ近く（${Math.round(before)}m）だが、目の見える所が近くに無かった。この群れは 2 分ほど選び直さない`);
 }
 
 export function pearlsHeld(bot: any): number { return inventoryCount(bot, 'ender_pearl'); }

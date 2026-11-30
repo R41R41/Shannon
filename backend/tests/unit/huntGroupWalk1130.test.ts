@@ -1,0 +1,146 @@
+import { Vec3 } from 'vec3';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+// The legs of the walk are scripted: each call to goWith takes 5 s of the (fake) clock, lets the script move the body, and says how the leg ended.
+const script = vi.hoisted(() => ({ leg: (_n: number): { stuck?: boolean; noPath?: boolean } => ({}), calls: 0, after: (_n: number): void => {} }));
+vi.mock('../../src/services/minebot/utils/primitives/walk.js', () => ({
+  walkMovements: () => ({}),
+  goWith: async () => {
+    const n = script.calls++;
+    vi.advanceTimersByTime(5_000);
+    script.after(n);
+    const said = script.leg(n);
+    return { reached: false, timedOut: !said.stuck && !said.noPath, stuck: !!said.stuck, error: said.noPath ? new Error('NoPath') : null, search: said.noPath ? { status: 'noPath', nodes: 0 } : { status: 'success', nodes: 20 }, opens: [] };
+  },
+}));
+
+import { GROUP_FORGET_MS, inFailedGroup, moveTarget, moveToGroup } from '../../src/services/minebot/utils/huntEndermanMove.js';
+import { huntWalkEnd } from '../../src/services/minebot/utils/huntStageLog.js';
+
+// Made-up places only: the body at the origin, a group 90 m east of it.
+const GROUP = { x: 90.5, y: 64, z: 0.5, n: 3, d: 90 };
+function world() {
+  const position = new Vec3(0.5, 64, 0.5);
+  const bot: any = {
+    entity: { id: 1, position, onGround: true },
+    pathfinder: { movements: {}, setMovements() {}, stop() {}, setGoal() {} },
+    game: { dimension: 'minecraft:the_nether' },
+    edgeGuard: { stops: 0 },
+    entities: Object.fromEntries([88, 92, 95].map((x, i) => [i + 10, { id: i + 10, name: 'enderman', position: new Vec3(x + 0.5, 64, 0.5 + i), isValid: true }])),
+  };
+  const ctx: any = { bot, deadline: Date.now() + 600_000, stop: new AbortController().signal };
+  return { bot, ctx, position };
+}
+
+beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(1_000_000); script.calls = 0; script.leg = () => ({}); script.after = () => {}; });
+afterEach(() => { vi.useRealTimers(); });
+
+describe('a walk to a group that goes nowhere ends early', () => {
+  it('legs that end stuck twice in a row end the walk (it used all 60 s before)', async () => {
+    const { ctx } = world();
+    script.leg = () => ({ stuck: true });
+    const began = Date.now();
+    const out = await moveToGroup(ctx, GROUP);
+    expect(Date.now() - began).toBeLessThanOrEqual(15_000);
+    expect(script.calls).toBe(2);
+    expect(out.moved).toBe(false);
+    expect(out.words).toContain('近づけなかった');
+    expect(out.words).toContain('行き詰まった');
+  });
+  it('one stuck leg alone is not the end: the next leg goes on and arrives', async () => {
+    const { ctx, position } = world();
+    script.leg = n => ({ stuck: n === 1 });
+    script.after = n => { if (n >= 2) position.x = Math.min(position.x + 40, 85); };
+    const out = await moveToGroup(ctx, GROUP);
+    expect(out.moved).toBe(true);
+    expect(script.calls).toBeGreaterThanOrEqual(4);
+  });
+  it('no way found twice in a row ends it at once, and the edge guard held at a rim for a minute ends it too', async () => {
+    const a = world();
+    script.leg = () => ({ noPath: true });
+    expect((await moveToGroup(a.ctx, GROUP)).moved).toBe(false);
+    expect(script.calls).toBe(2);
+    script.calls = 0;
+    const b = world();
+    // the body jiggles about a rim (never 6 m away) and the guard stops it again and again
+    script.after = n => { b.position.x = 0.5 + (n % 2); b.bot.edgeGuard.stops += 20; };
+    const began = Date.now();
+    await moveToGroup(b.ctx, GROUP);
+    expect(Date.now() - began).toBeLessThanOrEqual(20_000);
+  });
+  it('a body that gains no ground in 30 s with the guard stopping it (a long way round a rim, over 6 m a leg) ends too', async () => {
+    const { ctx, position, bot } = world();
+    // walks 8 m a leg back and forth along the rim: never loiters, never nearer, the guard stopping it all the time
+    script.after = n => { position.z = (n % 2 ? 0 : 8); bot.edgeGuard.stops += 5; };
+    const began = Date.now();
+    const out = await moveToGroup(ctx, GROUP);
+    expect(Date.now() - began).toBeLessThan(60_000);
+    expect(out.words).toContain('崖際');
+  });
+});
+
+describe('a walk that is getting on is not cut', () => {
+  it('a way round that first takes the body farther off, with the guard stopping it now and then, still arrives', async () => {
+    const { ctx, position, bot } = world();
+    script.after = n => { position.x = Math.min(position.x + (n < 4 ? -8 : 25), 85); bot.edgeGuard.stops += n < 4 ? 3 : 0; };
+    const out = await moveToGroup(ctx, GROUP);
+    expect(out.moved).toBe(true);
+    expect(script.calls).toBeGreaterThanOrEqual(8);
+    expect(inFailedGroup(bot, { position: { x: 92, z: 0 } })).toBe(false);
+  });
+  it('a danger on the way ends the walk and does not count the group as failed', async () => {
+    const { ctx, bot } = world();
+    const out = await moveToGroup(ctx, GROUP, { watch: () => ({ kind: 'test' }) as any });
+    expect(out.threat).toBeDefined();
+    expect(inFailedGroup(bot, { position: { x: 92, z: 0 } })).toBe(false);
+  });
+});
+
+describe('a group that failed is not chosen again at once, and is chosen again in time', () => {
+  const pick = (bot: any) => moveTarget(bot, 64, () => false, () => false, 1, true);
+  it('no nearer after the walk: left out of the next choice (here there is no other group, so none)', async () => {
+    const { ctx, bot } = world();
+    script.leg = () => ({ stuck: true });
+    expect(pick(bot)?.n).toBe(3);
+    await moveToGroup(ctx, GROUP);
+    expect(pick(bot)).toBeNull();
+  });
+  it('a height the stare cannot use also counts as failed', async () => {
+    const { ctx, position, bot } = world();
+    script.after = () => { position.x = Math.min(position.x + 40, 85); position.y = 64; };
+    const high = { ...GROUP, y: 92 };
+    const out = await moveToGroup(ctx, high);
+    expect(out.words).toContain('高さが合わず');
+    expect(pick(bot)).toBeNull();
+  });
+  it('another group is chosen while the failed one is passed over', async () => {
+    const { ctx, bot } = world();
+    for (const [i, x] of [-60, -64].entries()) bot.entities[100 + i] = { id: 100 + i, name: 'enderman', position: new Vec3(x + 0.5, 64, 0.5), isValid: true };
+    script.leg = () => ({ stuck: true });
+    await moveToGroup(ctx, GROUP);
+    const next = pick(bot);
+    expect(next?.n).toBe(2);
+    expect(next!.x).toBeLessThan(0);
+  });
+  it('after GROUP_FORGET_MS it is chosen again', async () => {
+    const { ctx, bot } = world();
+    script.leg = () => ({ stuck: true });
+    await moveToGroup(ctx, GROUP);
+    expect(pick(bot)).toBeNull();
+    vi.advanceTimersByTime(GROUP_FORGET_MS - 20_000);
+    expect(pick(bot)).toBeNull();
+    vi.advanceTimersByTime(21_000);
+    expect(pick(bot)?.n).toBe(3);
+  });
+});
+
+describe('the walk-end line', () => {
+  it('says why, how long and how far, with no coordinates', () => {
+    const lines: string[] = [];
+    const line = huntWalkEnd('道が無いか行き詰まった', 9.84, 91, 88, l => lines.push(l));
+    expect(lines).toEqual([line]);
+    expect(line).toBe('🎯 群れへの歩きの終わり: 道が無いか行き詰まった・9.8 秒・91m→88m');
+    expect(line).not.toContain('狩りの段階');
+    expect(line).not.toMatch(/\(\s*-?\d+\s*,/u);
+  });
+});
