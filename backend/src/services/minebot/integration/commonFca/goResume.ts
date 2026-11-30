@@ -110,10 +110,22 @@ export function resumeHands(hands: readonly Hand[], index: number, elapsedSecond
   return { hands: [{ ...go, seconds }, ...rest], seconds };
 }
 
+/**
+ * The kills and pearls a cut hunt's line told (its own run's, and the ones an earlier merge put in front of it), added up, as words for the front of the line of the run that
+ * went on: that run counts only its own. Empty when there are none. Why: 11/30 (run 8a, third try) a hunt cut after three kills came back to the head as "one killed".
+ */
+export function huntSoFar(line: string): string {
+  const own = /狩りのここまで: 倒した (\d+) 体・今回のパール (\d+) 個/u.exec(line);
+  const carried = /反射で切られる前に倒した (\d+) 体・拾ったパール (\d+) 個/u.exec(line);
+  const kills = Number(own?.[1] ?? 0) + Number(carried?.[1] ?? 0), pearls = Number(own?.[2] ?? 0) + Number(carried?.[2] ?? 0);
+  return kills || pearls ? `反射で切られる前に倒した ${kills} 体・拾ったパール ${pearls} 個（この後の数には入っていない）。` : '';
+}
+
 /** The report of the runs so far and the run that went on from the hand `cutAt` (1-based, in the head's numbering): one report in the head's numbering. */
 export function mergeResumed(before: ActReport, after: ActReport, cutAt: number): ActReport {
   const kept = before.lines.filter(line => line.i < cutAt);
-  const lines = [...kept, ...after.lines.map(line => ({ ...line, i: line.i + cutAt - 1 }))];
+  const soFar = huntSoFar(before.lines.find(line => line.i === cutAt)?.line ?? '');
+  const lines = [...kept, ...after.lines.map((line, n) => ({ ...line, i: line.i + cutAt - 1, ...(n === 0 && soFar ? { line: `${soFar}${line.line}` } : {}) }))];
   return { ...after, startedAt: before.startedAt, lines, of: before.of, done: kept.filter(line => line.status === 'done').length + after.done,
     ok: after.ok && kept.every(line => line.status === 'done'), events: [...(before.events ?? []), ...(after.events ?? [])] };
 }

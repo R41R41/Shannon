@@ -228,6 +228,12 @@ export function endermanStuckAway(bot: any, entity: any, now = Date.now()): bool
 }
 const STUCK_BELOW = 3;
 /**
+ * The step down keeps an angry one away only when it is this near (the box distance): one in a pit by the roof. Farther off it may still be on its way (it jumps to about
+ * 16 m and walks the rest), so there its distance decides (ANGRY_STUCK_MS without a metre gained). 11/30, run 8a, third try: 10 angry ones were given up in 30 min, five of
+ * them 37-52 m off 5.3 s after the stare. The step down alone gives one up after BLIND_MS (5 s); one given up so came to 3 m 23 s later, and one 51 m off and left alone was killed 14.6 s on.
+ */
+const STUCK_BELOW_NEAR_M = 12;
+/**
  * An angry enderman that stands off: farther than STUCK_FAR_M by the box, or STUCK_BELOW or more below the feet. One 5 below in a pit sits at a box
  * distance of 3.7-4.5 m, inside STUCK_FAR_M, and still cannot come up (11/26, 5th run: two fights, 181 s, 0 blows, nothing marked and nothing returned early).
  */
@@ -1441,7 +1447,7 @@ async function fightOnce(ctx: StepContext, args: FightArgs): Promise<StepOutcome
       if (ender && endermanCamp && angryStandsOff(box, belowNow) && endermanAngry(bot.registry, live)) {
         // "A metre gained" is measured in what keeps it away: the step down to it when it is STUCK_BELOW or more below (its box distance swings 3.7-9.4 m
         // as it shifts about the pit and would reset the clock each time), the box distance otherwise. A change of which one is measured starts the clock again.
-        const byBelow = belowNow >= STUCK_BELOW;
+        const byBelow = belowNow >= STUCK_BELOW && box <= STUCK_BELOW_NEAR_M;
         if (byBelow !== angryByBelow) { angryByBelow = byBelow; angryBest = Infinity; }
         const measure = byBelow ? belowNow : box;
         if (measure < angryBest - 1) { angryBest = measure; angryBestAt = now; }
@@ -1537,7 +1543,7 @@ async function fightOnce(ctx: StepContext, args: FightArgs): Promise<StepOutcome
               // The blow with no sword's sweep (see roofBlowNeedsNoSweep): the damage is the full swing's, the same as standing; only the sweep and the crit are gone, and the knockback is a little more.
               await sweepWithout(bot as never, roofBlowNeedsNoSweep(live), () => bot.attack(live));
             }
-          } else if (box <= REACH || (belowNow >= STUCK_BELOW && endermanAngry(bot.registry, live))) {
+          } else if (box <= REACH || (belowNow >= STUCK_BELOW && box <= STUCK_BELOW_NEAR_M && endermanAngry(bot.registry, live))) {
             blindSince ||= now;
             // The owner (11/29): "an angry enderman, a block between us, and no blow: dig the block". When the line to a point on its body within
             // reach is shut only by a block or two beside or above the feet (never the caps, the roof's own cells or the floor), those are dug

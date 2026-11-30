@@ -235,6 +235,29 @@ describe('an angry enderman STUCK_BELOW or more below the feet, inside the box d
     expect(out.reason).toBe('limit_time');
   });
 
+  // 11/30, run 8a, third try: angry ones 37-52 m off were given up 5.3 s after the stare (the step down alone gives one up after 5 s).
+  it('(e) 5 below but 40 m off and not coming: given up by the distance (8 s without a metre), not by the step down (5 s)', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const bot = pit();
+    bot.entities[7].position = new Vec3(0.5, 64, 40.5);
+    const out: any = await run(bot, { target: 'enderman', seconds: 120 }, 24_000);
+    expect(out.reason).toBe('enderman_did_not_arrive');
+    expect(out.tookMs).toBeGreaterThanOrEqual(8_000);
+    expect(out.text).not.toContain('穴の下で上がってこない');
+  });
+  it('(f) 5 below and coming nearer from 40 m: not given up on the way', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const bot = pit();
+    bot.entities[7].position = new Vec3(0.5, 64, 40.5);
+    const t0 = Date.now();
+    const running = fight(ctx(bot) as any, { target: 'enderman', seconds: 120 } as any).then(out => Object.assign(out, { tookMs: Date.now() - t0 }));
+    for (let i = 1; i <= 12; i++) { await vi.advanceTimersByTimeAsync(1_000); bot.entities[7].position = new Vec3(0.5, 64, 40.5 - 2 * i); }
+    await vi.advanceTimersByTimeAsync(130_000);
+    const out: any = await running;
+    expect(out.reason).toBe('enderman_did_not_arrive');
+    expect(out.tookMs).toBeGreaterThan(12_000);
+  });
+
   it('(d) its box distance swinging 3.7-9.4 m does not reset the clock', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
     const bot = pit();
