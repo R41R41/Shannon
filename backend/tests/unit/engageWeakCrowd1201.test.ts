@@ -9,7 +9,7 @@ import { floorConfig } from '../../src/services/minebot/utils/floorConfig.js';
 // The count caps (2 near, 4 wide) are kept for the enemies that take more than one blow; an enemy that one blow kills is left out of the caps
 // and weighed by the odds (`losingFight`) as before.
 const SWORD = { name: 'iron_sword', type: 20, count: 1 };
-const cube = (id: number, x: number, z: number, health: number | undefined = 1) => ({ id, name: 'magma_cube', type: 'hostile', ...(health === undefined ? {} : { health }),
+const cube = (id: number, x: number, z: number, health: number | null = 1) => ({ id, name: 'magma_cube', type: 'hostile', ...(health === null ? {} : { health }),
   height: 0.5, width: 0.5, position: new Vec3(x, 64, z), metadata: [] as unknown[] });
 const zombie = (id: number, x: number, z: number) => ({ id, name: 'zombie', type: 'hostile', health: 20, height: 1.95, width: 0.6, position: new Vec3(x, 64, z), metadata: [] as unknown[] });
 
@@ -54,7 +54,7 @@ describe('small enemies that one blow kills are not held to the count of the rul
   });
 
   it('a cube whose health is not known is not counted as one that dies in one blow: the count holds', () => {
-    const read = engageRead(fixture([cube(10, 2.0, 0.5, undefined), cube(11, 2.2, 1.2, undefined), cube(12, 1.5, -0.4, undefined)]), undefined);
+    const read = engageRead(fixture([cube(10, 2.0, 0.5, null), cube(11, 2.2, 1.2, null), cube(12, 1.5, -0.4, null)]), undefined);
     expect(read).toMatchObject({ n4: 3, inRule: false });
     expect(read.why).toContain('4m内の敵が3体');
   });
