@@ -41,7 +41,7 @@ import { isPerched } from '../dragonParts.js';
 import { holeUnderCentreWords, magmaAtFootprint } from '../magmaFootprint.js';
 import { airPerchHint } from '../shaftDown.js';
 import { framesAround, FRAME_SEARCH_MAX } from '../huntFrameSearch.js';
-import { ROOF_KEEP, roofBlocksKeptFromGo } from '../huntEnderman.js';
+import { ROOF_KEEP, roofBlocksKeptFromGo, roofBlocksSpendableByGo } from '../huntEnderman.js';
 import { laidSneaking } from './placeFaces.js';
 import { crossByBoat } from '../boatCrossing.js';
 import { goByLongRoute, type LongRouteResult } from '../longRouteGo.js';
@@ -1581,7 +1581,7 @@ function planOptionsFor(bot: any, args: GoArgs, left: { dig: number; place: numb
   return {
     diggable: name => rule.names.has(name) && toolFor(name),
     maxDig: Math.max(0, left.dig),
-    placeBlocks: Math.min(Math.max(0, left.place), held.reduce((sum, name) => sum + inventoryCount(bot, name), 0)),
+    placeBlocks: Math.min(Math.max(0, left.place), held.reduce((sum, name) => sum + inventoryCount(bot, name), 0), roofBlocksSpendableByGo(nativeActionHost(bot), bot, held)),
     waterOk: args.waterOk === true,
     range: args.range ?? GO_DEFAULTS.range,
     maxDrop: planDropOf(bot, args),
@@ -1606,7 +1606,7 @@ function followHandsOf(ctx: StepContext, args: GoArgs, deadline: number, before?
   const place = placeNamesOf(bot, args.canPlace);
   const keptForRoof = roofBlocksKeptFromGo(nativeActionHost(bot), bot, place.held);
   const layNames = place.held.filter(name => !keptForRoof.includes(name));
-  const layBlock = (): string | null => layNames.find(name => inventoryCount(bot, name) > 0) ?? null;
+  const layBlock = (): string | null => roofBlocksSpendableByGo(nativeActionHost(bot), bot, layNames) <= 0 ? null : layNames.find(name => inventoryCount(bot, name) > 0) ?? null;
   const notes: WayNotes = { opened: [], leaves: 0 };
   const walkState: GoState = { steps: 0, dug: 0, placed: 0, redraws: 0, veto: null, refused: 0, exposed: new Map(), avoid: new Set(), dugCells: new Set(), laidCells: new Set() };
   const feetNow = (): Cell => feetCell(bot) ?? cells[0]!;
@@ -1815,6 +1815,12 @@ export async function goWalk(ctx: StepContext, args: GoArgs): Promise<StepOutcom
   if (keptForRoof.length) {
     place.held = place.held.filter(name => !keptForRoof.includes(name));
     place.refused.push(...keptForRoof.map(name => `${name}（屋根用に ${ROOF_KEEP} 個以下なので取っておく）`));
+  }
+  // The roof's blocks beyond ROOF_KEEP are spendable, the last ROOF_KEEP are not, in the middle of a go too: the cap is on the number laid, and the widening below stays under it.
+  const spendable = roofBlocksSpendableByGo(nativeActionHost(bot), bot, place.held);
+  if (place.held.length && spendable < limits.maxPlace) {
+    limits.maxPlace = Math.max(0, spendable);
+    place.refused.push(`屋根用に建築用ブロックを ${ROOF_KEEP} 個は取っておくので、この go で置けるのは ${limits.maxPlace} 個まで`);
   }
   // Run 62 (#21): no pickaxe and no block to climb with: no fall the body cannot climb back (a jump), the way it came first; the drop as asked is only for the stop's reason.
   const requestedDrop = limits.maxDrop;
@@ -2391,7 +2397,7 @@ export async function goWalk(ctx: StepContext, args: GoArgs): Promise<StepOutcom
     }
     const placeShort = state.placed + places - limits.maxPlace;
     if (complete && stretchOk && placeShort > 0) {
-      const by = stretchBy(placeShort, original.place, stretched.place);
+      const by = Math.min(stretchBy(placeShort, original.place, stretched.place), Math.max(0, spendable - limits.maxPlace));
       if (by > 0) { limits.maxPlace += by; stretched.place += by; blackBoxOf(host)?.note('limit_stretched', { kind: 'place', by, now: limits.maxPlace }); }
     }
     if (state.dug + digs > limits.maxDig) return { code: 'limit_dig', text: `この道は掘る所が ${digs} あり、上限 ${limits.maxDig} の残り ${Math.max(0, limits.maxDig - state.dug)} を超える${redoWith(digs + 2)}` };

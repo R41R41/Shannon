@@ -37,7 +37,7 @@ import { accountFight, GROUP_NEAR_M, moveTarget, moveToGroup, moveToSightOf, pea
 import { forgetAngry, rememberAngry } from '../huntAngryLeft.js';
 import { noteBodyStruck } from '../huntPearls.js';
 import { endermenWalkTo } from '../walkPocket.js';
-import { ENDERMAN_ANGRY_STRIKE_HEIGHTS, ENDERMAN_EYE, endermanAngry, endermanLine, endermanStrikePoint } from '../huntEnderman.js';
+import { ENDERMAN_ANGRY_STRIKE_HEIGHTS, ENDERMAN_EYE, endermanAngry, endermanLine, endermanStrikePoint, roofsLeftWords } from '../huntEnderman.js';
 import { hideoutsFrom } from '../huntCamp.js';
 import { scanLoadedBlocks } from '../loadedBlockScan.js';
 import { go } from './go.js';
@@ -840,6 +840,8 @@ async function fightWatched(ctx: StepContext, args: FightArgs): Promise<StepOutc
   tally.pearls = Math.max(0, pearlsHeld(bot) - pearls0);
   tally.waitedMs = waitedMs;
   if (goal) notes.push(goal);
+  // The roof material runs low (11/30, run 8a, eighth try: 9 short at 00:31, and the last 3 minutes had no roof): said only then, in plain words, first among the notes (a line is cut from its end).
+  if (hunt) { const low = roofsLeftWords(bot); if (low) notes.unshift(low); }
   // The numbers of the hunt, whole (kills, pearls got and carried, angered, blows, moves, seconds waited). With a pearl goal they come first: a line is cut at 160
   // characters from its end (actReport), and the head reads by them how far the hunt is. Without one they stay at the end, as before.
   const told = hunt && (want || kills.length || tally.moves || tally.blows) ? tally.words(want || undefined, pearlsHeld(bot)) : '';

@@ -361,7 +361,7 @@ export function roofBlocksHeld(bot: { inventory?: { items?: () => Array<{ name: 
  * camp, and with ROOF_KEEP or fewer roof blocks held, go does not lay roof blocks (it lays the others named, or says it kept them).
  */
 const ROOF_HUNT_RECENT_MS = 10 * 60_000;
-export const ROOF_KEEP = 10;
+export const ROOF_KEEP = 12;
 const roofHuntAt = new WeakMap<object, number>();
 export function noteRoofHunt(host: object, now = Date.now()): void { roofHuntAt.set(host, now); }
 /** The names of `names` that go keeps for the roof now (above), or none. */
@@ -370,6 +370,31 @@ export function roofBlocksKeptFromGo(host: object, bot: Parameters<typeof roofBl
   if (at === undefined || now - at > ROOF_HUNT_RECENT_MS) return [];
   if (roofBlocksHeld(bot).total > ROOF_KEEP) return [];
   return names.filter(name => ROOF_BLOCKS.includes(name));
+}
+/**
+ * How many of the blocks named (what go may lay) it may lay now without taking the roof's ROOF_KEEP: Infinity outside a roof hunt. The check above is made when a go begins, so a go that
+ * began with 16 roof blocks laid 14 and left 2 (11/30, run 8a, eighth try: the roof, which needs 11, could not be built for the last 3 minutes). Blocks that are not roof blocks are all spendable.
+ */
+export function roofBlocksSpendableByGo(host: object, bot: Parameters<typeof roofBlocksHeld>[0], names: readonly string[], now = Date.now()): number {
+  const at = roofHuntAt.get(host);
+  if (at === undefined || now - at > ROOF_HUNT_RECENT_MS) return Infinity;
+  const have = new Map<string, number>();
+  for (const item of bot.inventory?.items?.() ?? []) have.set(item.name, (have.get(item.name) ?? 0) + item.count);
+  let roof = 0, other = 0;
+  for (const name of new Set(names)) { const n = have.get(name) ?? 0; if (ROOF_BLOCKS.includes(name)) roof += n; else other += n; }
+  return other + Math.min(roof, Math.max(0, roofBlocksHeld(bot).total - ROOF_KEEP));
+}
+/** A roof takes about this many blocks (11/30, run 8a: 「屋根に建築用ブロックが 11 個要る」). */
+export const BLOCKS_PER_ROOF = 11;
+/** At most this many roofs left is told to the head. */
+export const ROOFS_LEFT_TOLD = 2;
+/** What the head is told of the roof material when it runs low: how many roofs the blocks held still build. Empty while there is plenty (more than ROOFS_LEFT_TOLD roofs). */
+export function roofsLeftWords(bot: Parameters<typeof roofBlocksHeld>[0]): string {
+  const held = roofBlocksHeld(bot).total, roofs = Math.floor(held / BLOCKS_PER_ROOF);
+  if (roofs > ROOFS_LEFT_TOLD) return '';
+  return roofs === 0
+    ? `屋根用のブロックは ${held} 個で、屋根を 1 回も建てられない（1 回に ${BLOCKS_PER_ROOF} 個ほど要る。橋や覆いに使わず、先に集める）`
+    : `屋根用のブロックは ${held} 個で、屋根はあと ${roofs} 回しか建てられない（1 回に ${BLOCKS_PER_ROOF} 個ほど要る。橋や覆いに使い切らない）`;
 }
 export function roofBlockFor(bot: { inventory?: { items?: () => Array<{ name: string; count: number }> } }, need: number): { name: string; count: number } | null {
   const have = new Map<string, number>();

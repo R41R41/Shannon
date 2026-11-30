@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Vec3 } from 'vec3';
 import { z } from 'zod';
 import { endermanRoofSites, netherrackNear, noteRoofLaid } from '../../src/services/minebot/utils/huntEndermanCamp.js';
-import { noteRoofHunt, roofBlockFor, roofBlocksHeld, roofBlocksKeptFromGo } from '../../src/services/minebot/utils/huntEnderman.js';
+import { noteRoofHunt, roofBlockFor, roofBlocksHeld, roofBlocksKeptFromGo, roofBlocksSpendableByGo, roofsLeftWords, ROOF_KEEP } from '../../src/services/minebot/utils/huntEnderman.js';
 import Probe, { runProbe } from '../../src/services/minebot/instantSkills/probe.js';
 
 // probe kind=roofsite (S6, 11/5): the roof sites ranked by the endermen whose eyes are seen from them. A wall to the east hides the one there from the body's own
@@ -166,6 +166,29 @@ describe('netherrackNear (h28: the kit cobblestone ran out and the shortage line
     expect(roofBlocksKeptFromGo(host, few, ['cobblestone', 'glass'], 2_000)).toEqual(['cobblestone']);
     expect(roofBlocksKeptFromGo(host, many, ['cobblestone'], 2_000)).toEqual([]);
     expect(roofBlocksKeptFromGo(host, few, ['cobblestone'], 1_000 + 11 * 60_000)).toEqual([]);
+  });
+  // 11/30 run 8a, eighth try: a go that began with 16 roof blocks laid 14 and left 2, and the roof (11 blocks) could not be built for the last 3 minutes.
+  it('lets go lay only what is over the roof's share, in the middle of a go too, and anything outside a roof hunt', () => {
+    const host = {};
+    const bag = (n: number) => ({ inventory: { items: () => [{ name: 'cobblestone', count: n }, { name: 'dirt', count: 3 }] } });
+    expect(roofBlocksSpendableByGo(host, bag(16), ['cobblestone'])).toBe(Infinity);
+    noteRoofHunt(host, 1_000);
+    expect(ROOF_KEEP).toBeGreaterThanOrEqual(11);
+    expect(roofBlocksSpendableByGo(host, bag(16), ['cobblestone'], 2_000)).toBe(16 - ROOF_KEEP);
+    expect(roofBlocksSpendableByGo(host, bag(16), ['cobblestone', 'dirt'], 2_000)).toBe(16 - ROOF_KEEP + 3);
+    expect(roofBlocksSpendableByGo(host, bag(5), ['cobblestone'], 2_000)).toBe(0);
+    expect(roofBlocksSpendableByGo(host, bag(30), ['cobblestone'], 2_000)).toBe(30 - ROOF_KEEP);
+    expect(roofBlocksSpendableByGo(host, bag(5), ['cobblestone'], 1_000 + 11 * 60_000)).toBe(Infinity);
+  });
+  it('tells the head how many roofs are left, in plain words, only when few', () => {
+    const bag = (n: number) => ({ inventory: { items: () => [{ name: 'cobblestone', count: n }] } });
+    expect(roofsLeftWords(bag(40))).toBe('');
+    expect(roofsLeftWords(bag(33))).toBe('');
+    expect(roofsLeftWords(bag(30))).toContain('あと 2 回しか建てられない');
+    expect(roofsLeftWords(bag(13))).toContain('屋根用のブロックは 13 個で、屋根はあと 1 回しか建てられない');
+    const none = roofsLeftWords(bag(2));
+    expect(none).toContain('1 回も建てられない');
+    expect(none).not.toMatch(/\d+\/\d+/u);
   });
   it('says none when only buried netherrack or none is near, and nothing when nothing is short', () => {
     expect(netherrackNear(body({}, []), 4)).toBe('。6m 内に掘れる netherrack は見えない');
