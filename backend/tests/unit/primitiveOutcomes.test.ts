@@ -207,8 +207,9 @@ describe('act: eat after the reflex ate (r43-reflex-ate-first), dig already and 
     const g = open({ at: [8, 64, 8] });
     // A plant the go may not stand on or dig is the floor of the place; under it the ground.
     g.set(14, 64, 8, 'short_grass');
-    // try1124b: a place 1 to 2 m from a cell one stands in (here the plant's own cell) is walked to (goSnapStand1124.test.ts), so the place that still stops at once is one with nothing near: 4 up in the air.
-    const result = await runAct(g.bot, hands([{ do: 'dig', at: [cell(12, 66, 8)] }, { do: 'go', to: cell(14, 69, 8), seconds: 30, canDig: ['stone'] }]));
+    // try1124b: a place 1 to 2 m from a cell one stands in (here the plant's own cell) is walked to (goSnapStand1124.test.ts), so the place that still stops at once is one with nothing near: 3 up in the air.
+    // (11/30: a place 4 or more up in the air is moved to the nearest cell one stands in, and walked to.)
+    const result = await runAct(g.bot, hands([{ do: 'dig', at: [cell(12, 66, 8)] }, { do: 'go', to: cell(14, 68, 8), seconds: 30, canDig: ['stone'] }]));
     const json = parse(result);
     expect(json.lines[0]).toMatchObject({ do: 'dig', goal: fx.expected.lines[0].goal, end: 'finished', motorOps: 0 });
     expect(json.lines[1]).toMatchObject({ do: 'go', goal: fx.expected.lines[1].goal, end: 'finished', code: 'no_floor', motorOps: 0 });
@@ -246,7 +247,7 @@ describe('go (r45-hold1-go-partial, r45-hold2-local-go-partial, r45-hold10-goal-
     expect(json.outcome).toMatchObject({ goal: 'partial', end: 'finished' });
   }, 40_000);
 
-  it('the search ran out of its time: partial, the distance from the end of the way to the place (searchEndM) is kept apart from the distance from where the body stopped (fromStopM)', async () => {
+  it('the search ran out of its time, and the standard search (handed the walk once, 11/30) finds no way either: partial, the distance from the end of the way to the place (searchEndM) is kept apart from the distance from where the body stopped (fromStopM)', async () => {
     const fx = fixture('r45-hold1-go-partial');
     const g = open({ at: [2, 64, 2] });
     // The go's own searches (their time limit is the marker 777 ms) answer "time out" with a way that ends 14 cells along; the pathfinder's executor is left as it is,
@@ -256,6 +257,9 @@ describe('go (r45-hold1-go-partial, r45-hold2-local-go-partial, r45-hold10-goal-
       if (options.timeout === 777) { yield { result: { status: 'timeout', path: [{ x: 14, y: 64, z: 14, hash: '14,64,14' }], visitedNodes: 6016 } }; return; }
       yield* real.call(this, movements, start, goal, options);
     };
+    // The standard search (the executor's own, for the place itself) has no way: it would walk this open ground.
+    const walk = g.bot.pathfinder.goto;
+    g.bot.pathfinder.goto = function (this: unknown, aim: any) { return aim?.isEnd?.(new Vec3(28, 64, 28)) ? Promise.reject(new Error('No path to the goal!')) : walk.call(this, aim); };
     // goWalk: the walk of the route search itself (go as a whole then tries the plan, which would walk this open ground).
     const outcome = await goWalk(stepContext(g.bot, undefined, 60), { goals: [cell(28, 64, 28)], seconds: 30, canDig: ['stone'], searchMs: 777 });
     expect(outcome).toMatchObject({ ok: false, reason: 'search_timeout' });

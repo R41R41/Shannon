@@ -32,8 +32,10 @@ const open = (name: string | null) => name !== null && OPEN.test(name);
  * 11/30 (fix1130-gofar, the Nether's near moves): a cell beside a hole costs `holeCost` (EDGE_COST unless the caller says otherwise); a cell beside lava below the feet and the frames' top keep their own costs. On the saved Nether world
  * (207 near moves of 8 to 30 m) the cost on every cell beside a hole made the search 1.9 times as large as before the edge costs, for 4.9 times the slowest tenth: the Nether's caverns are open at the side of most cells. The
  * caller passes EDGE_COST_HOLE_NETHER for a calm walk there. With a hostile within EDGE_FOE_M both kinds cost EDGE_COST_FOE, as before.
+ * 3 and not 2 (with the near weight of goSearchWeight): over the 205 moves the search is 1.03 of the nodes and 1.06 of the time it was before the edge costs (0.94 and 0.95 with 2, about 15 ms less a move), and the ways
+ * keep farther off: 269 cells beside a hole (577 before the edge costs, 355 with 2), 43 drops of 3 or more (49, 50), none beside lava (2, 2).
  */
-export const EDGE_COST_HOLE_NETHER = 2;
+export const EDGE_COST_HOLE_NETHER = 3;
 
 /** What a step that ends with its feet at (x, y, z) costs for the edge it is on (0 when it is on none). `foeNear`: a hostile is within EDGE_FOE_M of the cell. */
 export function edgeStepCost(read: Reader, x: number, y: number, z: number, foeNear: boolean, holeCost = EDGE_COST): number {

@@ -3,6 +3,7 @@ import { Vec3 } from 'vec3';
 import { describe, expect, it } from 'vitest';
 import { go, goProblem } from '../../src/services/minebot/utils/primitives/go.js';
 import { bigDropReadiness } from '../../src/services/minebot/utils/fallClutch.js';
+import { dragonHazards } from '../../src/services/minebot/utils/dragonDanger.js';
 import { FLOOR_CARRY_PRIORITY, FLOOR_CLUTCH_PRIORITY, FLOOR_EAT_PRIORITY, FLOOR_FLEE_PRIORITY, FLOOR_RETREAT_PRIORITY, FLOOR_SCOOP_PRIORITY } from '../../src/services/minebot/utils/floorReflexes.js';
 
 const bucket = { name: 'water_bucket', slot: 38, count: 1 };
@@ -48,6 +49,16 @@ describe('go with maxDrop above 10: for the End with the water-bucket clutch rea
     const outcome = await go({ bot } as any, target as any);
     expect(outcome.reason).toBe('drop_not_ready');
     expect(outcome.text).toContain('竜の火の玉');
+  });
+  it('a cloud still to come (a fireball that has just landed and gone from sight) does not refuse it', async () => {
+    const bot = body();
+    bot.registry = { entitiesByName: { area_effect_cloud: { metadataKeys: ['radius', 'particle'] } } };
+    bot.entities[77] = { id: 77, name: 'dragon_fireball', position: new Vec3(4.5, 115, 0.5), velocity: new Vec3(0, -0.5, 0), metadata: [] };
+    dragonHazards(bot);
+    delete bot.entities[77];
+    expect(dragonHazards(bot).some(hazard => hazard.kind === 'breath' && hazard.pending)).toBe(true);
+    const outcome = await go({ bot, deadline: Date.now() + 200, stop: new AbortController().signal } as any, { ...target, seconds: 5 } as any).catch(() => ({ ok: false, reason: 'threw', text: '' }));
+    expect(outcome.reason).not.toBe('drop_not_ready');
   });
   it('a plain go (maxDrop 10 or below) is not held by this check, in any dimension', async () => {
     const bot = body({ game: { dimension: 'minecraft:overworld' }, inventory: { items: () => [], slots: [] } });

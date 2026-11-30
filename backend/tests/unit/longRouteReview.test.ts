@@ -125,6 +125,24 @@ describe('what a trip says and does (M2, M3, L3, L4, L5, L6, L11)', () => {
     expect({ lines, at: bot.entity.position.x, next: next?.summary }).toMatchObject({ next: { resumed: true, end: 'arrived' } });
   });
 
+  it('a trip that was cut is gone on with only by a go for the same place within ten minutes: a near go to another place is the ordinary one, its act too, and leaves the trip as it is', async () => {
+    const { bot, ctxOf } = fakeWorld();
+    let calls = 0;
+    const cutting: LegWalk = async (cell, s) => { if (++calls === 3) throw new StepStopped('reflex'); return mover(bot)(cell, s); };
+    await expect(goByLongRoute(ctxOf(bot), { x: 404, z: 4 }, cutting, { emit: () => {} })).rejects.toBeInstanceOf(StepStopped);
+    const aside = { x: Math.floor(bot.entity.position.x) + 60, z: 4 };
+    expect(routeActMs([{ do: 'go', to: aside }], bot)).toBe(0);
+    expect(await goByLongRoute(ctxOf(bot), aside, mover(bot), { emit: () => {} })).toBeNull();
+    expect(carryOf(bot)).toBeDefined();
+    // 100 m are left of the trip: under what a trip is begun for, and still its own.
+    bot.entity.position.x = 304;
+    expect(routeActMs([{ do: 'go', to: { x: 404, z: 4 } }], bot)).toBe(FAR_ACT_MS);
+    expect(await goByLongRoute(ctxOf(bot), { x: 404, z: 4 }, mover(bot), { emit: () => {}, now: () => Date.now() + 11 * 60_000 })).toBeNull();
+    const result = await goByLongRoute(ctxOf(bot), { x: 404, z: 4 }, mover(bot), { emit: () => {} });
+    expect(result?.summary).toMatchObject({ resumed: true, end: 'arrived' });
+    expect(carryOf(bot)).toBeUndefined();
+  });
+
   it('an act with one far absolute go in it is given 300 s; a near one, a relative one and two places are not', () => {
     const { bot } = fakeWorld();
     expect(routeActMs([{ do: 'go', to: { x: 404, z: 4 } }], bot)).toBe(FAR_ACT_MS);

@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Vec3 } from 'vec3';
 import { makeHandsSim, type Ground, type HandsSim } from '../helpers/handsSim.js';
@@ -12,6 +13,7 @@ import { finishedVerdict } from '../../src/services/minebot/utils/handOutcome.js
 import { planTidy, slotsFor, type TidyStack } from '../../src/services/minebot/utils/tidyPlan.js';
 import { motorHosts } from '../../src/services/minebot/execution/motorHosts.js';
 import { leftDropsOf } from '../../src/services/minebot/execution/dropDanger.js';
+import { installHitRecord } from '../../src/services/minebot/utils/hitRecord.js';
 import { dropsOf, startDropWatch } from '../../src/services/minebot/utils/primitives/dropWatch.js';
 import { StepStopped, type StepContext } from '../../src/services/minebot/utils/primitives/common.js';
 
@@ -75,9 +77,19 @@ describe('item 1: the walk for drops is watched (pickup)', () => {
     expect(leftDropsOf(sim.bot)).toBeNull();
   }, 60_000);
 
-  it('health at the flee line: no walk at all, and the drop is told with its place', async () => {
+  it('health at the flee line with nobody about (no food left, no health coming back): the meat is picked up', async () => {
+    const sim = makeHandsSim(open, { start: [0.5, FLOOR, 0.5] });
+    dropAt(sim, 805, 'mutton', 6.5, 0.5);
+    sim.bot.health = 4;
+    const out = await drive(sim, pickup(ctxOf(sim), { radius: 12 }));
+    expect(out.value?.ok, out.value?.text).toBe(true);
+    expect(out.value?.text).toContain('mutton+1');
+  }, 60_000);
+
+  it('health at the flee line with an enemy near: no walk at all, and the drop is told with its place', async () => {
     const sim = makeHandsSim(open, { start: [0.5, FLOOR, 0.5] });
     dropAt(sim, 803, 'blaze_rod', 6.5, 0.5);
+    foe(sim, 32, 'zombie', 3.5, 6.5);
     sim.bot.health = 7;
     const out = await drive(sim, pickup(ctxOf(sim), { radius: 12 }));
     expect(out.value?.reason).toBe('danger');
@@ -99,6 +111,11 @@ describe('item 1: the walk for drops is watched (pickup)', () => {
   it('the watch by itself: it takes the goal away, lets go of the keys, and stop() leaves no timer', () => {
     const setGoal = vi.fn(), stop = vi.fn(), clearControlStates = vi.fn();
     const bot: any = { health: 6, entity: { position: new Vec3(0.5, 64, 0.5) }, entities: {}, registry: { entitiesByName: {} }, pathfinder: { setGoal, stop }, clearControlStates, game: { dimension: 'overworld' }, inventory: { items: () => [] } };
+    // Struck by a creature out of sight (an arrow): nobody is near, and the health is at the flee line.
+    const client = new EventEmitter();
+    bot.entity.id = 1; bot._client = client; bot.on = () => bot;
+    installHitRecord(bot);
+    client.emit('damage_event', { entityId: 1, sourceCauseId: 78, sourceDirectId: 0 });
     const timers = vi.getTimerCount();
     const watch = startDropWatch(bot, 20);
     expect(vi.getTimerCount()).toBe(timers + 1);

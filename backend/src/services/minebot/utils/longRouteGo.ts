@@ -15,7 +15,7 @@ import { coarseMapOf, type CoarseHandle } from './coarseMapBot.js';
 import { boatPaceOf, boatMakeSeconds } from './boatPlan.js';
 import { BOAT_REJOIN_M, boatFromWood, boatHeld, boatModMayBePresent, crossByBoat, floatingBoatNear, type CrossResult } from './boatCrossing.js';
 import { inOverworld } from './farLegs.js';
-import { RouteRun, routeLogLine, routeWords, type Carry, type RouteSummary } from './longRouteRun.js';
+import { carryFits, RouteRun, routeLogLine, routeWords, type Carry, type RouteSummary } from './longRouteRun.js';
 import type { StepContext, StepOutcome } from './primitives/common.js';
 
 const log = createLogger('Minebot:LongRoute');
@@ -65,7 +65,7 @@ export function boatSupply(bot: any): number {
 
 type Hand = { do?: unknown; to?: unknown; goals?: unknown } & Record<string, unknown>;
 /**
- * The time an act with a far go in it is given (ms), or 0: a go hand with one absolute place at least LONG_ROUTE_MIN_M from the body in the overworld. The act's deadline is the longer of this and
+ * The time an act with a far go in it is given (ms), or 0: a go hand with one absolute place at least LONG_ROUTE_MIN_M from the body in the overworld, or the place of a trip that was cut. The act's deadline is the longer of this and
  * what it has otherwise.
  */
 export function routeActMs(hands: readonly Hand[], bot: any): number {
@@ -76,7 +76,7 @@ export function routeActMs(hands: readonly Hand[], bot: any): number {
     const places = Array.isArray(hand.goals) ? hand.goals : [hand.to];
     const place = places.length === 1 ? places[0] as Record<string, unknown> | undefined : undefined;
     if (!place || typeof place.x !== 'number' || typeof place.z !== 'number' || ['front', 'right', 'up'].some(key => place[key] !== undefined)) continue;
-    if (Math.hypot(place.x - at.x, place.z - at.z) >= LONG_ROUTE_MIN_M || carried.has(nativeActionHost(bot))) return FAR_ACT_MS;
+    if (Math.hypot(place.x - at.x, place.z - at.z) >= LONG_ROUTE_MIN_M || carryFits(carryOf(bot), { x: place.x, z: place.z }, Date.now())) return FAR_ACT_MS;
   }
   return 0;
 }
@@ -86,14 +86,16 @@ export async function goByLongRoute(ctx: StepContext, goal: { x: number; y?: num
   const host = nativeActionHost(bot);
   const feet = bot.entity?.position as Pose | undefined;
   if (!feet || !inOverworld(bot) || typeof bot.world?.getColumns !== 'function') return null;
-  // A trip that was cut (the act's time, a reflex) goes on from where it is even when what is left is under the distance a trip is begun for.
-  if (Math.hypot(goal.x - feet.x, goal.z - feet.z) < LONG_ROUTE_MIN_M && !carried.has(host)) return null;
+  const now = deps.now ?? Date.now;
+  // A trip that was cut (the act's time, a reflex) goes on from where it is even when what is left is under the distance a trip is begun for: by a go for the same place only. A near go to
+  // another place meanwhile (a step aside, a drop) is the ordinary one, and leaves the trip as it is.
+  const kept = carried.get(host);
+  if (Math.hypot(goal.x - feet.x, goal.z - feet.z) < LONG_ROUTE_MIN_M && !carryFits(kept, goal, now())) return null;
   const handle = coarseMapOf(bot, deps.now);
   await settleMap(handle);
-  const now = deps.now ?? Date.now;
   const afloat = !!boatHeld(bot) || !!floatingBoatNear(bot, BOAT_REJOIN_M);
   const run = new RouteRun({ map: handle.map, now, params: { vBoat: boatPaceOf(bot), makeSec: boatSupply(bot), boatFromWater: afloat } });
-  const first = await run.begin({ x: feet.x, z: feet.z }, goal, carried.get(host));
+  const first = await run.begin({ x: feet.x, z: feet.z }, goal, kept);
   carried.delete(host);
   if ((!first.ok && first.legs.length === 0) || first.lengthM < 2 * CELL) return null;
   const here = (): { x: number; z: number } => { const p = bot.entity?.position ?? feet; return { x: p.x, z: p.z }; };

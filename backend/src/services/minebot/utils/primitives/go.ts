@@ -9,7 +9,7 @@ import { airborneGround, buriedSurface, BURIED_FAR_M, dipsBelowLine, dropsBelowG
 import { bodyReader, feetCell, type BlockReader, type Cell } from '../localMap.js';
 import { chooseTool, canHarvest, nearlyBroken, handDigForWay } from '../toolChoice.js';
 import { floorOf, installDoorRules, isDoorlike, isPortal, mapBlockOf, nodeCell, NO_ENTER, standable, standableBeside } from '../walkRules.js';
-import { clip } from '../actReport.js';
+import { clip, LINE_MAX } from '../actReport.js';
 import { BIG_DROP_MAX, BIG_DROP_PLAIN_MAX, bigDropReadiness } from '../fallClutch.js';
 import { dragonHazards } from '../dragonDanger.js';
 import { landingClearance } from '../dragonLandingZone.js';
@@ -32,7 +32,7 @@ import { harmfulWetFaces, routeFeetFor, sealedAt, sealWetFaces, wetFaces } from 
 import { installSprintSwim, surfaceSwimControls, swimControls, swimPulse } from './swim.js';
 import { waterExitWords } from './waterExit.js';
 import { stanchStream } from './stanch.js';
-import { cloudReaches, cloudsToAvoid, cloudZoneAtCell, lyingCloudZones } from '../dragonDanger.js';
+import { cloudReaches, cloudsToAvoid, cloudZoneAtCell, lyingCloudZones, pendingCloudZones } from '../dragonDanger.js';
 import { cloudZonesOf, setCloudZones } from '../cloudWay.js';
 import { perchClearance } from '../dragonApproach.js';
 import { dragonPhaseOf, endDragonOf, isEnd } from '../dragonState.js';
@@ -45,7 +45,7 @@ import { laidSneaking } from './placeFaces.js';
 import { crossByBoat } from '../boatCrossing.js';
 import { goByLongRoute, type LongRouteResult } from '../longRouteGo.js';
 import { dropsBelowLeg } from '../longRoute.js';
-import { equipToHandVerified } from '../equipVerified.js';
+import { holdForDig } from '../holdForDig.js';
 import { shoreControls } from '../shoreExit.js';
 import { searchWeight, weightedGoal } from '../goSearchWeight.js';
 import { lastNodeWithin, lastSteadyNode, stretchBy } from '../goBudget.js';
@@ -142,11 +142,11 @@ export function frameRoomLines(read: BlockReader, frame: { x: number; y: number;
   return lines;
 }
 
-/** What a go's arrival line may hold: the act keeps 160 of a done hand's line, its seconds (「（12.3秒）」) after it. */
+/** What a go's arrival line may hold, its seconds (「（12.3秒）」) after it: kept short, the act itself keeps LINE_MAX. A stop's line holds LINE_MAX (it was 160: 29 of the 56 lines cut in the 11/29 shoot were a go's, their way out the part cut). */
 const ARRIVED_LINE_MAX = 150;
 /**
  * A go's arrival line with the frames: alone, the frames' line as it was; with the room's lines (the head's stronghold rule reads 「枠の台の縁（立てる）」 there) the frames' line is said
- * short and each room line is added whole, its cells from the back giving way until it fits (the act's cut at 160 took the edge's cells in the middle of a number, and the lava always).
+ * short and each room line is added whole, its cells from the back giving way until it fits (the act's cut, at 160 then, took the edge's cells in the middle of a number, and the lava always).
  */
 export function arrivedWithFrames(base: string, bot: any): string {
   const sight = framesSight(bot);
@@ -218,7 +218,7 @@ export interface GoArgs {
   routeOk?: boolean;
   /** 11/30: the height under which a walk is going down a cave (a far route's leg sets it; a tip of the way lower than this is not the way). */
   floorY?: number;
-  /** 11/30: words go() puts before the line of this go's stop (the heights it filled in); the stop's line keeps its reason and hint within the 160 that are left. Internal. */
+  /** 11/30: words go() puts before the line of this go's stop (the heights it filled in); the stop's line keeps its reason and hint within what is left of LINE_MAX. Internal. */
   leadWords?: string;
 }
 
@@ -316,7 +316,7 @@ export function inVillageAt(bot: any, cell: Cell): boolean {
     && Math.hypot(entity.position.x - cell.x - 0.5, entity.position.y - cell.y, entity.position.z - cell.z - 0.5) <= VILLAGE_REACH);
 }
 
-// Short: the stop's line is 160 characters and the hint is what is cut first. The longer way is in the prep stage's words.
+// Short: the stop's line is at most LINE_MAX characters and the hint is what is cut first. The longer way is in the prep stage's words.
 const VILLAGE_OUTSIDE_HINT = '村の壁は go で掘らない。外 3〜4m へ go range=3 → dig 座標 takeOk（箱は chest takeAll）';
 /** Standing beside these hurts (a step into a cell next to one is not taken). */
 const BESIDE_HAZARD = new Set(['lava', 'magma_block', 'cactus', 'fire', 'soul_fire']);
@@ -1441,7 +1441,7 @@ export async function go(ctx: StepContext, input: Omit<GoArgs, 'goals'> & { goal
   const big = askedDrop > BIG_DROP_PLAIN_MAX;
   const health = ctx.bot.health ?? 20;
   if (big) {
-    const ready = bigDropReadiness(ctx.bot, () => dragonHazards(ctx.bot).length);
+    const ready = bigDropReadiness(ctx.bot, () => dragonHazards(ctx.bot));
     if (!ready.ok) {
       return stopped(ctx.bot, 'drop_not_ready', `${heights?.said ? `${heights.said}。` : ''}maxDrop ${askedDrop} で降りない。欠けた条件: ${ready.missing.join('・')}。降り方は 3 つ: 掘って降りる（canDig で縦に掘る）・足場を逆にたどる（来た道を戻る）・待つ（条件がそろうまで）。maxDrop ${BIG_DROP_PLAIN_MAX} 以下の go は今まで通り`, startedAt ?? undefined);
     }
@@ -1465,16 +1465,16 @@ export async function go(ctx: StepContext, input: Omit<GoArgs, 'goals'> & { goal
         return goOnce(ctx, { ...leg, range: 3, seconds, waterOk: true, floorY: cell.floorY ?? undefined });
       });
       if (far?.stopped) {
-        // The stop's own line stays first (the head reads "go 止まった <code>" at its start); where the trip was is added after it when the 160 of the line have room.
+        // The stop's own line stays first (the head reads "go 止まった <code>" at its start); where the trip was is added after it when the line has room (LINE_MAX).
         const where = `遠くへの道の途中（残り ${far.summary.remainingM}m）`;
-        return far.stopped.text.length + 1 + where.length <= 160 ? { ...far.stopped, text: `${far.stopped.text}。${where}` } : far.stopped;
+        return far.stopped.text.length + 1 + where.length <= LINE_MAX ? { ...far.stopped, text: `${far.stopped.text}。${where}` } : far.stopped;
       }
     }
     if (far && far.summary.reason === 'act_time') {
       // The act's time is spent: another go from here would only start a search it has no time to walk. The line says where it is and that the same go goes on from here.
       const here = feetCell(ctx.bot);
       const line = `go 止まった timeout: ${heights?.said ? `${heights.said}。` : ''}${far.text}`;
-      return { ok: false, reason: 'timeout', text: here && line.length + 1 + cellText(here).length <= 160 ? `${line} ${cellText(here)}` : line, ...(here ? { at: here } : {}) };
+      return { ok: false, reason: 'timeout', text: here && line.length + 1 + cellText(here).length <= LINE_MAX ? `${line} ${cellText(here)}` : line, ...(here ? { at: here } : {}) };
     }
     // 11/29: a long stretch of water on the way (the sea, a big lake) is rowed across in a boat by the server-side MOD; the walk below goes on from the far shore.
     // A line with no long water, no wood for a boat, or a server without the MOD: as before (the boat part says nothing, or one sentence). The far route does its own boat legs.
@@ -1487,14 +1487,14 @@ export async function go(ctx: StepContext, input: Omit<GoArgs, 'goals'> & { goal
   } finally { unhookSprintSwim(); }
   if (outcome.ok) noteRouteStops(ctx.bot, startedAt, outcome);
   // The heights filled in come first (the head reads the start of a line; a height 40 cells off was cut away at the end of a long stop's line). A stop's line keeps its reason and hint (the heights'
-  // words are given to it as `leadWords`); a far route that did not get there says so before a go that arrived, and after the words of a go that stopped, where the 160 of the line have room.
+  // words are given to it as `leadWords`); a far route that did not get there says so before a go that arrived, and after the words of a go that stopped, where the line has room (LINE_MAX).
   const rest = [takeSprintSwimWords(actionHost), takeFlowFloorWords(actionHost), said];
   let text: string;
   if (outcome.ok) {
     text = [heights?.said, far && !far.arrived ? far.text : '', outcome.text, far?.arrived ? far.text : '', boat?.said, ...rest].filter(Boolean).join('。');
   } else {
     text = [heights?.said, outcome.text].filter(Boolean).join('。');
-    for (const extra of [far?.text, boat?.said, ...rest]) if (extra && text.length + 1 + extra.length <= 160) text += `。${extra}`;
+    for (const extra of [far?.text, boat?.said, ...rest]) if (extra && text.length + 1 + extra.length <= LINE_MAX) text += `。${extra}`;
   }
   // A place given without a height that has none within reach is ended within a few metres across, at whatever height the body is: said, so "arrived" is read with it (the review).
   if (outcome.ok && heights?.goals.some(place => (place as AroundCell).around)) {
@@ -1728,7 +1728,7 @@ export async function goPlannedWith(ctx: StepContext, args: GoArgs, walk: GoWalk
     try { left = Math.round(Math.min(...goalCells.map(cell => distanceTo(bot, cell)))); } catch { /* unknown */ }
     const why = done.stopped === 'timeout' ? `${seconds} 秒の上限に着いた（行き先まで あと ${left}m）` : done.reason ?? done.stopped;
     const hint = done.stopped === 'timeout' ? 'seconds を増やすか、行き先を近くに' : done.stopped === 'unsafe' ? '安全な床へ離れてから、または別の道・行き先を' : '別の道を（降りると戻れない）';
-    const text = clip(`go 止まった ${code}: ${why}。${plannedWords(done)}。${hint}`, 160);
+    const text = clip(`go 止まった ${code}: ${why}。${plannedWords(done)}。${hint}`, LINE_MAX);
     return { ...stopped(bot, code, text, at ?? undefined), data: { work: { dug: before.dug + done.digs, placed: before.placed + done.places, steps: before.steps + done.steps, redraws: 0 } } };
   };
 
@@ -1752,7 +1752,7 @@ export async function goPlannedWith(ctx: StepContext, args: GoArgs, walk: GoWalk
       const probe = makePlan({ dig: PLAN_NEED_PROBE_DIG, place: left.place }, PLAN_MS);
       if (probe && probe.status === 'success' && probe.steps.length > 0 && probe.totals.dig > left.dig && probe.totals.place <= left.place) {
         const need = probe.totals.dig;
-        const text = clip(`go 止まった limit_dig: 計画の道は掘る所が ${need} あり、上限 ${maxDig} の残り ${Math.max(0, left.dig)} を超える${redoWith(need + 2)}`, 160);
+        const text = clip(`go 止まった limit_dig: 計画の道は掘る所が ${need} あり、上限 ${maxDig} の残り ${Math.max(0, left.dig)} を超える${redoWith(need + 2)}`, LINE_MAX);
         // 1113 N3: not the stop yet. The part the route search found is walked first (the partial walk, the relay); this line is what is said when nothing of that moves the body (see `late`).
         deferredLimit = { ...stopped(bot, 'limit_dig', text, feetCell(bot) ?? undefined), data: { work: { dug: at.dug, placed: at.placed, steps: 0, redraws: 0 } } };
         return { moved: false };
@@ -1885,8 +1885,8 @@ export async function goWalk(ctx: StepContext, args: GoArgs): Promise<StepOutcom
   const fail = (code: string, reason: string, hint: string): StepOutcome => {
     const at = feetCell(bot) ?? start;
     const head = `go 止まった ${code}: `;
-    // 11/30: what the go put before this line (the heights it filled in) takes its room of the 160 first, so the reason and the next thing to do are cut, not the line's start.
-    const cap = 160 - (args.leadWords ? args.leadWords.length + 1 : 0);
+    // 11/30: what the go put before this line (the heights it filled in) takes its room of the line first, so the reason and the next thing to do are cut, not the line's start.
+    const cap = LINE_MAX - (args.leadWords ? args.leadWords.length + 1 : 0);
     // S2 lab (a Nether walk of 244 m on 64 stones, 63 of them laid in the leg before): the stop said "not_loaded" while the real reason was the stones being gone.
     // When the go laid blocks and the pack holds none of the kinds it was given to lay, the stop says so (whatever else it says), so the head fetches more.
     const spent = place.held.length > 0 && state.placed > 0 && code !== 'limit_place' && code !== 'no_blocks' && place.held.every(name => inventoryCount(bot, name) === 0);
@@ -2157,7 +2157,6 @@ export async function goWalk(ctx: StepContext, args: GoArgs): Promise<StepOutcom
     // cell under the feet is one the body goes into (a dig down, a step down an aquifer's or a lake's wall): it is judged as the body standing in it, so a source
     // at its side is sealed in a tunnel or a shaft (run 7's flooded stairs) and a thin flow is let be (run 8's obsidian, dug by dig from above, keeps the feet as they are).
     // A failure here never stops the dig.
-    let sealedHere = false;
     if (counting && at) {
       try {
         const cell = { x: at.x, y: at.y, z: at.z };
@@ -2166,17 +2165,17 @@ export async function goWalk(ctx: StepContext, args: GoArgs): Promise<StepOutcom
           // The seal is the hand's own footing, not the route's: a block the server refuses here is told in the words, never counted as a refused place of the route.
           const wasCounting = counting;
           counting = false;
-          try { const out = await sealWetFaces(ctx, cell, feet); state.placed += out.sealed.length; wet.sealed += out.sealed.length; wet.left += out.left.length; sealedHere = out.sealed.length > 0; } finally { counting = wasCounting; }
+          try { const out = await sealWetFaces(ctx, cell, feet); state.placed += out.sealed.length; wet.sealed += out.sealed.length; wet.left += out.left.length; } finally { counting = wasCounting; }
         }
       } catch (error) { if (error instanceof StepStopped) throw error; }
     }
-    // 11/30 (q70: granite dug with dirt in hand, 7.5 s; 17 digs in the 11/29 shoot, 108 s): the seal laid a block into the hand, and the route executor's own pick of the tool was before it. The tool the router
-    // chose for this block (bestHarvestTool, the go's own cost choice) is taken back into the hand before the dig. The go has no tool of the head's to keep: the dig hands that take one do not come through here.
-    if (counting && at && sealedHere) {
+    // 11/30 (q70: granite dug with dirt in hand, 7.5 s; 17 digs in the 11/29 shoot, 108 s): what is in the hand is looked at right before every dig the route executor makes. A seal above lays a block into
+    // the hand after the executor picked its tool, and its own change of the hand is not checked (a failed one is thrown away). The pick is the go's own cost choice (bestHarvestTool); the change is made only
+    // when it pays (utils/holdForDig), and one that does not come never stops the dig. The go has no tool of the head's to keep: the dig hands that take one do not come through here.
+    if (counting && at) {
       try {
         const block = host.blockAt?.(new Vec3(at.x, at.y, at.z), false);
-        const tool = block ? host.pathfinder?.bestHarvestTool?.(block) : null;
-        if (tool) await equipToHandVerified(host, tool);
+        if (block) await holdForDig(host, block, { pick: found => host.pathfinder?.bestHarvestTool?.(found) ?? null });
       } catch (error) { if (error instanceof StepStopped) throw error; }
     }
     const digBegan = Date.now();
@@ -2206,7 +2205,7 @@ export async function goWalk(ctx: StepContext, args: GoArgs): Promise<StepOutcom
     const safeToDrawAgain = !!cell && cell.y >= feetY && bot.entity?.onGround !== false;
     if ((times >= GO_REFUSED_SAME_CELL || state.refused >= GO_REFUSED_PLACES || !safeToDrawAgain) && !state.veto) {
       const dug = lastDugKey ? `。直前に掘った (${lastDugKey})` : '';
-      // The facts of the place (the face, the overlap, the jump) are in the black box's refused_place note; the line keeps to the cell, the count and the way out (160 characters).
+      // The facts of the place (the face, the overlap, the jump) are in the black box's refused_place note; the line keeps to the cell, the count and the way out.
       state.veto = { code: 'stuck', text: `置いたブロックが世界に現れない（置きを断られた ${cell ? `${cellText(cell)} に ${times} 回` : `${state.refused} 回`}${dug}）`, hint: '別の道か canPlace の物を変える' };
       try { nav.setGoal?.(null); } catch { /* stopped below */ }
     } else if (!state.veto) {
@@ -2341,7 +2340,7 @@ export async function goWalk(ctx: StepContext, args: GoArgs): Promise<StepOutcom
   const toolKept = new Map<string, any>();
   const forgetTools = () => toolKept.clear();
   host.inventory?.on?.('updateSlot', forgetTools);
-  hostNav.bestHarvestTool = (block: any) => {
+  const goTool = hostNav.bestHarvestTool = (block: any) => {
     const key = String(block?.stateId ?? block?.type ?? block?.name);
     if (toolKept.has(key)) return toolKept.get(key);
     const tools = ((bot.inventory?.items?.() ?? []) as any[]);
@@ -2559,7 +2558,7 @@ export async function goWalk(ctx: StepContext, args: GoArgs): Promise<StepOutcom
     const shown = (map: Map<string, number>) => [...map.entries()].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([name, count]) => `${name}×${count}`).join('・');
     const ignored = rule.ignored.length ? `（無視した canDig: ${rule.ignored.slice(0, 3).join('・')}）` : '';
     const lifts: Array<[Relax, (found: Plan) => StepOutcome | Promise<StepOutcome | null>]> = [
-      ...(lyingCloudZones(bot).length || landingClearance(bot) || (endDragonOf(bot) && isPerched(dragonPhaseOf(bot, endDragonOf(bot)))) ? [[{ dragon: true }, () => fail('dead_end', '道の先が竜の息の雲・止まり木の接触か息の予告・降りてくる竜の翼や首が届く所の中で、避けると道が無い', '現在の phase・dragonBreath・approach を見て別の行き先か、別の側から')] as [Relax, (found: Plan) => StepOutcome]] : []),
+      ...(lyingCloudZones(bot).length || pendingCloudZones(bot).length || landingClearance(bot) || (endDragonOf(bot) && isPerched(dragonPhaseOf(bot, endDragonOf(bot)))) ? [[{ dragon: true }, () => fail('dead_end', '道の先が竜の息の雲・止まり木の接触か息の予告・降りてくる竜の翼や首が届く所の中で、避けると道が無い', '現在の phase・dragonBreath・approach を見て別の行き先か、別の側から')] as [Relax, (found: Plan) => StepOutcome]] : []),
       ...(stranded && requestedDrop > limits.maxDrop ? [[{ drops: true }, () => fail('no_return', `ツルハシもブロックも無いので、登って戻れない降り（${STRANDED_MAX_DROP + 1} 段以上）は取らない。この道は降りると戻れない`,
         '来た道で戻るか、ブロック（丸石・ネザーラック）かツルハシを手に入れてから')] as [Relax, (found: Plan) => StepOutcome]] : []),
       [{ hazards: true }, douseWay],
@@ -3113,7 +3112,7 @@ export async function goWalk(ctx: StepContext, args: GoArgs): Promise<StepOutcom
     if (host.dig === countingDig) host.dig = originalDig;
     if (host.placeBlock === countingPlace) host.placeBlock = originalPlace;
     bot.removeListener?.('path_reset', onReset);
-    hostNav.bestHarvestTool = previousTool;
+    if (hostNav.bestHarvestTool === goTool) hostNav.bestHarvestTool = previousTool;
     host.inventory?.removeListener?.('updateSlot', forgetTools);
     try { if (previousMovements) nav.setMovements(previousMovements); } catch { /* the profile stays */ }
     try { bot.setControlState?.('jump', false); bot.setControlState?.('sneak', false); } catch { /* released */ }

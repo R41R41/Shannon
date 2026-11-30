@@ -44,7 +44,7 @@ export function boatBreakEvenM(landDetourM: number | null, speeds: Partial<BoatS
   return Math.max(0, swimM, landM);
 }
 
-// ---- the rowed pace, learned. Seeded with the trial's 5.2 m/s counted as 3 trips; each leg rowed (40 m or more) moves it, at most 20 trips count.
+// ---- the rowed pace, learned. Seeded with the trial's 5.2 m/s counted as 3 trips; each leg rowed (LEARN_MIN_M or more) moves it, at most 20 trips count.
 const PRIOR_TRIPS = 3, MAX_TRIPS = 20;
 /** Only a leg about as long as the crossing's own (80 m) counts: a short one is mostly the wait for the MOD's answer and the turn, and would pull the pace down below the swim's, where no boat is planned and none could teach it back. */
 const LEARN_MIN_M = 70;

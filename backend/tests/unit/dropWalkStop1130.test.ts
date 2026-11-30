@@ -13,8 +13,10 @@ const { pickup } = await import('../../src/services/minebot/utils/primitives/pic
 const { mine } = await import('../../src/services/minebot/utils/primitives/mine.js');
 const { pickupUnsafe } = await import('../../src/services/minebot/utils/huntEndermanCamp.js');
 const { installHitRecord } = await import('../../src/services/minebot/utils/hitRecord.js');
+const { dropDangerWhy } = await import('../../src/services/minebot/execution/dropDanger.js');
 
 const FLOOR = 64;
+const zombie = (id: number, x: number, z: number) => ({ id, name: 'zombie', type: 'hostile', health: 20, height: 1.95, width: 0.6, position: new Vec3(x, FLOOR, z), velocity: new Vec3(0, 0, 0), metadata: [] as unknown[], isValid: true });
 /** A go that walks until it is told to stop (it never ends by itself). */
 const endlessGo = (began: () => void) => async (ctx: StepContext) => {
   began();
@@ -44,7 +46,7 @@ describe('the watch ends a go that walks for a drop', () => {
   it('pickup: the body is struck low while go digs to the drop: the go ends, the drop is told, and no timer is left', async () => {
     const sim = scene(), timers = vi.getTimerCount();
     let beganAt = 0;
-    goMock.mockImplementation(endlessGo(() => { beganAt = Date.now(); sim.bot.health = 6; }));
+    goMock.mockImplementation(endlessGo(() => { beganAt = Date.now(); sim.bot.entities[31] = zombie(31, 4.5, 4.5); sim.bot.health = 6; }));
     const out = await drive(sim, pickup({ bot: sim.bot, stop: new AbortController().signal, deadline: Date.now() + 120_000, facing: 'east', base: { x: 0, y: FLOOR, z: 0 } }, { ids: [921] }));
     expect(goMock).toHaveBeenCalledTimes(1);
     expect(out.error).toBeUndefined();
@@ -85,7 +87,7 @@ describe('the watch ends mine\'s walk into the rock for a drop', () => {
           g.drop('raw_iron', 1, new Vec3(12, 66, 8));
         }
       };
-      goMock.mockImplementation(endlessGo(() => { g.bot.health = 6; }));
+      goMock.mockImplementation(endlessGo(() => { (g.bot.entities as any)[31] = zombie(31, 8.5, 12.5); g.bot.health = 6; }));
       const out = await mine(stepContext(g.bot, undefined, 60), { block: 'iron_ore', at: [{ x: 11, y: 65, z: 8 }], count: 1, seconds: 50 });
       expect(goMock).toHaveBeenCalledTimes(1);
       expect(out.reason, out.text).toBe('danger');
@@ -127,5 +129,14 @@ describe('the hunt\'s walk out for a pearl: a creature\'s blow sends it back und
     gone.struck(77, 16);                                                          // an arrow whose shooter is out of sight
     expect(pickupUnsafe(gone.bot, 20, null, 12, since)).toBe('姿の見えない相手 に打たれた（体力 16.0）');
     expect(pickupUnsafe(Object.assign(body().bot, { health: 11 }), 20, null, 12, since)).toContain('12 未満');
+  });
+  it('any pick-up: low health is a reason with a blow just taken, not with a fall or with nothing about', () => {
+    const shot = body();
+    shot.struck(77, 6);
+    expect(dropDangerWhy(shot.bot, 20)).toMatch(/以下で、打たれたばかり/u);
+    const fell = body();
+    fell.struck(null, 6);
+    expect(dropDangerWhy(fell.bot, 20)).toBeNull();
+    expect(dropDangerWhy(Object.assign(body().bot, { health: 4 }), 20)).toBeNull();
   });
 });

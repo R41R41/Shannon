@@ -113,7 +113,8 @@ describe('A2: a walk for drops is let go of when it costs health (death 1: 2.8 s
     expect(dropDangerWhy(body({ health: 16.3, items: [IRON_SWORD] }), 20)).toBeNull();                       // a point (or three) lost, nobody near
     expect(dropDangerWhy(body({ health: 14, items: [IRON_SWORD], mobs: [zombie(2, new Vec3(5, 64, 0.5))] }), 14)).toBeNull();   // one zombie, beatable: the pearl is picked up
     expect(dropDangerWhy(body({ health: 20, items: [IRON_SWORD], mobs: [zombie(2, new Vec3(30, 64, 0.5))] }), 20)).toBeNull();
-    expect(dropDangerWhy(body({ health: 8, items: [IRON_SWORD] }), 20)).toMatch(/逃げ始める線/u);
+    expect(dropDangerWhy(body({ health: 8, items: [IRON_SWORD], mobs: [zombie(2, new Vec3(5, 64, 0.5))] }), 20)).toMatch(/逃げ始める線（\d+）以下で、敵が 1 体近い/u);
+    expect(dropDangerWhy(body({ health: 4, items: [IRON_SWORD] }), 20)).toBeNull();                          // low with nobody about: the meat that gives the health back is picked up
     // The 11/29 scene: three piglins and a brute near the drops of an enderman: let go.
     const crowd = body({ health: 20, items: [IRON_SWORD], mobs: [piglin(2, new Vec3(5, 64, 0.5)), piglin(3, new Vec3(6, 64, 1.5)), piglin(4, new Vec3(6, 64, -0.5)), creature(5, 'piglin_brute', new Vec3(7, 64, 0.5))] });
     expect(dropDangerWhy(crowd, 20)).toMatch(/勝てない/u);

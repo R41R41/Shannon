@@ -51,6 +51,9 @@ export interface RouteSummary {
 }
 
 const goalKey = (goal: { x: number; z: number }) => `${Math.floor(goal.x / 16)},${Math.floor(goal.z / 16)}`;
+/** Whether the trip kept in `carry` is the one a go to `goal` goes on with: the same place (its 16 m square), cut within CARRY_MS. */
+export const carryFits = (carry: Carry | null | undefined, goal: { x: number; z: number }, now: number): carry is Carry =>
+  !!carry && carry.goalCell === goalKey(goal) && now - carry.at < CARRY_MS;
 
 export class RouteRun {
   readonly map: CoarseMap;
@@ -88,7 +91,7 @@ export class RouteRun {
   async begin(from: { x: number; z: number }, goal: { x: number; z: number; y?: number | null }, carry?: Carry | null): Promise<RoutePlan> {
     this.goal = { x: goal.x, z: goal.z, y: typeof goal.y === 'number' ? goal.y : null };
     this.startedAt = this.now();
-    if (carry && carry.goalCell === goalKey(goal) && this.startedAt - carry.at < CARRY_MS) {
+    if (carryFits(carry, goal, this.startedAt)) {
       this.resumed = true;
       this.penalty = new Map(carry.penalty); this.legFails = new Map(carry.legFails); this.fails = carry.fails; this.replans = carry.replans;
       this.boatOff = carry.boatOff; this.usedBefore = carry.usedSec; this.budgetSec = carry.budgetSec; this.predictedSec = carry.predictedSec;

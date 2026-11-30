@@ -3,8 +3,8 @@ import { StepStopped, type StepContext } from './common.js';
 
 /**
  * The watch over a walk for drops (11/30, the 11/29 death by piglins: the walk to an enderman's drops took 2.8 s, three blows landed, and nothing moved the body).
- * Every 100 ms (and whenever asked) it reads execution/dropDanger's one rule: the health at or under the line the flee starts at, or enemies after the body that
- * cannot be beaten. Nothing wider (one enemy that can be beaten, a point of health lost, a health merely under 15: the pearl or the rod is picked up). When the rule says
+ * Every 100 ms (and whenever asked) it reads execution/dropDanger's one rule: the health at or under the line the flee starts at with an enemy about, or enemies after
+ * the body that cannot be beaten. Nothing wider (one enemy that can be beaten, a point of health lost, low health with nobody about: the pearl, the rod or the meat is picked up). When the rule says
  * so it takes the goal away and lets go of the keys at once, so that the walk ends and the reflexes have the body. `stop()` ends the timer however the walk ended
  * (it returned, threw, or was aborted): callers put it in a `finally`.
  */

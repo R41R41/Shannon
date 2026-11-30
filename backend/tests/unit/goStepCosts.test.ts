@@ -25,11 +25,11 @@ describe('edgeStepCost', () => {
     expect(edgeStepCost(hole(3), 0, FLOOR, 0, false)).toBe(EDGE_COST);
     expect(edgeStepCost(hole(2), 0, FLOOR, 0, false)).toBe(0);
   });
-  it('a calm Nether walk pays EDGE_COST_HOLE_NETHER (2) for a hole beside, still EDGE_COST for lava below, and the dearer of the two when a cell has both; a hostile near makes both 12', () => {
+  it('a calm Nether walk pays EDGE_COST_HOLE_NETHER (3) for a hole beside, still EDGE_COST for lava below, and the dearer of the two when a cell has both; a hostile near makes both 12', () => {
     const hole: Ground = (x, y, z) => (x === 1 && z === 0 && y >= FLOOR - 3 ? 'air' : flat(x, y, z));
     const both: Ground = (x, y, z) => (x === -1 && z === 0 && y < FLOOR ? 'lava' : hole(x, y, z));
-    expect(EDGE_COST_HOLE_NETHER).toBe(2);
-    expect(edgeStepCost(hole, 0, FLOOR, 0, false, EDGE_COST_HOLE_NETHER)).toBe(2);
+    expect(EDGE_COST_HOLE_NETHER).toBe(3);
+    expect(edgeStepCost(hole, 0, FLOOR, 0, false, EDGE_COST_HOLE_NETHER)).toBe(3);
     expect(edgeStepCost(hole, 0, FLOOR, 0, false)).toBe(EDGE_COST);
     expect(edgeStepCost(hole, 0, FLOOR, 0, true, EDGE_COST_HOLE_NETHER)).toBe(EDGE_COST_FOE);
     const pool: Ground = (x, y, z) => (x === 1 && z === 0 && y < FLOOR ? 'lava' : flat(x, y, z));

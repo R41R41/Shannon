@@ -8,7 +8,7 @@ export const WEIGHT_FAR_M = 30;
 export const FAR_WEIGHT = 1.5;
 /**
  * 11/30 (fix1130-gofar): in the Nether a calm walk is searched with the same weight at any distance. The edge costs (goStepCosts) made the near searches there 1.9 times as large and the slowest tenth 4.9 times as slow;
- * with the hole cost at EDGE_COST_HOLE_NETHER and this weight they are 0.94 and 0.94 of what they were before the edge costs (207 moves of 8 to 30 m on the saved world; the go's report has the table).
+ * with the hole cost at EDGE_COST_HOLE_NETHER (3) and this weight they are 1.03 and 1.02 of what they were before the edge costs (207 moves of 8 to 30 m on the saved world; the go's report has the table).
  */
 export const NETHER_NEAR_WEIGHT = FAR_WEIGHT;
 
