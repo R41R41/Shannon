@@ -57,6 +57,14 @@ export function isRespawnAt(bot: unknown, at: { x: number; y: number; z: number 
 }
 
 /**
+ * What the map's line says of the bed at `at`: the note the body left it with, or (`own`: not a village's bed, which is there to be taken) that it is the respawn point, as a bed the head set and used
+ * has only the server's word. 11/30: the head counted every bed on the map as one to pick up, and the point goes with the bed.
+ */
+export function bedMapNote(bot: unknown, at: { x: number; y: number; z: number }, own: boolean): string | null {
+  return leftNoteAt(bot, at) ?? (own && isRespawnAt(bot, at) ? `${RESPAWN_NOTE}・拾わない` : null);
+}
+
+/**
  * The beds the body left that are no longer the respawn point (told as the one before it, or left to be carried), within `within` of `at`, nearest first. Never the bed at `at`
  * (the one just slept in), never one that is the point, and never a bed without a note of its own (somebody else's).
  */

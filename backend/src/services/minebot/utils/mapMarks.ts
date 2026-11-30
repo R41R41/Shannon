@@ -2,6 +2,7 @@ import { Vec3 } from 'vec3';
 import { scanLoadedBlocks, scanLoadedBlocksMany, type LoadedBlockHit, type LoadedBlockQuery } from './loadedBlockScan.js';
 import { bodyReader, feetCell, isOpenSymbol, relativeWords, symbolFor, type BlockReader, type Cell, type MapBlock } from './localMap.js';
 import { isAngry } from './hostileMobHints.js';
+import { bedMapNote } from './keptBeds.js';
 
 /**
  * The marks beside the map (design mb-llm-centric 2.2 and 2.6, and the owner's dragon list of 2026-10-21): what lies near but not
@@ -196,7 +197,7 @@ function computeMarks(bot: MarkBody, feet: Cell): Mark[] {
         };
       }
     }
-    if (kind === 'bed') note = hit.name;
+    if (kind === 'bed') note = [hit.name, bedMapNote(bot, cell, !villages(cell))].filter(Boolean).join('・');
     add(kind, cell, symbolFor({ name: hit.name }), `${villages(cell) && (kind === 'bed' || kind === 'chest' || kind === 'barrel') ? '村の' : ''}${LABEL[kind] ?? kind}`, note, 0);
   }
   // A source of water and of lava, the nearest of each (a bucket fills only at a source), with how many sources lie round it.

@@ -39,6 +39,24 @@ describe('the village marks', () => {
     expect(under).toBeDefined();
     expect(under).not.toContain('村の');
   });
+  it('a bed left as the respawn point says so on its line, and one the head set and used; a village bed slept in and any other bed do not (11/30)', () => {
+    const remembered = [
+      { position: { x: 3, y: 64, z: 2 }, keep: 'respawn', note: 'ゲート横に復活用・拾わない' }, { position: { x: -6, y: 64, z: 2 }, keep: 'respawn', note: 'リスポーン地点' }];
+    const linesOf = (landmarks: unknown[]) => {
+      const built = worldWith([[3, 64, 2, 'white_bed'], [-6, 64, 2, 'red_bed'], [0, 64, 12, 'blue_bed']]);
+      const body = Object.assign(bodyIn(built, new Vec3(0.5, 64, 0.5), landmarks) as object, { placeMemory: { recall: (kind?: string) => (kind === 'bed' ? remembered : []) } });
+      const lines = mapMarkLines(body as never, 1_000, true);
+      return (color: string) => lines.find(line => line.includes(`${color}_bed`)) ?? '';
+    };
+    const alone = linesOf([]);
+    expect(alone('white')).toMatch(/^B ベッド \(3,64,2\).*white_bed・ゲート横に復活用・拾わない/u);
+    expect(alone('red')).toMatch(/^B ベッド \(-6,64,2\).*red_bed・リスポーン地点・拾わない/u);
+    expect(alone('blue')).not.toContain('拾わない');
+    const inVillage = linesOf([village]);
+    expect(inVillage('red')).toContain('村のベッド');
+    expect(inVillage('red')).not.toContain('拾わない');
+    expect(inVillage('white')).toContain('ゲート横に復活用・拾わない');
+  });
   it('the two halves of one bed are one bed (three beds are three marks, not a bed and a half)', () => {
     const built = worldWith([[10, 64, 2, 'red_bed'], [11, 64, 2, 'red_bed'], [10, 64, 6, 'red_bed'], [11, 64, 6, 'red_bed'], [10, 64, 10, 'red_bed'], [11, 64, 10, 'red_bed']]);
     const lines = mapMarkLines(bodyIn(built, new Vec3(0.5, 64, 0.5), [village]), 1_000, true).filter(line => line.includes('red_bed'));

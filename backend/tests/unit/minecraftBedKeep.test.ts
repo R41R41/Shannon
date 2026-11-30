@@ -161,6 +161,8 @@ describe('bedKeep: the rule on its own', () => {
     expect(bedsInPack(pack(planks(6), wool(3)))).toEqual({ held: 0, craftable: false });
     expect(bedsInPack(pack(planks(7), wool(3)))).toEqual({ held: 0, craftable: true });
     expect(bedsInPack(pack(planks(2), { name: 'crafting_table', count: 1, type: 5 }, wool(3)))).toEqual({ held: 0, craftable: false });
+    // a mushroom's stem is no wood
+    expect(bedsInPack(pack({ name: 'mushroom_stem', count: 4, type: 6 }, wool(3)))).toEqual({ held: 0, craftable: false });
     // a table in the pack: 3 planks are enough
     expect(bedsInPack(pack(planks(3), { name: 'crafting_table', count: 1, type: 5 }, wool(3)))).toEqual({ held: 0, craftable: true });
     // a table standing near: 3 planks are enough; one that is not found is none

@@ -65,7 +65,7 @@ export function bedsInPack(bot: BedKeepBot): { held: number; craftable: boolean 
   const wool = new Map<string, number>();
   for (const item of items) if (/_wool$/u.test(item.name)) wool.set(item.name, (wool.get(item.name) ?? 0) + item.count);
   const planks = items.filter(item => /_planks$/u.test(item.name)).reduce((sum, item) => sum + item.count, 0)
-    + 4 * items.filter(item => /_(log|stem|hyphae|wood)$/u.test(item.name)).reduce((sum, item) => sum + item.count, 0);
+    + 4 * items.filter(item => /_(log|stem|hyphae|wood)$/u.test(item.name) && item.name !== 'mushroom_stem').reduce((sum, item) => sum + item.count, 0);
   if (!([...wool.values()].some(count => count >= 3))) return { held, craftable: false };
   // Looked for only when it can change the answer (the planks are enough with a table, not without one).
   if (planks < BED_PLANKS) return { held, craftable: false };
