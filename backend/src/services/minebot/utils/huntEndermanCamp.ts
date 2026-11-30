@@ -601,9 +601,15 @@ export class EndermanCamp {
     if (turned) this.observation.legsAt ??= now;
   }
 
+  /** Building, with not one cap laid and no standing roof to use (the plan has placements) and no temporary pillar up: there is no roof whose centre the body should stand at. */
+  private noRoofYet(): boolean { return this.phase === 'build' && this.laid === 0 && this.plan.placements.length > 0 && this.temporary.size === 0; }
+
   /** Rechecked by fight after turning, since the same target may teleport during the turn. */
   strikePoint(live: any): Vec3 | null {
-    if (!atRoofCentre(this.ctx.bot.entity.position, this.standing)) return null;
+    // 11/30 fix 8 (7th run, 21:28:21 to 27): `advance` hands a close angry enderman to the fight before any roof is laid, but the strike needed the roof's centre (±0.2 m): the body stood
+    // beside it, 0.4 to 1.7 m from the enderman that was hitting it, struck nothing for 6.45 s and gave the enderman up as "did not come". With no roof laid and none standing there is no centre to be at.
+    // The reach, the eye-contact and the legs' height tests (`endermanStrikePoint`) are as before; with a roof (laid or standing) the strike is from its centre as before.
+    if (!this.noRoofYet() && !atRoofCentre(this.ctx.bot.entity.position, this.standing)) return null;
     const angry = !!this.angeredAt || endermanAngry(this.ctx.bot.registry, live);
     return endermanStrikePoint(bodyReader(this.ctx.bot), this.ctx.bot.entity.position, live.position, angry ? ENDERMAN_ANGRY_STRIKE_HEIGHTS : undefined);
   }

@@ -1,7 +1,7 @@
 import { Vec3 } from 'vec3';
 import { createLogger } from '../../../utils/logger.js';
 import { actionLeaseStatus, actionSignal, activeActionCapabilities, cancelCapability, createMotorPort, delegateShield, executeAction, hasActiveSafetyLease, inheritedIdleShield, physicalActionBusy, physicalRoots, preemptLowerPriorityActions, reservationOf, safetyLeaseCapabilities } from '../execution/ActionExecution.js';
-import { armourWorn, closeInAdvised, headFightsKind, isHeadCombatActive, isHeadCombatRunning, isSkeletonKind } from './combatOwner.js';
+import { armourWorn, closeInAdvised, headFightsKind, headRunsKind, isHeadCombatActive, isHeadCombatRunning, isSkeletonKind, struckByKindLately } from './combatOwner.js';
 import { creeperLit } from './creeperFuse.js';
 import { dynamicFleeHealth } from './healthTrail.js';
 import { fightOdds } from '../combat/fightOdds.js';
@@ -1148,6 +1148,21 @@ const SIGHT_ONLY_NEAR_M = 6;
 const BOW_SHOOTERS = new Set(['skeleton', 'stray', 'bogged']);
 const outOfSightOfAShooter = (name: string, exposure: string, distance: number): boolean => exposure !== 'seen'
   && ((SIGHT_ONLY_SHOOTERS.has(name) && distance > SIGHT_ONLY_NEAR_M) || BOW_SHOOTERS.has(name));
+
+/**
+ * 11/30 fix 8: whether the reflexes that STRIKE BACK (the melee hand, the engagement rule) leave this kind to the head's fight. (1) A hand of the head that RUNS and names the kind: left (`headRunsKind`, not the
+ * grace of an ended one). (2) What the planner took on for a time (`engageFor`; the act `accept-threat`) above the flee's health: left, as before. (3) The same word put up by the fight hand as it ended
+ * (`afterHand`, which keeps the body from stepping off the rim between two hands): left, unless an enemy of that kind has struck the body in the last STRUCK_LATELY_MS; then the blow back is let through
+ * and the kind is added to `letThrough`, so the caller makes no step or wall for it.
+ */
+function strikeLeftToHead(bot: FloorBody, name: string, health: number, t: number, letThrough?: Set<string>): boolean {
+  if (headRunsKind(bot, name, t)) return true;
+  if (!(health > FLEE_HEALTH) || !engagedWithAny(bot, [name], { exceptAccepted: true })) return false;
+  if (engagedWithAny(bot, [name], { exceptAccepted: true, exceptAfterHand: true })) return true;
+  if (!struckByKindLately(bot, name, t)) return true;
+  letThrough?.add(name);
+  return false;
+}
 
 export function fleeThreat(bot: FloorBody, keeping = false): FleeThreat | null {
   const health = bot.health ?? 20, at = bot.entity?.position;
@@ -3419,7 +3434,8 @@ export function engageRead(bot: FloorBody, state: FloorState | undefined, t = Da
     if (distance > ENGAGE_WIDE_M || !engageHostile(bot, state, entity, t)) continue;
     const name = String(entity.name ?? '').toLowerCase();
     // The kinds the head's fight names are the head's: not counted among the enemies the rule weighs (a hunted enderman is not a reason for the body to judge the fight lost).
-    if (headFightsKind(bot, name)) continue;
+    // 11/30 fix 8: only while the hand RUNS (the grace of an ended hand does not hold the blow back, as in run 43).
+    if (headRunsKind(bot, name, t)) continue;
     if (NO_ENGAGE.has(name)) { boss ||= name; continue; }
     within.push({ entity, distance });
   }
@@ -3652,11 +3668,14 @@ export function installFloorReflexes(bot: FloorBody, config: FloorConfig = floor
   /** `take`, with the ledger told when it began and how it ended (done, cut off by a stronger reflex, or failed). */
   const takeNoted = (kind: ReflexKind, detail: string, capability: string, priority: number, timeoutMs: number, work: Work, metered?: BudgetKind, detailMax?: number) => {
     const handle = ledger.begin(kind, detail, detailMax), startedAt = now();
+    // 11/30 fix 8: a meal that failed says why in its ledger line (4th and 7th runs: failed after ~1.1 s and the line gave no reason). A report only; nothing else changes.
+    const because = (why: unknown) => { if (kind === 'eat') handle.detail = `${detail}（できなかった: ${String(why ?? '理由なし').replace(/\s+/gu, ' ').slice(0, 70)}）`.slice(0, 130); };
     return take(capability, priority, timeoutMs, work).then(result => {
       const outcome = result?.success ? 'done' : result?.failureType === 'interrupted' ? 'cut' : 'failed';
+      if (outcome === 'failed') because((result as { result?: unknown; failureType?: unknown } | undefined)?.result ?? (result as { failureType?: unknown } | undefined)?.failureType);
       ledger.end(handle, outcome); if (metered) budget?.end(metered, startedAt, outcome);
       return result;
-    }, error => { ledger.end(handle, 'failed'); if (metered) budget?.end(metered, startedAt, 'failed'); throw error; });
+    }, error => { because((error as Error)?.message ?? error); ledger.end(handle, 'failed'); if (metered) budget?.end(metered, startedAt, 'failed'); throw error; });
   };
   /** The retry after a failed meal or armour change: the budget's backoff, or (budget denied) the fixed three seconds as before. */
   const failed = () => { if (!budget) state.retryAt = Date.now() + RETRY_AFTER_MS; };
@@ -3851,8 +3870,11 @@ export function installFloorReflexes(bot: FloorBody, config: FloorConfig = floor
     const body = bot.entity; if (!body) return false;
     // The cheap looks first: an enemy within reach of a blow, then a rim or a hurt just now on a floor (the enemies' exposure is read after).
     // On the hunt's walk to a group nothing fights the endermen: an angry one (isThreat) that comes near is the rim's, as any other enemy (huntWalking).
+    // 11/30 fix 8: the blow back leaves a kind to the head only while a hand of it runs (not its 20 s grace), and past the hand's own `engageFor` when that kind has struck the body lately
+    // (`strikeLeftToHead`); `letThrough` is what was let through only so, for which no step or wall is made below (end1109p02), only the blow.
+    const letThrough = new Set<string>();
     const fought = (name: string) => !(name === 'enderman' && isHuntWalking(bot))
-      && (headFightsKind(bot, name) || (health > FLEE_HEALTH && engagedWithAny(bot, [name], { exceptAccepted: true })));
+      && strikeLeftToHead(bot, name, health, t, letThrough);
     let candidates: MeleeThreat[] = [];
     try { candidates = meleeCandidatesInRange(bot, MELEE_BARRIER_PREP_RANGE, fought); } catch { return false; }
     if (!candidates.length) return false;
@@ -3910,6 +3932,8 @@ export function installFloorReflexes(bot: FloorBody, config: FloorConfig = floor
     }
     if (!choice.hand) { told(`動ける手が無い（${choice.why}）`); return false; }
     const hand = choice.hand;
+    // 11/30 fix 8: an enemy let through only because it is striking the body is answered by a blow, not by a step back or a wall (end1109p02: the reflex stepped off the rim and walled the angry one out).
+    if (letThrough.size && hand.kind !== 'hit' && threats.every(threat => letThrough.has(String(threat.entity.name ?? '').toLowerCase()))) return false;
     const run = state.melee = episode ?? { since: t, hands: 0, lastEnd: t };
     if (hand.kind === 'hit') run.hits = (run.hits ?? 0) + 1; else run.hands++;
     // Continue contracts (4): the enemy this hand is after (the blow's own, else the nearest one), for a handover to an act for the same enemy.
@@ -3997,7 +4021,7 @@ export function installFloorReflexes(bot: FloorBody, config: FloorConfig = floor
       if (canRun) { outside(read.losing, true); return false; }
     }
     // A kind the planner is fighting by choice (a fight skill's engagement, not an act's accept) is left to that fight above the flee's health, as the melee hand does.
-    const planned = (name: string) => headFightsKind(bot, name) || (health > FLEE_HEALTH && engagedWithAny(bot, [name], { exceptAccepted: true }));
+    const planned = (name: string) => strikeLeftToHead(bot, name, health, t);
     // An enemy a hand just failed to get at (across a gap, in a pit, on a wall) is left alone until it comes in reach or closer: no lease, no cut of the act for it.
     const futile = state.engageFutile;
     if (futile?.size) for (const [id, seen] of futile) if (t - seen.at > ENGAGE_FUTILE_MS) futile.delete(id);

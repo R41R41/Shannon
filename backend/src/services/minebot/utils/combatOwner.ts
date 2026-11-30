@@ -191,6 +191,31 @@ export function headFightsKind(bot: object, name: string, now = Date.now()): boo
 }
 
 /**
+ * 11/30 fix 8 (7th run, 21:28:27 to 21:28:33): the enderman the hand had named struck the body for ~12 s and the melee reflex stood still, because `headFightsKind` also counts the
+ * 20 s grace of a hand that ENDED. The reflexes that STRIKE BACK (the melee hand, the engagement rule, its count) leave a kind to the head only while a hand of it RUNS: the same line as run 43
+ * (`isHeadCombatRunning`: a hand that ended does not hold the blow back). The flee, the wall and the cover keep `headFightsKind` (the grace holds them, end1109p02).
+ * The 11/30 meaning stays: a kind the running hand names is left out, an enemy of another kind is not.
+ */
+export function headRunsKind(bot: object, name: string, now = Date.now()): boolean {
+  if (!headCombatOwnerEnabled()) return false;
+  const body = bot as CombatBody;
+  if (typeof body.health === 'number' && body.health <= HEAD_COMBAT_YIELD_HEALTH) return false;
+  const lowered = String(name ?? '').toLowerCase();
+  return holdingMarks(body, now, true).some(mark => !isWholeFight(mark) && named(mark.kinds, lowered));
+}
+
+/** How lately an enemy of this kind must have struck the body for a blow back to be let through the hand's own hold (`engageFor`'s `afterHand`). */
+export const STRUCK_LATELY_MS = 3000;
+/** Whether an enemy of this kind struck the body within STRUCK_LATELY_MS (the server's damage record names the attacker's entity, so a creature of the kind that is not the one hitting does not count). */
+export function struckByKindLately(bot: object, name: string, now = Date.now()): boolean {
+  const lowered = String(name ?? '').toLowerCase();
+  try {
+    return recentHitsOf(nativeActionHost(bot)).some(hit => hit.attackerId !== null && String(hit.attackerType ?? '').toLowerCase().includes(lowered) && lowered !== ''
+      && Math.abs(now - Date.parse(hit.at)) <= STRUCK_LATELY_MS);
+  } catch { return false; }
+}
+
+/**
  * Whether the planner's fight holds the body now: a fight skill running, or begun in the last HEAD_COMBAT_GRACE_MS with its target
  * still alive and near. False at HEAD_COMBAT_YIELD_HEALTH or less, when the switch is off, and when a fight with named kinds only has an
  * enemy of another kind break in (see BREAK_IN_M).

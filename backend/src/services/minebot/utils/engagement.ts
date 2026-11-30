@@ -31,19 +31,23 @@ export function engagementOf(skillName: string, args: unknown[]): string[] | nul
   return named.split(',').map(name => name.trim()).filter(Boolean);
 }
 
-interface Engaging { engagements?: Array<{ kinds: string[]; until?: number; accept?: boolean }> }
+interface Engaging { engagements?: Array<{ kinds: string[]; until?: number; accept?: boolean; afterHand?: boolean }> }
 
 /**
  * A fight (or a stay among them) the planner chooses for a time, without a skill of its own running the whole
  * while: the walk up to a spawner through the blazes it means to deal with, say. It ends by itself. Returns
  * when it ends.
+ *
+ * `afterHand` (11/30, fix 8): the fight hand put this one up as it ended (primitives/fight.ts: the gap between two hands, end1109p02), not the planner
+ * (instantSkills/acceptThreat.ts). The reflexes that strike back tell the two apart (`engagedWithAny`'s `exceptAfterHand`): the planner's word keeps its
+ * meaning whole, the hand's keeps the retreat and the wall away but lets a blow back be struck at an enemy that is hitting the body.
  */
-export function engageFor(bot: object, kinds: string[], ms: number, now = Date.now()): number {
+export function engageFor(bot: object, kinds: string[], ms: number, now = Date.now(), options: { afterHand?: boolean } = {}): number {
   const list = ((bot as Engaging).engagements ??= []);
   const until = now + ms;
   // One of these at a time: a new one takes the place of the last.
   for (let index = list.length - 1; index >= 0; index--) if (list[index].until !== undefined) list.splice(index, 1);
-  list.push({ kinds: kinds.length ? kinds.map(kind => kind.toLowerCase()) : [ANY], until });
+  list.push({ kinds: kinds.length ? kinds.map(kind => kind.toLowerCase()) : [ANY], until, ...(options.afterHand ? { afterHand: true } : {}) });
   return until;
 }
 
@@ -53,7 +57,7 @@ export function timedEngagement(bot: object | null | undefined, now = Date.now()
   return entry ? { kinds: entry.kinds.map(kind => kind === ANY ? '敵対Mobすべて' : kind), secondsLeft: Math.max(0, Math.round((entry.until! - now) / 1000)) } : null;
 }
 
-function live(bot: object | null | undefined, now = Date.now()): Array<{ kinds: string[]; until?: number; accept?: boolean }> {
+function live(bot: object | null | undefined, now = Date.now()): Array<{ kinds: string[]; until?: number; accept?: boolean; afterHand?: boolean }> {
   const list = (bot as Engaging | null | undefined)?.engagements;
   if (!list?.length) return [];
   for (let index = list.length - 1; index >= 0; index--) if (list[index].until !== undefined && list[index].until! <= now) list.splice(index, 1);
@@ -80,11 +84,11 @@ export function isEngaged(bot: object | null | undefined): boolean {
 
 /**
  * Whether one of these kinds (or whatever is hostile) is being fought by choice now. `exceptAccepted`: leave out what an act merely accepts
- * (`beginEngagement`'s `accept`), as the body's own defence does.
+ * (`beginEngagement`'s `accept`), as the body's own defence does. `exceptAfterHand`: leave out what the fight hand put up as it ended (`engageFor`'s `afterHand`).
  */
-export function engagedWithAny(bot: object | null | undefined, kinds: Iterable<string>, options: { exceptAccepted?: boolean } = {}): boolean {
+export function engagedWithAny(bot: object | null | undefined, kinds: Iterable<string>, options: { exceptAccepted?: boolean; exceptAfterHand?: boolean } = {}): boolean {
   const names = [...kinds].map(kind => kind.toLowerCase());
-  return live(bot).some(entry => !(options.exceptAccepted && entry.accept)
+  return live(bot).some(entry => !(options.exceptAccepted && entry.accept) && !(options.exceptAfterHand && entry.afterHand)
     && (entry.kinds.includes(ANY) || entry.kinds.some(fought => names.some(name => name.includes(fought)))));
 }
 

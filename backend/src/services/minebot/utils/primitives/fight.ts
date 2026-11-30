@@ -16,6 +16,7 @@ import { creeperLit } from '../creeperFuse.js';
 import { bestBlade, fleeKeys, isThreat, reflexHeld, SWEEP_GUARD_M, SWEEP_RELEASE_M, sweepFreeWeapon, sweepStillThreatens, sweepWithout } from '../floorReflexes.js';
 import { huntThreat, THREAT_YIELD_MS, threatWords, waitOutThreat } from '../huntDanger.js';
 import { lifeOf } from '../life.js';
+import { recentHitsOf } from '../hitRecord.js';
 import { alreadyDead, cooldownMs, creatureIdOf } from './attack.js';
 import { deathLedgerOf } from '../deathLedger.js';
 import type { Progress } from '../../integration/commonFca/continueContract.js';
@@ -202,9 +203,26 @@ export function noteStuckAngry(bot: any, id: number, at: Cell, now = Date.now())
   seen.set(id, { at, until: now + STUCK_FORGET_MS, epoch: epochOf(bot) });
   rememberAngry(bot, id, now);
 }
+/** The blows of the last STRUCK_NEAR_MS count: an angry enderman that is at the body and has struck it is coming, whatever mark it has (11/30, fix 8). */
+const STRUCK_NEAR_MS = 5_000;
+/**
+ * 11/30 fix 8 (7th run, 21:28:27): #1331 was 3 m off and had struck the body for 6 s when the hand gave it up as "did not come"; the pick then left it out and went for one 53 m away,
+ * while the angry one went on hitting. An enderman within STUCK_FAR_M of the body that struck it in the last STRUCK_NEAR_MS is not one that stands off: it is no stuck mark's matter
+ * (not marked, and a mark it already has does not count). One that is 6 m off, in a pit or behind a wall does not strike, so it keeps its mark as before.
+ */
+function strikingTheBody(bot: any, entity: any, now = Date.now()): boolean {
+  try {
+    const me = bot.entity?.position, p = entity?.position;
+    if (!me || !p || typeof entity.id !== 'number' || p.distanceTo(me) > STUCK_FAR_M) return false;
+    return recentHitsOf(nativeActionHost(bot)).some(hit => hit.attackerId === entity.id && Math.abs(now - Date.parse(hit.at)) <= STRUCK_NEAR_MS);
+  } catch { return false; }
+}
+/** An enderman the walk to a group stopped for, angry and coming: its "did not arrive" mark is taken off before the hand is named on it (if it cannot be struck in BLIND_MS, the mark is put again). */
+export function forgetStuckAngry(bot: any, id: number): void { stuckAngry.get(nativeActionHost(bot))?.delete(id); }
 function stuckWhere(bot: any, entity: any, now = Date.now()): Cell | null {
   const stuck = stuckAngry.get(nativeActionHost(bot))?.get(entity.id);
   if (!stuck || now > stuck.until || stuck.epoch !== epochOf(bot)) return null;
+  if (strikingTheBody(bot, entity, now)) return null;
   const p = entity.position;
   if (Math.hypot(p.x - stuck.at.x - 0.5, p.y - stuck.at.y, p.z - stuck.at.z - 0.5) <= STUCK_NEAR_M) return stuck.at;
   // end1109p05: #619, angry 6-7 below the roof, followed underneath from roof to roof (more than STUCK_NEAR_M from where it stuck) and was picked
@@ -748,6 +766,8 @@ async function fightWatched(ctx: StepContext, args: FightArgs): Promise<StepOutc
           if (off.words) notes.push(off.words);
           if (Number(bot.health ?? 20) < pickupHp) notes.push(`体力 ${Math.round(Number(bot.health ?? 0) * 10) / 10} が下限 ${pickupHp} 未満なので、来た怒った相手とは戦い始めない`);
           else if (!ctx.stop?.aborted && Date.now() < endAt - WATCH_LEFT_MS) {
+            // 11/30 fix 8: the walk was stopped because this one comes (or is within 4 m), so an old "did not arrive" mark of it is off for this call; unfinished in BLIND_MS, it is put on again.
+            forgetStuckAngry(bot, moved.angry.id);
             out = await once({ ...args, target: moved.angry.id, longSeconds: true, seconds: Math.max(5, Math.min(ANGRY_COMES_FIGHT_S, Math.ceil((endAt - Date.now()) / 1000))) });
             resumeOnce = false; rounds++;
             continue;
@@ -1287,6 +1307,13 @@ async function fightOnce(ctx: StepContext, args: FightArgs): Promise<StepOutcome
    * with the hunt after it (goResume). Still there after the wait: the hand ends with `danger`, naming the creature, how far and its number.
    */
   let threatSince = started, gaveUp = false;
+  // 11/30 fix 8: set when this hand put the "did not arrive" mark on its target (`noteStuckAngry`): an enderman given up so is not kept engaged for the next hand (below).
+  let markedStuck = false;
+  const noteStuck = (id: number, at: Cell, when: number): void => {
+    // 11/30 fix 8: one within reach that has struck the body is not marked (it is remembered as angry and left, as the rim's walk reads it): it is coming, the next pick may take it.
+    if (strikingTheBody(bot, bot.entities?.[id], when)) { rememberAngry(bot, id, when); return; }
+    markedStuck = true; noteStuckAngry(bot, id, at, when);
+  };
   const standAside = async (why: string): Promise<StepOutcome | null> => {
     unfollow(); releaseKeys(); endermanCamp?.release();
     endOwner(); dropEndedMarks(host);
@@ -1473,7 +1500,7 @@ async function fightOnce(ctx: StepContext, args: FightArgs): Promise<StepOutcome
           const gap = r1(boxDistance({ x: last[0], y: last[1], z: last[2] }, live));
           ending = `・最後は ${gap}m${ender ? (endermanAngry(bot.registry, live) ? '・怒っている' : '・怒っていない') : ''}`;
           // An angry one that never came within a blow all the fight long is one stuck where it stands: not picked again for a while (end1108h30, #637 at 6 m).
-          if (ender && endermanCamp && angryStandsOff(gap, standoffBelow(lastLandedAt, now, Math.floor(bot.entity.position.y) - lastAt.y)) && endermanAngry(bot.registry, live)) noteStuckAngry(bot, target.id, lastAt, now);
+          if (ender && endermanCamp && angryStandsOff(gap, standoffBelow(lastLandedAt, now, Math.floor(bot.entity.position.y) - lastAt.y)) && endermanAngry(bot.registry, live)) noteStuck(target.id, lastAt, now);
           // end1109p06: 11 such stops, all 0 blows, the body on a one-wide bridge (落差 9〜11) and the angry one 4〜5 below; its teleports kept the
           // did-not-arrive check above from firing, and this line said only the time, so the head rebuilt the roof on the high ground 11 times and spent
           // the 128 cobblestone. Why it did not come, and the way on, lead (the same words as enderman_did_not_arrive).
@@ -1511,7 +1538,7 @@ async function fightOnce(ctx: StepContext, args: FightArgs): Promise<StepOutcome
         if (measure < angryBest - 1) { angryBest = measure; angryBestAt = now; }
         if (now - angryBestAt >= ANGRY_STUCK_MS) {
           unfollow(); releaseKeys();
-          noteStuckAngry(bot, target.id, lastAt, now);
+          noteStuck(target.id, lastAt, now);
           // end1109p05: 15 such stops, all #619 6-9 below; the line was cut at 160 before its way on (「相手と同じ高さの地面に屋…」) and the head moved
           // the roof along the high ground nine times. The way on leads; why it did not come is the root cause (kept whole, CAUSE_MAX).
           const below = belowNow;
@@ -1617,7 +1644,7 @@ async function fightOnce(ctx: StepContext, args: FightArgs): Promise<StepOutcome
               // "a wall" for the head to call again (11/29: #1852 angry in a hole 4 below at 4.3 m, the same hand four times). It is passed over by
               // the kind's pick while it stays there (noteStuckAngry), and the watch takes another one (one in sight, or one a short walk out sees).
               if (endermanAngry(bot.registry, live)) {
-                noteStuckAngry(bot, target.id, lastAt, now);
+                noteStuck(target.id, lastAt, now);
                 const down = Math.floor(bot.entity.position.y + 1e-3) - lastAt.y;
                 const words = down >= 1 ? `は穴の下で上がってこない。この屋根からは打てない（足元より ${down} 下・${r1(box)}m）` : `は脚を打てる所に来ない。この屋根からは打てない（脚の前に壁・${r1(box)}m）`;
                 return fail('enderman_did_not_arrive', `${words}。${down >= STUCK_BELOW ? lowSiteWords(bot, lastAt.y, lastAt) : ''}別の個体を fight target=enderman で呼ぶ（穴の縁は掘らず、相手の横へ降りない）`, lastAt,
@@ -1770,10 +1797,12 @@ async function fightOnce(ctx: StepContext, args: FightArgs): Promise<StepOutcome
     endEngagement();
     // end1109p02: in the gap between two fight acts the floor-melee reflex stepped back from the rim and walled the still-angry target out with a block.
     // An angry enderman kept near stays the planner's own fight a little longer (the reflex leaves it alone; under FLEE_HEALTH it does not).
-    if (ender && !gaveUp) {
+    // 11/30 fix 8: the word is marked as the hand's (`afterHand`): the melee reflex still strikes back at one that hits the body (7th run: ~12 s struck and no blow), and still makes no step or wall for it.
+    // And not for one this hand gave up on ("did not arrive"): it is not coming, so there is nothing to keep the reflex from.
+    if (ender && !gaveUp && !markedStuck) {
       try {
         const left = bot.entities?.[target.id];
-        if (left?.isValid !== false && left?.position && endermanAngry(bot.registry, left) && left.position.distanceTo(bot.entity.position) <= ENDER_KEEP_M) engageFor(host, ['enderman'], ENDER_KEEP_MS);
+        if (left?.isValid !== false && left?.position && endermanAngry(bot.registry, left) && left.position.distanceTo(bot.entity.position) <= ENDER_KEEP_M) engageFor(host, ['enderman'], ENDER_KEEP_MS, Date.now(), { afterHand: true });
       } catch { /* nothing kept */ }
     }
     endOwner();
