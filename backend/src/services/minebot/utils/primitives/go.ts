@@ -2910,7 +2910,7 @@ export async function goWalk(ctx: StepContext, args: GoArgs): Promise<StepOutcom
       }
       if (blocked && (blocked.reason === 'limit_dig' || blocked.reason === 'limit_place')) {
         // 11/30: the route the executor was given (even a part of one) went over a limit: the body walks as far as the limit reaches before the stop.
-        const veto = state.veto, nodes = lastRouteNodes;
+        const veto = state.veto as GoState['veto'], nodes = lastRouteNodes;   // set by the route watcher during the walk (the type check still reads the null of the leg's start)
         letGo(bot);
         const said = await walkWithinBudget(nodes);
         if (said && veto) { state.veto = { ...veto, text: `${said}${veto.text}` }; blocked = vetoed() ?? blocked; }

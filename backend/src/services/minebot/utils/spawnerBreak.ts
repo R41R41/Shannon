@@ -241,7 +241,7 @@ export function planStand(bot: Body, spawner: Cell, frames: Cell[]): { plan: Sta
   const best = candidates[0];
   const path: Cell[] = [];
   for (let k: string | null = key(best.cell.x, best.cell.y, best.cell.z); k;) {
-    const node = seen.get(k)!;
+    const node: { cell: Cell; from: string | null; steps: number } = seen.get(k)!;
     if (node.from) path.unshift(node.cell);
     k = node.from;
   }
