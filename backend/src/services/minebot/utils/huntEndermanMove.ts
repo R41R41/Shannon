@@ -7,7 +7,9 @@ import { BodyMap } from '../execution/motorHosts.js';
 import { densestGroup, HuntTally, MOVE_BELOW, MOVE_MAX_M, PICK_DY_MAX, pickable, STARE_RANGE_MAX } from './huntEndermanStare.js';
 import type { HuntThreat } from './huntDanger.js';
 import { setHuntWalking } from './huntWalking.js';
-import { besideLongFall } from './voidFooting.js';
+import { besideLongFall, footingAt } from './voidFooting.js';
+import { angryComing, angryLeft, type AngryOne } from './huntAngryLeft.js';
+import { walkStepsFrom } from './probeTools.js';
 import { inventoryCount, letGo, StepStopped, type StepContext } from './primitives/common.js';
 import { goWith, walkMovements, type GoOutcome } from './primitives/walk.js';
 import { countPocket, POCKET_WAY_OUT, pocketSizeWords } from './walkPocket.js';
@@ -88,19 +90,49 @@ const MOVE_LOITER_M = 6, MOVE_LOITER_MS = 15_000;
 const MOVE_EDGE_MS = 30_000, MOVE_EDGE_STOPS = 8, MOVE_EDGE_GAIN_M = 4;
 /** What a cell right beside a long fall or lava adds to this walk's cost (a step is 1): a way a cell or two farther in is taken, and the rim still is when there is no other way. */
 const RIM_STEP_COST = 4;
-function keepOffLongFalls(movements: any, bot: any): void {
-  const read = bodyReader(bot), kept = new Map<string, number>();
+/**
+ * While an angry enderman is left (huntAngryLeft) the walk does not step into a rim at all. Why: 11/30, run 8a, fourth and sixth tries: an angry one that stayed behind came to the
+ * body on the rim of a shaft with lava under it, and the body went over (a cost of 4 a cell had not kept the walk off it: a way round costs more than that over a long ground).
+ * The refusal is made on the list of moves, not in the step cost, because the route search's own check of a cost over 100 does not reach every move (mineflayer-pathfinder
+ * lib/movements.js): a step forward and a diagonal one add the cost of the cell they come to; a drop (getMoveDropDown), a way straight down, a climb and a parkour jump do not add
+ * the cost of the cell they land on. The list sees every move's end. Not refused: a move out of the cells round the place the body stands on when that is a rim (RIM_LEAVE_M), so that a
+ * body on a one-wide pillar, whose every next cell is a rim too, is not shut in: it may walk off through rim cells until it is RIM_LEAVE_M from where it began, and no farther.
+ * With no angry one left nothing is refused and the cost is as it was. `refused` counts the moves refused, for the words.
+ */
+const RIM_LEAVE_M = 3;
+export interface RimKeep { refused: number }
+export function keepOffLongFalls(movements: any, bot: any, refuse: () => boolean = () => false): RimKeep {
+  const read = bodyReader(bot), kept = new Map<string, number>(), keep: RimKeep = { refused: 0 };
+  const rimOf = (x: number, y: number, z: number): boolean => {
+    const key = `${x},${y},${z}`;
+    let cost = kept.get(key);
+    if (cost === undefined) {
+      try { cost = besideLongFall(read, x, y, z) ? RIM_STEP_COST : 0; } catch { cost = 0; }
+      kept.set(key, cost);
+    }
+    return cost > 0;
+  };
   movements.exclusionAreasStep = [...(movements.exclusionAreasStep ?? []), (block: any) => {
     const p = block?.position;
     if (!p) return 0;
-    const key = `${p.x},${p.y},${p.z}`;
-    let cost = kept.get(key);
-    if (cost === undefined) {
-      try { cost = besideLongFall(read, p.x, p.y, p.z) ? RIM_STEP_COST : 0; } catch { cost = 0; }
-      kept.set(key, cost);
-    }
-    return cost;
+    return rimOf(p.x, p.y, p.z) ? RIM_STEP_COST : 0;
   }];
+  if (typeof movements?.getNeighbors === 'function') {
+    const getNeighbors = movements.getNeighbors.bind(movements);
+    movements.getNeighbors = (node: any) => {
+      const moves = getNeighbors(node) as any[];
+      if (!moves.length || !refuse()) return moves;
+      const start = feetCell(bot);
+      const leaving = !!start && Math.abs(node.x - start.x) <= RIM_LEAVE_M && Math.abs(node.z - start.z) <= RIM_LEAVE_M && Math.abs(node.y - start.y) <= RIM_LEAVE_M && rimOf(start.x, start.y, start.z);
+      if (leaving) return moves;
+      return moves.filter(move => {
+        if (!rimOf(move.x, move.y, move.z)) return true;
+        keep.refused++;
+        return false;
+      });
+    };
+  }
+  return keep;
 }
 /**
  * How long, all in all, one walk to a group may spend counting the floor of the places its routes drop into (each count has POCKET_MAX_MS of its own), and how many times it
@@ -179,8 +211,8 @@ export function keepOutOfPockets(movements: any, bot: any, goal: { isEnd(node: a
   };
   return { said, check };
 }
-type WalkEnd = 'arrived' | 'time' | 'blocked' | 'loiter' | 'edge' | 'threat' | 'cut' | 'trapped';
-const endWords: Record<WalkEnd, string> = { arrived: '着いた', time: '歩く時間が終わった', blocked: '道が無いか行き詰まった', loiter: '同じ所から動けなかった', edge: '崖際で止められ続けた', threat: '危険で止めた', cut: '歩きが途中で切れた', trapped: '歩いて出られない所にいる' };
+type WalkEnd = 'arrived' | 'time' | 'blocked' | 'loiter' | 'edge' | 'threat' | 'cut' | 'trapped' | 'angry' | 'rim';
+const endWords: Record<WalkEnd, string> = { arrived: '着いた', time: '歩く時間が終わった', blocked: '道が無いか行き詰まった', loiter: '同じ所から動けなかった', edge: '崖際で止められ続けた', threat: '危険で止めた', cut: '歩きが途中で切れた', trapped: '歩いて出られない所にいる', angry: '怒った相手が来たので止めた', rim: '怒った相手が残っていて、縁の隣を通れなかった' };
 const noWayOf = (out: GoOutcome): boolean => out.search?.status === 'noPath' || /NoPath/iu.test(String((out.error as Error | null)?.message ?? out.error ?? ''));
 /** The edge guard's count of the stops it made (a body without it has none). */
 const edgeStops = (bot: any): number => Number(bot.edgeGuard?.stops ?? 0);
@@ -194,7 +226,7 @@ const edgeStops = (bot: any): number => Number(bot.edgeGuard?.stops ?? 0);
  * to blame, so none is marked and the hand does not walk to another group (the others are as far). The words say how big the pocket is and how a go gets out.
  * Already within 9 m with no enderman's eyes in sight (the hunt waited 8 s there, again and again: 8 such "walks" of 0 s on 11/30): steps to the nearest stand that sees one (moveToSightOf).
  */
-export async function moveToGroup(ctx: StepContext, group: { x: number; y: number; z: number; n: number; d: number }, options: { endAt?: number; watch?: () => HuntThreat | null } = {}): Promise<{ moved: boolean; words: string; threat?: HuntThreat; useless?: boolean; trapped?: boolean }> {
+export async function moveToGroup(ctx: StepContext, group: { x: number; y: number; z: number; n: number; d: number }, options: { endAt?: number; watch?: () => HuntThreat | null } = {}): Promise<{ moved: boolean; words: string; threat?: HuntThreat; useless?: boolean; trapped?: boolean; angry?: AngryOne; rimBlocked?: boolean }> {
   const bot = ctx.bot, navigator = bot.pathfinder, previous = navigator?.movements;
   if (!navigator || !bot.entity?.position) return { moved: false, words: '歩く道具が無い' };
   const stop = Math.min(options.endAt ?? Infinity, ctx.deadline);
@@ -210,11 +242,18 @@ export async function moveToGroup(ctx: StepContext, group: { x: number; y: numbe
   const flat = () => Math.hypot(bot.entity.position.x - group.x, bot.entity.position.z - group.z);
   const goal = new goals.GoalNear(Math.floor(group.x), Math.floor(group.y), Math.floor(group.z), 8);
   let pockets: ReturnType<typeof keepOutOfPockets> | null = null;
+  let rims: RimKeep | null = null;
+  // Angry endermen left (huntAngryLeft): the cells beside a long fall are not stepped into while one is (keepOffLongFalls), and one that comes stops the walk (until, below).
+  const angryAt = { at: 0, any: false };
+  const angryNow = (): boolean => { const t = Date.now(); if (t - angryAt.at >= 250) { angryAt.at = t; angryAt.any = angryLeft(bot, t).length > 0; } return angryAt.any; };
+  const approach = angryComing();
+  let comes: AngryOne | null = null, modeWas = false;
   setHuntWalking(bot, true);
   try {
     try {
       const movements = walkMovements(bot, true);
-      keepOffLongFalls(movements, bot);
+      modeWas = angryNow();
+      rims = keepOffLongFalls(movements, bot, angryNow);
       pockets = keepOutOfPockets(movements, bot, goal);
       // The walk's own drop is kept (three cells). It was 2 here, but the search counts a drop down to the floor BLOCK it lands on (see walkMovements), so this walk went down
       // one cell only: 30 of the first 40 walks of the third run 8a (11/30) ended on "no way". How many of those the drop alone cost is not known.
@@ -230,11 +269,21 @@ export async function moveToGroup(ctx: StepContext, group: { x: number; y: numbe
       let out: GoOutcome;
       try { out = await goWith(ctx, goal, Math.min(MOVE_LEG_MS, walkEnd - Date.now()), { opened: [], leaves: 0 }, {
         keepSearching: true,
+        // Every 150 ms: an angry one that comes stops the walk (the rim's own hand starts at 4 m, too late); one that appears (or goes) while the body walks changes the way the route is
+        // searched, and the route is searched again when one appears (the one in hand may pass a rim).
+        until: () => {
+          const now = angryNow();
+          if (now && !modeWas) { try { if (navigator.goal === undefined || navigator.goal === goal) navigator.setGoal(goal); } catch { /* the walk goes on as it was */ } }
+          modeWas = now;
+          comes = approach.check(bot);
+          return comes ? 'angry' : null;
+        },
         // The route the search gives (to the goal, or when it fails to the cell nearest it): its last drop that cannot be climbed back is counted; a closed pocket with no goal in it is
         // left out of the search and the search is asked again (on the next turn: this runs inside the pathfinder's own update; not if the leg has ended and the goal is another or none).
         onRoute: (route, status) => { if (status !== 'success' && pockets?.check(route)) queueMicrotask(() => { try { if (navigator.goal === undefined || navigator.goal === goal) navigator.setGoal(goal); } catch { /* the walk goes on as it was */ } }); },
       }); }
       catch (error) { if (error instanceof StepStopped) throw error; ended = 'cut'; break; }
+      if (out.ended === 'angry' && comes) { ended = 'angry'; break; }
       const said = `${out.search?.status ?? '道探しなし'}${out.stuck ? '（動けず）' : ''}`;
       legs.set(said, (legs.get(said) ?? 0) + 1);
       threat = options.watch?.() ?? null;
@@ -256,6 +305,11 @@ export async function moveToGroup(ctx: StepContext, group: { x: number; y: numbe
   const after = bot.entity.position.distanceTo({ x: group.x, y: bot.entity.position.y, z: group.z } as any);
   const where = feet ? `(${feet.x},${feet.y},${feet.z})` : '';
   const seconds = (Date.now() - began) / 1000;
+  if (ended === 'angry' && comes) {
+    const near = comes as AngryOne;
+    huntWalkEnd(endWords.angry, seconds, Math.round(before), Math.round(after), undefined, walkDetail(legs, Date.now() - circleAt, edgeStops(bot) - stopsBefore, `#${near.id} が ${Math.round(near.distance ?? 0)}m`));
+    return { moved: false, angry: near, words: `怒ったエンダーマン #${near.id} が ${Math.round(near.distance ?? 0)}m まで近づいたので、群れへ歩くのを止めた（${Math.round(before)}m→${Math.round(after)}m）` };
+  }
   if (threat) {
     huntWalkEnd(endWords[ended], seconds, Math.round(before), Math.round(after), undefined, walkDetail(legs, Date.now() - circleAt, edgeStops(bot) - stopsBefore, pocketDetail(pockets?.said ?? null)));
     return { moved: false, threat, words: `群れへ歩く途中で止めた（${Math.round(before)}m→${Math.round(after)}m）` };
@@ -274,23 +328,78 @@ export async function moveToGroup(ctx: StepContext, group: { x: number; y: numbe
     try { const found = countPocket(bodyReader(bot), [feet], { way: 'out' }); if (found.state === 'closed' && !found.some(cell => goal.isEnd(cell as any))) pocket = found; } catch { /* as if open */ }
   }
   if (pocket) ended = 'trapped';
+  // The walk went nowhere while an angry one was left and moves into rims were refused: the walk may have been kept from the only way (not known: the search was not run again without
+  // the refusal). Nothing is loosened for it and the group is not marked; the words say why.
+  const leftCount = angryLeft(bot).length;
+  const rimBlocked = !moved && !pocket && noWayOn && leftCount > 0 && (rims?.refused ?? 0) > 0;
+  if (rimBlocked) ended = 'rim';
   huntWalkEnd(endWords[ended], seconds, Math.round(before), Math.round(after), undefined, walkDetail(legs, Date.now() - circleAt, edgeStops(bot) - stopsBefore, [pocketDetail(pockets?.said ?? null), pocket ? `床 ${pocket.cells} マス` : ''].filter(Boolean).join('・')));
   // The group is left out only when the walk showed it is no use: no way to it (blocked, loiter, edge), a height the stare cannot use where the body came to it, or a
   // whole minute that brought it no nearer. A walk cut by the hand's own end or by an error, or still getting on when its time ran out, says nothing of the group.
   const wholeMinute = walkEnd - began >= MOVE_WALK_MS - 1_000;
-  const useless = !moved && !pocket && (noWayOn || (ended === 'arrived' && !level)
+  const useless = !moved && !pocket && !rimBlocked && (noWayOn || (ended === 'arrived' && !level)
     || (ended === 'time' && wholeMinute && before - after < 8));
   if (useless) markGroupFailed(bot, group);
   const metres = `${Math.round(before)}m→${Math.round(after)}m`, why = `理由: ${endWords[ended]}（${Math.round(seconds)} 秒）`;
   const later = useless ? '。この群れは 2 分ほど選び直さない' : '';
   // The reason leads (a line is cut from its end): where the body is, then how it gets out, then the walk.
-  const words = pocket ? `今いる所は、歩いて行ける床が${pocketSizeWords(pocket)}だけで、歩いてはここから出られない。${POCKET_WAY_OUT}。群れへは近づけなかった（${metres}）`
+  const words = rimBlocked ? `怒ったエンダーマンが ${leftCount} 体まだ残っていて、縁の隣（深い穴や溶岩の隣）を通らないようにして歩いたが、近づけなかった（縁の隣の手を ${rims?.refused ?? 0} 回外した。縁の隣を通る道しか無かったのかもしれない）。先に倒すか、広い所へ移ってから歩く（${metres}）`
+    : pocket ? `今いる所は、歩いて行ける床が${pocketSizeWords(pocket)}だけで、歩いてはここから出られない。${POCKET_WAY_OUT}。群れへは近づけなかった（${metres}）`
     : moved ? `エンダーマン ${group.n} 体の群れ（${Math.round(group.d)}m 先）の近く ${where} へ歩いた（${metres}）`
     : ended === 'arrived' && level ? `群れの近く（${Math.round(after)}m）まで来た（${metres}）`
     : ended === 'arrived' ? `群れの近くまで歩いたが、高さが合わず（${Math.round(heightOff)} 差）狙える所ではなかった${later}`
     : before - after >= 8 ? `群れへ歩く途中で終わった（${metres}、高さの差 ${Math.round(heightOff)}）。${why}${later}`
     : `群れへ歩いたが近づけなかった（${metres}）。${why}${later}`;
-  return { moved, words, useless, ...(pocket ? { trapped: true } : {}) };
+  return { moved, words, useless, ...(pocket ? { trapped: true } : {}), ...(rimBlocked ? { rimBlocked: true } : {}) };
+}
+
+/**
+ * An angry one comes while the body stands on a rim (a cell beside a long fall or lava, or with a void in the ring round the feet): the body goes first to the nearest stand that is not
+ * one, over the cells its own walk reaches (walkStepsFrom: no digging, no placing, one climb up, three down) within RIM_RETREAT_CELLS cells counted, and then it is the hunt's fight that
+ * takes the one that came. The way is searched with the rims refused; if that finds nothing, once more as the walk's own movements are (the one that comes is the greater danger).
+ * `onRim` false: the body stood on no rim and nothing was done. `moved` false with `onRim` true: no stand within reach, or it was not reached (the reflexes have the body then).
+ * No hand of the rim (huntWalking is off here) is contended with: the walk's own flag is cleared when the walk ends.
+ */
+const RIM_RETREAT_CELLS = 400, RIM_RETREAT_MS = 4_000;
+export async function stepOffRim(ctx: StepContext): Promise<{ onRim: boolean; moved: boolean; words: string }> {
+  const bot = ctx.bot, navigator = bot.pathfinder, here = feetCell(bot);
+  if (!navigator || !here) return { onRim: false, moved: false, words: '' };
+  const read = bodyReader(bot);
+  const rimAt = (c: { x: number; y: number; z: number }): boolean => { try { return footingAt(read, c).count > 0 || besideLongFall(read, c.x, c.y, c.z); } catch { return true; } };
+  if (!rimAt(here)) return { onRim: false, moved: false, words: '' };
+  const seen = new Set<string>([`${here.x},${here.y},${here.z}`]);
+  let level = [here], stand: { x: number; y: number; z: number } | null = null, counted = 0, steps = 0;
+  for (; !stand && level.length && counted < RIM_RETREAT_CELLS; steps++) {
+    const next: Array<{ x: number; y: number; z: number }> = [];
+    for (const cell of level) {
+      walkStepsFrom(read, cell, (x, y, z) => {
+        const key = `${x},${y},${z}`;
+        if (seen.has(key) || counted >= RIM_RETREAT_CELLS) return;
+        seen.add(key); counted++;
+        next.push({ x, y, z });
+      });
+    }
+    stand = next.find(cell => !rimAt(cell)) ?? null;
+    level = next;
+  }
+  if (!stand) return { onRim: true, moved: false, words: `縁から離れる安全な足場が歩いて行ける所に無かったので、動かず反射に任せた（調べた ${counted} マス）` };
+  const previous = navigator.movements;
+  let reached = false;
+  try {
+    for (const refuse of [true, false]) {
+      try {
+        const movements = walkMovements(bot, true);
+        movements.canDig = false;
+        keepOffLongFalls(movements, bot, () => refuse);
+        navigator.setMovements(movements);
+        const out = await goWith(ctx, new goals.GoalBlock(stand.x, stand.y, stand.z), RIM_RETREAT_MS, { opened: [], leaves: 0 });
+        reached = out.reached;
+      } catch (error) { if (error instanceof StepStopped) throw error; }
+      if (reached) break;
+    }
+  } finally { letGo(bot); try { if (previous) navigator.setMovements(previous); } catch { /* kept */ } }
+  return reached ? { onRim: true, moved: true, words: `縁の隣から、${steps} 歩ほどの安全な足場へ退いた` }
+    : { onRim: true, moved: false, words: `縁の隣から退こうとしたが、安全な足場（${steps} 歩ほど先）に着かなかった` };
 }
 
 /** The group is within 9 m already: nothing to walk. With no enderman's eyes in sight, steps to a stand that sees the nearest one; with no such stand, the group is marked.

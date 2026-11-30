@@ -209,7 +209,7 @@ export interface SearchSaid { status: string; nodes: number }
  * Any other change of dimension during a walk (a death and a respawn elsewhere) is not: the act's watch stops with `dimension_changed`.
  */
 export const portalWalks = new WeakSet<object>();
-export interface GoOutcome { reached: boolean; timedOut: boolean; stuck: boolean; error: unknown; search: SearchSaid | null; opens: string[]; /** The body came into another dimension while it walked (a portal: arrival, not a failure). */ crossed?: boolean; magma?: Cell }
+export interface GoOutcome { reached: boolean; timedOut: boolean; stuck: boolean; error: unknown; search: SearchSaid | null; opens: string[]; /** The body came into another dimension while it walked (a portal: arrival, not a failure). */ crossed?: boolean; magma?: Cell; /** The word `until` gave when it stopped the walk. */ ended?: string }
 
 /** go's way of using goWith: its own stuck time, a test of work that holds the body still on purpose (a dig, a block laid), and a look at each route found. */
 export interface GoWithOptions {
@@ -223,6 +223,11 @@ export interface GoWithOptions {
    * empty path waits for the next slice; noPath, timeout, success and every other end are as they were. For the hunt's walk to a group only.
    */
   keepSearching?: boolean;
+  /**
+   * Looked at every 150 ms while the walk goes on: a word back (why) stops the walk at once, the goal dropped, and the outcome carries the word (`ended`). For the hunt's walk to
+   * a group, which stops for an angry enderman that comes (a leg is 5 s, too long to wait for). The same look may do other work (the hunt's walk asks for its route again there).
+   */
+  until?: () => string | null;
 }
 
 /**
@@ -336,6 +341,7 @@ export async function goWith(ctx: StepContext, goal: any, timeoutMs: number, not
   bot.on?.('diggingCompleted', onDug);
   bot.on?.('physicsTick', checkMagma);
   let last = bot.entity.position.clone(), lastMoveAt = Date.now(), stuck = false, crossed = false;
+  let ended: string | undefined;
   let anchor = bot.entity.position.clone(), anchorAt = Date.now();
   const dimension0 = dimensionOf(bot);
   const watch = setInterval(() => {
@@ -343,6 +349,12 @@ export async function goWith(ctx: StepContext, goal: any, timeoutMs: number, not
     if (!crossed && portalWalks.has(bot) && dimensionOf(bot) !== dimension0) { crossed = true; try { bot.pathfinder.stop(); bot.pathfinder.setGoal(null); } catch { /* over */ } return; }
     if (crossed) return;
     if (magma) return;
+    if (options.until && !ended) {
+      let why: string | null = null;
+      try { why = options.until(); } catch { why = null; }
+      if (why) { ended = why; try { bot.pathfinder.stop(); bot.pathfinder.setGoal(null); } catch { /* the walk ends below */ } return; }
+    }
+    if (ended) return;
     try { openAhead(); } catch { /* the walk goes on; a shut door stops it below */ }
     try { cloudAhead(); } catch { /* a look at the clouds never stops the walk */ }
     const now = bot.entity?.position;
@@ -379,7 +391,7 @@ export async function goWith(ctx: StepContext, goal: any, timeoutMs: number, not
   }
   function detach() { goingOn?.cancel(); bot.removeListener?.('path_update', onRoute); bot.removeListener?.('diggingCompleted', onDug); bot.removeListener?.('physicsTick', checkMagma); sprint.close(); }
   if (!crossed && portalWalks.has(bot) && dimensionOf(bot) !== dimension0) crossed = true;
-  return { reached: !crossed && !magma && atGoal(bot, goal), timedOut: timedOut && !crossed, stuck: stuck && !crossed, error: crossed ? null : error, search, opens, crossed, ...(magma ? { magma } : {}) };
+  return { reached: !crossed && !magma && atGoal(bot, goal), timedOut: timedOut && !crossed, stuck: stuck && !crossed && !ended, error: crossed ? null : error, search, opens, crossed, ...(magma ? { magma } : {}), ...(ended ? { ended } : {}) };
 }
 
 /** The dimension the body is in, as the server names it (`overworld`, `the_nether`, `the_end`, with or without `minecraft:`); '' when not known. */

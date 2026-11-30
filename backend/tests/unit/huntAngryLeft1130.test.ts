@@ -1,0 +1,92 @@
+import { EventEmitter } from 'node:events';
+import { Vec3 } from 'vec3';
+import { describe, expect, it } from 'vitest';
+import { angryComing, angryLeft, ANGRY_FRESH_MS, ANGRY_NEAR_M, rememberAngry } from '../../src/services/minebot/utils/huntAngryLeft.js';
+
+// 11/30 (run 8a, fourth and sixth tries): the angry endermen the hunt has left, and the one that comes. Made-up places: the body at the origin.
+const registry = { entitiesByName: { enderman: { metadataKeys: ['flags', 'carried', 'creepy', 'stared_at'] } } };
+const enderman = (id: number, x: number, y: number, z: number, angry = true, extra: Record<string, unknown> = {}) =>
+  ({ id, name: 'enderman', position: new Vec3(x, y, z), isValid: true, metadata: [0, null, angry, false], ...extra });
+function body(list: any[] = []) {
+  const entities: Record<number, any> = {};
+  for (const e of list) entities[e.id] = e;
+  return Object.assign(new EventEmitter(), { entity: { id: 1, position: new Vec3(0.5, 64, 0.5) }, registry, entities, game: { dimension: 'the_nether' } }) as any;
+}
+
+describe('angryLeft: the angry endermen the hunt has left', () => {
+  it('angry and within range: counted, the nearest first; calm ones and other kinds are not', () => {
+    const bot = body([enderman(1, 20.5, 64, 0.5), enderman(2, 8.5, 64, 0.5), enderman(3, 5.5, 64, 0.5, false), { ...enderman(4, 3.5, 64, 0.5), name: 'zombie' }]);
+    expect(angryLeft(bot).map(one => one.id)).toEqual([2, 1]);
+  });
+  it('angry but beyond range: not counted (and counted again when it is within)', () => {
+    const bot = body([enderman(1, ANGRY_NEAR_M + 20, 64, 0.5)]);
+    expect(angryLeft(bot)).toEqual([]);
+    bot.entities[1].position = new Vec3(ANGRY_NEAR_M - 10, 64, 0.5);
+    expect(angryLeft(bot).map(one => one.id)).toEqual([1]);
+  });
+  it('one that is no longer angry, or that died, is dropped at once, and is not counted when it is not seen later', () => {
+    const bot = body([enderman(1, 10.5, 64, 0.5), enderman(2, 12.5, 64, 0.5)]);
+    expect(angryLeft(bot, 1_000).length).toBe(2);
+    bot.entities[1].metadata[2] = false;
+    delete bot.entities[2]; bot.emit('entityDead', { id: 2 });
+    expect(angryLeft(bot, 2_000)).toEqual([]);
+    expect(angryLeft(bot, 2_000 + 1)).toEqual([]);
+  });
+  it('one angry when last seen that is not in the list now counts for a minute, and not after (it may come back by a teleport)', () => {
+    const bot = body([enderman(1, 10.5, 64, 0.5)]);
+    expect(angryLeft(bot, 1_000).length).toBe(1);
+    delete bot.entities[1];
+    expect(angryLeft(bot, 1_000 + ANGRY_FRESH_MS - 1).map(one => [one.id, one.distance])).toEqual([[1, null]]);
+    expect(angryLeft(bot, 1_000 + ANGRY_FRESH_MS + 1)).toEqual([]);
+    // and it is gone from the memory: a late look does not bring it back
+    expect(angryLeft(bot, 1_000 + 2)).toEqual([]);
+  });
+  it('one the hunt noted (it did not come) counts while it is about, and is dropped when it is killed', () => {
+    const bot = body([]);
+    rememberAngry(bot, 9, 5_000);
+    expect(angryLeft(bot, 6_000).map(one => one.id)).toEqual([9]);
+    bot.emit('entityDead', { id: 9 });
+    expect(angryLeft(bot, 6_001)).toEqual([]);
+  });
+  it('another world (a dimension) forgets what was noted', () => {
+    const bot = body([]);
+    rememberAngry(bot, 9, 5_000);
+    bot.game.dimension = 'overworld';
+    expect(angryLeft(bot, 6_000)).toEqual([]);
+  });
+});
+
+describe('angryComing: one that comes to the body in the walk', () => {
+  it('one that closes in within 12 m is told, after it has gained a metre; one that stands where it is, not', () => {
+    const bot = body([enderman(1, 11.5, 64, 0.5), enderman(2, 8.5, 70, 0.5)]);
+    const look = angryComing();
+    expect(look.check(bot, 1_000)).toBeNull();
+    bot.entities[1].position = new Vec3(9.5, 64, 0.5);
+    const found = look.check(bot, 1_300);
+    expect(found?.id).toBe(1);
+    expect(found?.distance).toBeCloseTo(9, 3);
+  });
+  it('one that stands off within 12 m and does not close in is not told (a stuck one: 5 below in a hollow)', () => {
+    const bot = body([enderman(2, 8.5, 59, 0.5)]);
+    const look = angryComing();
+    for (let t = 0; t < 10; t++) expect(look.check(bot, 1_000 + t * 150)).toBeNull();
+  });
+  it('one that appears within 4 m is told at once (a teleport)', () => {
+    const bot = body([enderman(1, 3.5, 64, 0.5)]);
+    expect(angryComing().check(bot, 1_000)?.id).toBe(1);
+  });
+  it('one beyond 12 m is not told however fast it closes in; one that is not angry is never told', () => {
+    const bot = body([enderman(1, 30.5, 64, 0.5), enderman(2, 3.5, 64, 0.5, false)]);
+    const look = angryComing();
+    expect(look.check(bot, 1_000)).toBeNull();
+    bot.entities[1].position = new Vec3(20.5, 64, 0.5);
+    expect(look.check(bot, 1_300)).toBeNull();
+  });
+  it('the nearest of two is the one told', () => {
+    const bot = body([enderman(1, 9.5, 64, 0.5), enderman(2, 6.5, 64, 0.5)]);
+    const look = angryComing();
+    look.check(bot, 1_000);
+    bot.entities[1].position = new Vec3(8.5, 64, 0.5); bot.entities[2].position = new Vec3(4.5, 64, 0.5);
+    expect(look.check(bot, 1_300)?.id).toBe(2);
+  });
+});

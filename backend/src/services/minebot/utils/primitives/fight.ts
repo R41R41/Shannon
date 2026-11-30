@@ -32,7 +32,8 @@ import { clearRoofToReturn, EndermanCamp, endermanRoofSites, hiddenFromRoof, hid
   walkBackToOwnRoof, pickUpRemembered } from '../huntEndermanCamp.js';
 import { huntCandidates } from '../huntEndermanProbe.js';
 import { ANGRY_STUCK_MS, BLIND_WATCH_MS, HuntTally, PICK_DY_MAX, STARE_RANGE_MAX, STARE_RANGE_MIN } from '../huntEndermanStare.js';
-import { accountFight, moveTarget, moveToGroup, moveToSightOf, pearlsHeld } from '../huntEndermanMove.js';
+import { accountFight, moveTarget, moveToGroup, moveToSightOf, pearlsHeld, stepOffRim } from '../huntEndermanMove.js';
+import { rememberAngry } from '../huntAngryLeft.js';
 import { endermenWalkTo } from '../walkPocket.js';
 import { ENDERMAN_EYE, endermanAngry, endermanLine } from '../huntEnderman.js';
 import { hideoutsFrom } from '../huntCamp.js';
@@ -199,6 +200,7 @@ export function noteStuckAngry(bot: any, id: number, at: Cell, now = Date.now())
   let seen = stuckAngry.get(host);
   if (!seen) { seen = new Map(); stuckAngry.set(host, seen); }
   seen.set(id, { at, until: now + STUCK_FORGET_MS, epoch: epochOf(bot) });
+  rememberAngry(bot, id, now);
 }
 function stuckWhere(bot: any, entity: any, now = Date.now()): Cell | null {
   const stuck = stuckAngry.get(nativeActionHost(bot))?.get(entity.id);
@@ -562,6 +564,8 @@ const cutCode = (why: string) => /reflex|^floor-|^lava|^auto-/u.test(why) ? 'ref
 const WATCH_POLL_MS = 500, WATCH_LEFT_MS = 6_000, WATCH_ROUNDS = 4;
 /** The hunt with a pearl goal: its rounds (each kill adds one), the moves to a denser group, the health it leaves a roof at. */
 const HUNT_ROUNDS = 40, HUNT_MOVES = 3, HUNT_RETREAT_HP = 12;
+/** How long the fight at an angry one that came during a walk to a group lasts at most (its stare and blows take 8 to 15 s; past that it is left and the hunt goes on). */
+const ANGRY_COMES_FIGHT_S = 20;
 /** How long a roof hunt waits under its roof for the health to come back over its limit. */
 const RETREAT_ROOF_MS = 20_000;
 // end1109p03 (11/9, nether bridges): every fight ended so after its whole 60 s, the nearest enderman 32-40 m off behind netherrack and no roof site
@@ -719,6 +723,18 @@ async function fightWatched(ctx: StepContext, args: FightArgs): Promise<StepOutc
         const moved = await moveToGroup(ctx, group, { endAt: endAt - WATCH_LEFT_MS, watch: () => huntThreat(bot, walkFrom) });
         notes.push(moved.words);
         if (moved.trapped) walkedTrapped = true;
+        // An angry one came while the body walked (the walk stopped for it, no group marked): off the rim first if the body stands on one, then the hunt's own fight takes it, for a
+        // while at most (ANGRY_COMES_FIGHT_S: past it the stop is told and the hunt goes on as it does after any fight). Health under the hunt's limit: no fight is started here.
+        if (moved.angry) {
+          const off = await stepOffRim(ctx);
+          if (off.words) notes.push(off.words);
+          if (Number(bot.health ?? 20) < pickupHp) notes.push(`体力 ${Math.round(Number(bot.health ?? 0) * 10) / 10} が下限 ${pickupHp} 未満なので、来た怒った相手とは戦い始めない`);
+          else if (!ctx.stop?.aborted && Date.now() < endAt - WATCH_LEFT_MS) {
+            out = await once({ ...args, target: moved.angry.id, longSeconds: true, seconds: Math.max(5, Math.min(ANGRY_COMES_FIGHT_S, Math.ceil((endAt - Date.now()) / 1000))) });
+            resumeOnce = false; rounds++;
+            continue;
+          }
+        }
         if (moved.moved) { relocations++; tally.moves++; rounds++; forceMove = false; }
         if (moved.threat) { const down = await standAside(threatWords(moved.threat)); if (down) { out = down; break; } }
         // No way to that group (or no use of it): none was in sight before the walk either, so on to the next group at once. The watch below is for after the last of them.
