@@ -122,10 +122,8 @@ describe('item 2: the pack makes room (mine)', () => {
       for (let i = 0; i < 40; i++) g.give('netherrack', 64);
       g.set(12, 64, 8, 'oak_log'); g.set(12, 65, 8, 'oak_log');
       const out = await mine(stepContext(g.bot), { block: 'oak_log', at: [{ x: 12, y: 64, z: 8 }], count: 2, canDig: [] });
-      // The sim's drop hand may not be able to throw: then the stop is the old one with the room's try said in it. Either way the room was asked for.
-      expect(out.text).toMatch(/netherrack|満杯/u);
-      if (out.ok) expect(out.text).toContain('持ち物が満杯だったので');
-      else expect(out.reason).toBe('full');
+      expect(out.ok, out.text).toBe(true);
+      expect(out.text).toContain('持ち物が満杯だったので');
     } finally { g.stop(); }
   }, 90_000);
 });
@@ -223,6 +221,13 @@ describe('item 8: a blow through a wall is said, nothing is refused', () => {
     expect(out.text).toContain('壁があって届いていない');
     expect(out.text).toMatch(/間に stone \(2,6[45],0\)/u);
     expect(out.text.match(/壁があって届いていない/gu)).toHaveLength(1);
+  });
+  it('blows through the gap of a wall that land: no such sentence (a landed blow starts the count again)', async () => {
+    const bot = body(true);
+    bot.attack = vi.fn(() => { for (const [event, listener] of bot.on.mock.calls) if (event === 'entityHurt') listener(bot.entities[7]); });
+    const out = await run(bot, 3);
+    expect(bot.attack.mock.calls.length).toBeGreaterThan(2);
+    expect(out.text).not.toContain('壁があって届いていない');
   });
   it('no wall: no such sentence', async () => {
     const out = await run(body(false), 3);

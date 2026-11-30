@@ -1,4 +1,5 @@
 import { dropDangerWhy, leftDropsWords, rememberLeftDrops, type LeftDrop } from '../../execution/dropDanger.js';
+import { StepStopped, type StepContext } from './common.js';
 
 /**
  * The watch over a walk for drops (11/30, the 11/29 death by piglins: the walk to an enderman's drops took 2.8 s, three blows landed, and nothing moved the body).
@@ -10,20 +11,35 @@ import { dropDangerWhy, leftDropsWords, rememberLeftDrops, type LeftDrop } from 
 export interface DropWatch {
   /** Why the pickup is let go of, or null while it goes on. Once the rule has said so, the same words stay. */
   why(): string | null;
+  /** Aborts once the rule has said so: what ends a `go` (underWatch below). */
+  readonly signal: AbortSignal;
   stop(): void;
 }
 
 export function startDropWatch(bot: any, startHealth: number = Number(bot?.health ?? 20)): DropWatch {
   let danger: string | null = null;
+  const ending = new AbortController();
   const look = (): string | null => {
     if (danger) return danger;
     try { danger = dropDangerWhy(bot, startHealth); } catch { danger = null; }
-    if (danger) { try { bot.pathfinder?.stop?.(); bot.pathfinder?.setGoal?.(null); bot.clearControlStates?.(); } catch { /* the walk ends by itself */ } }
+    if (danger) { ending.abort('drop_danger'); try { bot.pathfinder?.stop?.(); bot.pathfinder?.setGoal?.(null); bot.clearControlStates?.(); } catch { /* the walk ends by itself */ } }
     return danger;
   };
   const timer: any = setInterval(look, 100);
   timer.unref?.();
-  return { why: look, stop: () => clearInterval(timer) };
+  return { why: look, signal: ending.signal, stop: () => clearInterval(timer) };
+}
+
+/**
+ * A `go` under the watch (the walk into the rock for a drop: mine's and the pick-up's own). A plain walk (goWith) ends when its goal is taken away, but go draws its way again and walks
+ * on, and the watch takes the goal away only once: it is ended by its own stop signal. Null when the watch ended it; a stop of the act's own is thrown on as before.
+ */
+export async function underWatch<T>(ctx: StepContext, watch: DropWatch, hand: (under: StepContext) => Promise<T>): Promise<T | null> {
+  try { return await hand({ ...ctx, stop: AbortSignal.any([ctx.stop, watch.signal]) }); }
+  catch (error) {
+    if (error instanceof StepStopped && watch.signal.aborted && !ctx.stop.aborted) return null;
+    throw error;
+  }
 }
 
 /** The drops of these entities, as places (whole blocks) and names, the name read before the pickup. */

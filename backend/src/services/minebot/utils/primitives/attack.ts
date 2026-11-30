@@ -199,7 +199,7 @@ export async function attack(ctx: StepContext, args: AttackArgs): Promise<StepOu
       if (Date.now() - started >= limitMs) break;
       const distance = live.position.distanceTo(bot.entity.position.offset(0, 1.6, 0)) - (live.height ?? 1.8) / 2;
       if (distance < best - 0.3) { best = distance; bestAt = Date.now(); }
-      if (hurt > hurtSeen) { hurtSeen = hurt; bestAt = Date.now(); }
+      if (hurt > hurtSeen) { hurtSeen = hurt; bestAt = Date.now(); wallSwings = 0; }   // a blow that landed: the swings through the wall so far did reach
       // end1108h17: the cover reflex had already stepped her past the radius, and the first chase let go of a blaze 3.1m away. A blaze a
       // step or two off is struck, and one inside the radius is chased (that leads back in): the leash holds only against a far one outside it.
       if (leash && distance > REACH + LEASH_NEAR_M && bot.entity.position.distanceTo(leash.at) > leash.radius && live.position.distanceTo(leash.at) > leash.radius) {

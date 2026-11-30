@@ -9,7 +9,7 @@ import { magmaAtFootprint } from '../magmaFootprint.js';
 // go -> dig -> pickup -> go: a cycle that is only called into, never read when the modules load.
 import { go } from './go.js';
 import { isLowValue, makeRoomFor } from './packRoom.js';
-import { leaveDrops, startDropWatch } from './dropWatch.js';
+import { leaveDrops, startDropWatch, underWatch, type DropWatch } from './dropWatch.js';
 
 const { goals } = pathfinder;
 
@@ -183,7 +183,7 @@ interface DigResult { why: string; refused: boolean }
  * it, nothing exposed that is not let in, no ore that is not named, no protected block). Tried once a drop. '' when it dug or had nothing to say; else
  * the words of why it did not (or stopped).
  */
-async function digToDrop(ctx: StepContext, args: PickupArgs, item: { x: number; y: number; z: number }, ledger: DigLedger): Promise<DigResult> {
+async function digToDrop(ctx: StepContext, args: PickupArgs, item: { x: number; y: number; z: number }, ledger: DigLedger, watch: DropWatch): Promise<DigResult> {
   const bot = ctx.bot;
   const none: DigResult = { why: '', refused: true };
   const body = bot.entity?.position;
@@ -209,8 +209,8 @@ async function digToDrop(ctx: StepContext, args: PickupArgs, item: { x: number; 
   const maxDig = Math.min(DIG_PER_DROP, ledger.left);
   const seconds = Math.min(DIG_SECONDS, ledger.seconds, Math.max(3, Math.floor((ctx.deadline - Date.now()) / 1000)));
   const started = Date.now();
-  let out: StepOutcome;
-  try { out = await go(ctx, { goals: [cell], range: 0.5, canDig: words, maxDig, seconds }); }
+  let out: StepOutcome | null;
+  try { out = await underWatch(ctx, watch, under => go(under, { goals: [cell], range: 0.5, canDig: words, maxDig, seconds })); }
   catch (error) {
     if (ctx.stop.aborted || error instanceof StepStopped || /interrupted/iu.test(String((error as Error)?.message))) throw error;
     out = stopped(bot, 'go_failed', `go が例外で止まった: ${String((error as Error)?.message ?? error).slice(0, 60)}`, cell);
@@ -219,11 +219,11 @@ async function digToDrop(ctx: StepContext, args: PickupArgs, item: { x: number; 
   const dug = (before ?? []).filter(cellBefore => {
     try { return bot.blockAt?.(new Vec3(cellBefore.at.x, cellBefore.at.y, cellBefore.at.z), false)?.boundingBox !== 'block'; } catch { return false; }
   });
-  const worked = Number(out.data?.work?.dug ?? 0);
+  const worked = Number(out?.data?.work?.dug ?? 0);
   ledger.dug.push(...dug);
   if (!before) ledger.unlisted += worked;
   ledger.left -= Math.max(dug.length, worked);
-  if (out.ok) return { why: '', refused: false };
+  if (!out || out.ok) return { why: '', refused: false };   // null: the watch ended the way, and the caller says why
   if (!dug.length && !worked) ledger.failedAt.push({ x: item.x, y: item.y, z: item.z });
   return { why: `${out.reason ?? 'go'}: ${out.text.length > 90 ? `${out.text.slice(0, 90)}…` : out.text}`, refused: false };
 }
@@ -317,7 +317,7 @@ export async function pickup(ctx: StepContext, args: PickupArgs): Promise<StepOu
               let dig: DigResult = { why: '', refused: true };
               if (ledger.enabled && !digTried.has(entity.id) && !inBlock && !onMagma) {
                 digTried.add(entity.id);
-                dig = await digToDrop(ctx, args, item, ledger);
+                dig = await digToDrop(ctx, args, item, ledger, watch);
                 try { navigator?.setMovements(walkMovements(bot, true)); } catch { /* the walk's movements come back with the next hand */ }
                 if (!bot.entities?.[entity.id]) break; // taken on arrival
                 if (cut()) { unreachable = true; break; }

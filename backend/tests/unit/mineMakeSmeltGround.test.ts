@@ -137,7 +137,7 @@ describe('mine on the practice ground', () => {
     for (let n = 0; n < 40; n++) if (packed.give('cobblestone', 64) === 0) break;
     const full = await mine(stepContext(packed.bot), { block: 'iron_ore', at: [cell(11, 64, 8)], count: 2 });
     expect(full.ok).toBe(false);
-    expect(full.reason).toBe('full');
+    expect(full.reason).toBe('inventory_full');   // the name the act and the head read as a full pack
     expect(packed.dugLog).toHaveLength(0);
   }, 30_000);
 

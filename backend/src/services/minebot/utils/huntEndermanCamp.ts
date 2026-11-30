@@ -17,6 +17,7 @@ import { reflexHeld } from './floorReflexes.js';
 import { isHostileEntity } from './hostileMobHints.js';
 import { dropDangerWhy, rememberLeftDrops } from '../execution/dropDanger.js';
 import { dropsOf } from './primitives/dropWatch.js';
+import { recentHitsOf } from './hitRecord.js';
 import { PLACE_REPLACEABLE, place } from './primitives/place.js';
 import { removeRoofSupport } from './huntEndermanSupport.js';
 import { dig } from './primitives/dig.js';
@@ -195,12 +196,20 @@ export function angryNear(bot: any, exceptId: number | null = null): number {
     && ((e.name === 'enderman' && endermanAngry(bot.registry, e)) || (e.name !== 'enderman' && e.type !== 'player' && isHostileEntity(e, bot)))).length;
 }
 /**
- * Whether the walk out for drops must stop now: health under the hunt's own line (PICKUP_HP, or the retreatHp the head gave), two or more angry about, or the pickup rule of
- * execution/dropDanger (health at the flee's line, enemies that cannot be beaten). A point of health lost no longer ends it alone (all2, the owner's rule: a pearl is not let go for that).
+ * Whether the walk out for drops must stop now: health under the hunt's own line (PICKUP_HP, or the retreatHp the head gave), a creature's blow that took health since `since` (when given),
+ * two or more angry about, or the pickup rule of execution/dropDanger (health at the flee's line, enemies that cannot be beaten). Health lost by a fall, fire or hunger does not end it.
+ * The struck rule is the hunt's alone: its roof is a few steps off, what struck is fought from under it (the owner's way to hunt), and the drop's place is kept and walked to after. With
+ * the line of 12 alone the first blow (20 to 13) did not turn the body, and the first death of 11/29 was three blows on the way to a drop.
  */
-export function pickupUnsafe(bot: any, hp0: number, exceptId: number | null = null, limit = PICKUP_HP): string | null {
+export function pickupUnsafe(bot: any, hp0: number, exceptId: number | null = null, limit = PICKUP_HP, since: number | null = null): string | null {
   const hp = Number(bot.health ?? 20);
   if (hp < limit) return `体力 ${hp.toFixed(1)} が ${limit} 未満`;
+  // The server names who struck (utils/hitRecord): a fall or fire names nobody, and a blow the shield took costs no health.
+  const blows = since === null ? [] : recentHitsOf(bot).filter(hit => hit.attackerId !== null && hit.damage > 0 && Date.parse(hit.at) >= since);
+  if (blows.length) {
+    const by = blows[blows.length - 1].attackerType;
+    return `${by === 'entity_gone' ? '姿の見えない相手' : by} に打たれた（体力 ${hp.toFixed(1)}）`;
+  }
   if (angryNear(bot, exceptId) >= 2) return `${PICKUP_THREAT_M}m 内に怒った敵が 2 体以上`;
   // The pickup's own reading of the enemies about (execution/dropDanger: two near, or one near at low health), the one the planner's pickup walk uses too.
   const near = dropDangerWhy(bot, hp0);
@@ -216,10 +225,10 @@ export async function pickUpRemembered(ctx: StepContext, limit = PICKUP_HP): Pro
   rememberedDrops.delete(host);
   const pearls0 = inventoryCount(bot, 'ender_pearl');
   // The walk is watched as the kill's own pickup is (100 ms: struck, under the line, a second angry one near ends it and the goal is let go).
-  const hp0 = Number(bot.health ?? 20);
+  const hp0 = Number(bot.health ?? 20), since = Date.now();
   let cut = '';
   const watcher = setInterval(() => {
-    const why = pickupUnsafe(bot, hp0, null, limit);
+    const why = pickupUnsafe(bot, hp0, null, limit, since);
     if (why && !cut) { cut = why; try { bot.pathfinder?.setGoal(null); } catch { /* stopped */ } }
   }, 100);
   let reached = false;
@@ -1085,6 +1094,7 @@ export class EndermanCamp {
     const fromRoof = (p: { x: number; y: number; z: number }) => p.y >= c.y - 0.5 && p.y <= c.y + 1.5
       && Math.max(Math.abs(Math.floor(p.x) - c.x), Math.abs(Math.floor(p.z) - c.z)) <= 2;
     const clamp = (v: number) => Math.max(-1, Math.min(1, v));
+    const since = Date.now();
     let skipped = '', hp0 = Number(bot.health ?? 20), cutWhy = '', cutAt: Cell | null = null;
     const stillLying = () => drops.filter(one => bot.entities?.[one.id]);
     for (const drop of drops.slice(0, 3)) {
@@ -1098,7 +1108,7 @@ export class EndermanCamp {
         const feet = feetCell(bot);
         if (!feet || feet.x !== step.x || feet.y !== step.y || feet.z !== step.z) await walkTo(this.ctx, step, Math.min(PICKUP_ITEM_MS, until - Date.now() - 1_000), false);
       } else {
-        const unsafe = pickupUnsafe(bot, hp0, this.targetId, this.pickupHp);
+        const unsafe = pickupUnsafe(bot, hp0, this.targetId, this.pickupHp, since);
         if (unsafe) { cutWhy = unsafe; cutAt = at; break; }
         const other = threat();
         if (other) {
@@ -1108,7 +1118,7 @@ export class EndermanCamp {
         // The walk is watched: struck, hurt past the line, or a second angry one near ends it at once (the goal is let go; the body then goes home).
         let cut = '';
         const watcher = setInterval(() => {
-          const why = pickupUnsafe(bot, hp0, this.targetId, this.pickupHp);
+          const why = pickupUnsafe(bot, hp0, this.targetId, this.pickupHp, since);
           if (why && !cut) { cut = why; try { bot.pathfinder?.setGoal(null); } catch { /* stopped */ } }
         }, 100);
         try { await walkTo(this.ctx, at, Math.min(PICKUP_ITEM_MS, until - Date.now() - 1_000), false, 1); } finally { clearInterval(watcher); }
