@@ -13,6 +13,7 @@ function itemsSince(bot: any, baseline: ReadonlySet<number>, near: Vec3, radius:
     && !baseline.has(entity.id) && entity.position.distanceTo(near) <= radius).sort((a, b) => a.position.distanceTo(near) - b.position.distanceTo(near));
 }
 import { nativeActionHost } from '../execution/ActionExecution.js';
+import { huntStage } from './huntStageLog.js';
 import { reflexHeld } from './floorReflexes.js';
 import { isHostileEntity } from './hostileMobHints.js';
 import { dropDangerWhy, rememberLeftDrops } from '../execution/dropDanger.js';
@@ -889,6 +890,7 @@ export class EndermanCamp {
     // A fresh stare at the stand: a cut or finished one under the roof does not hold this one back.
     this.staredSince = 0; this.observation.stareEndedAt = null;
     this.sight = { to, steps, stage: 'out', at: now, centring: 0, walked: false };
+    huntStage(this.ctx.bot, '目の見える所へ歩いて出る', `対象 #${this.targetId}・${steps} マス先`);
     this.observation.sights.push({ from: { ...this.cell }, to, steps, at: now, result: 'moving', reason: null });
     this.guard(true);
     this.sightGoal(to, false);
@@ -936,6 +938,7 @@ export class EndermanCamp {
       if (sight.stage === 'back') return;
       sight.stage = 'back'; sight.at = now; sight.centring = 0;
       last.result = 'returning'; last.reason = reason;
+      huntStage(bot, '屋根の中央へ走って戻る', `対象 #${this.targetId}・理由 ${reason}`);
       this.guard(true);
       this.sightGoal(this.cell, true);
     };
@@ -949,6 +952,7 @@ export class EndermanCamp {
       if (same(feet, sight.to) && bot.entity.onGround === true) {
         this.sightGoal(null, false);
         sight.stage = 'stare'; sight.at = now; last.result = 'staring';
+        huntStage(bot, '歩いて出た先で睨む', `対象 #${this.targetId}`);
       } else if (now - sight.at > SIGHT_OUT_BASE_MS + sight.steps * SIGHT_STEP_MS
         || (feet && Math.hypot(feet.x - this.cell.x, feet.z - this.cell.z) > SIGHT_STAND_STEPS + 3)) back('not_reached');
       else return { kind: 'wait' };
@@ -1224,7 +1228,20 @@ export class EndermanCamp {
     return { kind: 'wait' };
   }
 
+  /** The camp's stage, told once each time it changes (huntStageLog): where the hunt's seconds go. */
+  private tellStage(angry: boolean, box: number): void {
+    const sight = this.sight, exit = this.exit;
+    const words = sight
+      ? { out: '目の見える所へ歩いて出る', stare: '歩いて出た先で睨む', back: '屋根の中央へ走って戻る' }[sight.stage as 'out' | 'stare' | 'back'] ?? '歩いて睨む'
+      : exit ? (exit.stage === 'back' ? '屋根の外から戻る' : '屋根の外へ出て睨む')
+      : this.phase === 'build' ? '屋根を建てる'
+      : this.phase === 'hold' ? (angry ? '屋根の下で怒った相手を待つ・打つ' : '屋根の下で待つ')
+      : this.shift ? '屋根の中で位置をずらす' : '屋根の下で睨む';
+    huntStage(this.ctx.bot, words, `対象 #${this.targetId}・${box.toFixed(0)}m`);
+  }
+
   private failure(code: string, reason: string, text: string, at?: Cell): CampStep {
+    huntStage(this.ctx.bot, `屋根の手が止まった: ${reason}`, `対象 #${this.targetId}`);
     return { kind: 'stop', outcome: { ...this.failureOutcome(reason, text, at), code } };
   }
 
@@ -1239,6 +1256,7 @@ export class EndermanCamp {
     angry ||= endermanAngry(bot.registry, live);
     if (live?.id !== this.targetId || live?.isValid === false || !live?.position) return this.failure('target_lost', 'lost', `対象 #${this.targetId} が見えない。同じ対象以外へ乗り換えない`);
     if (this.ctx.stop.aborted || now >= this.ctx.deadline) return this.failure('limit_time', 'limit_time', '狩りの停止・期限に達した');
+    this.tellStage(angry, box);
     if (angry && this.exit) this.stopExitMotion();
     if (angry && !this.angeredAt) { this.angeredAt = now; this.observation.angryAt = now; await this.legs(live, now); }
 
@@ -1300,7 +1318,7 @@ export class EndermanCamp {
       return { kind: 'wait' };
     }
 
-    if (this.phase === 'provoke' && angry) { this.phase = 'hold'; this.guard(true); this.blindSince = 0; }
+    if (this.phase === 'provoke' && angry) { this.phase = 'hold'; this.guard(true); this.blindSince = 0; huntStage(this.ctx.bot, '屋根の下で怒った相手を待つ・打つ', `対象 #${this.targetId}`); }
     if (this.exit) {
       const step = await this.advanceExit(live, now);
       if (step) return step;

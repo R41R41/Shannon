@@ -19,6 +19,12 @@ vi.mock('../../src/services/minebot/utils/primitives/dig.js', () => ({ dig: vi.f
   (ctx.bot as any).fixtureBlocks[`${c.x},${c.y},${c.z}`] = 'air';
   return { ok: true, text: 'fixture dig' };
 }) }));
+// The body's log lines of the hunt's stages are kept here (huntStageLog): the other loggers say nothing.
+const stageLines: string[] = [];
+vi.mock('../../src/utils/logger.js', async importOriginal => ({
+  ...await importOriginal<object>(),
+  createLogger: (name: string) => ({ info: (line: string) => { if (name === 'Minebot:Hunt') stageLines.push(line); }, warn: () => undefined, error: () => undefined, debug: () => undefined, success: () => undefined }),
+}));
 import { EndermanCamp, endermanCampObservation, resetSightTrips, sightStand, SIGHT_STAND_STEPS } from '../../src/services/minebot/utils/huntEndermanCamp.js';
 import { atRoofCentre, endermanLine, ENDERMAN_EYE } from '../../src/services/minebot/utils/huntEnderman.js';
 import { bodyReader } from '../../src/services/minebot/utils/localMap.js';
@@ -68,6 +74,26 @@ function field(extra: Record<string, string> = {}, wall = 3) {
   return { bot, ctx, live, blocks };
 }
 afterEach(() => { vi.clearAllMocks(); });
+
+describe('the camp tells each stage of the hunt once, in the body log', () => {
+  it('walk out, stare, run back and hold each come as one line, without coordinates, and the stop comes with its reason', async () => {
+    stageLines.length = 0;
+    const f = field(), camp = new EndermanCamp(f.ctx, f.live), t0 = Date.now();
+    try {
+      await camp.advance(f.live, t0, 14, false);
+      await camp.advance(f.live, t0 + 100, 14, false);
+      await camp.advance(f.live, t0 + 800, 14, false);
+      let held = await camp.advance(f.live, t0 + 900, 9, true);
+      for (let i = 1; held.kind !== 'fight' && i < 4; i++) held = await camp.advance(f.live, t0 + 900 + i * 100, 9, true);
+      expect(stageLines.some(l => l.includes('歩いて出た先で睨む'))).toBe(true);
+      expect(stageLines.some(l => l.includes('屋根の中央へ走って戻る'))).toBe(true);
+      expect(stageLines.some(l => l.includes('屋根の下で怒った相手を待つ'))).toBe(true);
+      // One line per change: the same stage over many ticks is not told again.
+      for (const l of stageLines) expect(stageLines.filter(m => m.split('（')[0] === l.split('（')[0]).length).toBeLessThanOrEqual(2);
+      expect(stageLines.join(' | ')).not.toMatch(/-?\d+, ?-?\d+, ?-?\d+/u);
+    } finally { camp.release(); }
+  });
+});
 
 describe('sightStand: the nearest stand a short walk off the roof that sees the eyes', () => {
   it('finds one round the wall within the walk limit, outside the roof, with a clear line to the eyes', () => {

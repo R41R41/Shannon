@@ -1,0 +1,33 @@
+import { createLogger } from '../../../utils/logger.js';
+import { nativeActionHost } from '../execution/ActionExecution.js';
+
+/**
+ * The hunt's stages in the body's own log (11/30, run 8a: one fight hand ran 294 s and ended roof_failed, and the log said nothing of the 280 s in between).
+ * One line each time the stage changes (search, move, roof, stare, walk out, back, wait, fight, pick-up, end), with the seconds the last stage took.
+ * Nothing here decides anything: it only says where the hunt is, so the next run shows where its time goes.
+ */
+const log = createLogger('Minebot:Hunt');
+
+interface Last { stage: string; at: number }
+const lastStage = new WeakMap<object, Last>();
+
+/** A line sink for tests; the default is the body's log. */
+export type StageSink = (line: string) => void;
+
+/**
+ * Says the stage when it differs from the last one told for this body. Returns the line (null when the stage is the same one).
+ * `detail` is plain words (who, how far, why), never coordinates.
+ */
+export function huntStage(bot: object, stage: string, detail = '', sink: StageSink = line => log.info(line), now = Date.now()): string | null {
+  const host = nativeActionHost(bot);
+  const last = lastStage.get(host);
+  if (last && last.stage === stage) return null;
+  lastStage.set(host, { stage, at: now });
+  const took = last ? `（前の「${last.stage}」は ${((now - last.at) / 1000).toFixed(1)} 秒）` : '';
+  const line = `🎯 狩りの段階: ${stage}${detail ? `・${detail}` : ''}${took}`;
+  sink(line);
+  return line;
+}
+
+/** A hand's start or end: the next stage is told again even when it equals the last one of the hand before. */
+export function resetHuntStage(bot: object): void { lastStage.delete(nativeActionHost(bot)); }

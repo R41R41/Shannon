@@ -4,6 +4,7 @@ import { buildMovements } from '../setMovements.js';
 import { beginEngagement, engageFor } from '../engagement.js';
 import { HEAD_COMBAT_YIELD_HEALTH, isSkeletonKind, markHeadCombat } from '../combatOwner.js';
 import { createLogger } from '../../../../utils/logger.js';
+import { huntStage, resetHuntStage } from '../huntStageLog.js';
 import { combatFootingRisk } from '../combatFooting.js';
 import { footingAt, footingWords as voidWords, VOID_DROP } from '../voidFooting.js';
 import { actionSignal, nativeActionHost } from '../../execution/ActionExecution.js';
@@ -564,6 +565,7 @@ async function fightWatched(ctx: StepContext, args: FightArgs): Promise<StepOutc
   const range = Math.max(STARE_RANGE_MIN, Math.min(STARE_RANGE_MAX, args.range ?? STARE_RANGE_MAX));
   if (hunt) {
     huntRanges.set(nativeActionHost(bot), range);
+    resetHuntStage(bot);
     args = { ...args, retreatHp: args.retreatHp ?? HUNT_RETREAT_HP };
   }
   const tally = new HuntTally();
@@ -583,8 +585,14 @@ async function fightWatched(ctx: StepContext, args: FightArgs): Promise<StepOutc
     return cut;
   };
   const once = async (next: FightArgs): Promise<StepOutcome> => {
-    try { return await fightOnce(ctx, next); }
+    if (hunt) huntStage(bot, '一体へ向かう', `対象 ${String(next.target)}`);
+    try {
+      const done = await fightOnce(ctx, next);
+      if (hunt) huntStage(bot, `この一体は終わり: ${done.ok ? (done.code ?? '済') : String((done as { reason?: string }).reason ?? done.code ?? '止まった')}`, `対象 ${String(next.target)}`);
+      return done;
+    }
     catch (error) {
+      if (hunt) huntStage(bot, '手が切られた', String((error as Error)?.message ?? error).slice(0, 40));
       if (hunt && cutOf(error)) throw handCut(error);
       throw error;
     }
@@ -617,6 +625,7 @@ async function fightWatched(ctx: StepContext, args: FightArgs): Promise<StepOutc
   /** Another creature is after the body (or a reflex holds it) between fights: the planner's mark is not up, the floor has the body. Null: it passed and the hunt goes on. */
   const standAside = async (why: string): Promise<StepOutcome | null> => {
     dropEndedMarks(nativeActionHost(bot));
+    huntStage(bot, '反射や別の敵に任せて待つ', why);
     const aside = await waitOutThreat(ctx, bot, THREAT_YIELD_MS, endAt);
     threatSince = Date.now();
     waitedMs += aside.waitedMs;
@@ -668,12 +677,13 @@ async function fightWatched(ctx: StepContext, args: FightArgs): Promise<StepOutc
       if (threat || held) { const down = await standAside(threat ? threatWords(threat) : `反射 ${held} が体を握った`); if (down) { out = down; break; } }
     }
     // Drops left at a stop (the walk out was cut short): picked up now when it is quiet (health at the hunt's limit or more, no angry one near), then back under the roof.
-    if (hunt) { try { const got = await pickUpRemembered(ctx, pickupHp); if (got) notes.push(got); } catch (error) { if (error instanceof StepStopped) throw error; } }
+    if (hunt) { try { huntStage(bot, '落とし物を拾う'); const got = await pickUpRemembered(ctx, pickupHp); if (got) notes.push(got); } catch (error) { if (error instanceof StepStopped) throw error; } }
     // None in sight within 64 m (or three failures in a row): the hunt moves to the densest group within 128 m (at most HUNT_MOVES times) and builds its roof there.
     if (want && relocations < HUNT_MOVES && moveTries < 2 * HUNT_MOVES && !reflexHeld(bot) && !huntThreat(bot, threatSince)) {
       const group = groupToMove();
       if (group) {
         moveTries++;
+        huntStage(bot, '群れへ歩く', `${group.n} 体の群れ・約 ${Math.round(group.d)}m 先`);
         const walkFrom = Date.now();
         const moved = await moveToGroup(ctx, group, { endAt: endAt - WATCH_LEFT_MS, watch: () => huntThreat(bot, walkFrom) });
         notes.push(moved.words);
@@ -686,6 +696,7 @@ async function fightWatched(ctx: StepContext, args: FightArgs): Promise<StepOutc
       break;
     }
     const place = roofOver(bot, bodyReader(bot)) ? '屋根の下で' : 'その場で';
+    if (hunt) huntStage(bot, '目の見える個体を待つ', place);
     const from = Date.now();
     let next: any = null, aside = '';
     // 8 s at the longest, after a kill too (it was the seconds left: 294 s of nothing in one hand).
