@@ -77,9 +77,14 @@ async function walkSearch(read: BlockReader, from: Cell, goals: Set<string>, box
 
 /**
  * The cells a body standing in `c` can step to without digging or laying a block, by the walk's rules (a step across, a climb of one with room over the head, a drop of three at most,
- * the safe parkour over a gap, swimming and ladders): each one is given to `step`. The one rule shared by probe path's search and by the pocket count (utils/walkPocket), so the two never differ.
+ * the safe parkour over a gap, swimming and ladders): each one is given to `step`. The rule shared by probe path's search and by the pocket count (utils/walkPocket).
+ *
+ * 11/30 fix 8 (C3): the two no longer share it whole. The route search the body walks by (mineflayer-pathfinder, getMoveDiagonal) also steps DIAGONALLY (across on the level, up one, down one), and these
+ * four-way steps do not: in the 7th run five of the six places counted "closed" had a way out that was only a diagonal step, and the count refused drops into places the body could walk out of. The
+ * pocket count's 'out' asks for them (`diagonal: true`, `diagonalStepsFrom` below); probe path's search and the rim retreat's search do not (they stay four-way: the way points of a route and the steps
+ * beside a rim are read as steps to a neighbour cell, and a diagonal one clips a corner). So probe path may still answer "no way" for a place only a diagonal step reaches: the count errs to "open".
  */
-export function walkStepsFrom(read: BlockReader, c: Cell, step: (x: number, y: number, z: number) => void): void {
+export function walkStepsFrom(read: BlockReader, c: Cell, step: (x: number, y: number, z: number) => void, options: { diagonal?: boolean } = {}): void {
   // run 47: an open trapdoor's plate stands on one edge of its cell, a whole block high: a step across that edge at the body's height (feet, head; a climb's levels too) is not one.
   const across = (c: Cell, x: number, z: number, first: number, levels: number): boolean => {
     const toward = x < c.x ? 'w' : x > c.x ? 'e' : z < c.z ? 'n' : 's';
@@ -121,6 +126,32 @@ export function walkStepsFrom(read: BlockReader, c: Cell, step: (x: number, y: n
     if (standable(read, c.x, c.y + 1, c.z)) step(c.x, c.y + 1, c.z);
     const below = read(c.x, c.y - 1, c.z);
     if (isWater(below) || climbable(below)) step(c.x, c.y - 1, c.z);
+  }
+  if (options.diagonal) diagonalStepsFrom(read, c, step);
+}
+
+/**
+ * The diagonal steps of the route search without digging or laying (mineflayer-pathfinder getMoveDiagonal): to the cell across a corner on the level, one up (the cell across is a wall and the one above it
+ * can be stood in, room over the head, at most MAX_CLIMB), one down (the cell across is open and the one below it can be stood in). Each needs one of the two ways round the corner open, feet and head
+ * (at the height it lands: one up for a climb): a corner shut on both sides is no step. A flat diagonal in or out of water is not used (the body's own diagonalInWater). Not looked at (they are
+ * read as open, so a place is called closed less often, never more): the thin boxes of a plate, a fence or a pane at a corner, and the corner of a magma block or lava; the route search of the body refuses
+ * those, so the count may call a place open that the body cannot leave by the diagonal.
+ */
+export function diagonalStepsFrom(read: BlockReader, c: Cell, step: (x: number, y: number, z: number) => void): void {
+  const here = read(c.x, c.y, c.z);
+  const pair = (x: number, y: number, z: number): boolean => passable(read(x, y, z)) && passable(read(x, y + 1, z));
+  for (const [dx, dz] of [[1, 1], [1, -1], [-1, 1], [-1, -1]] as const) {
+    const x = c.x + dx, z = c.z + dz;
+    const around = (y: number): boolean => pair(c.x, y, z) || pair(x, y, c.z);
+    if (passable(read(x, c.y, z))) {
+      if (standable(read, x, c.y, z)) {
+        if (around(c.y) && !isWater(here) && !isWater(read(x, c.y, z))) step(x, c.y, z);
+      } else if (around(c.y) && passable(read(x, c.y + 1, z)) && standable(read, x, c.y - 1, z) && !isWater(read(x, c.y - 1, z))) {
+        step(x, c.y - 1, z);
+      }
+      continue;
+    }
+    if (standable(read, x, c.y + 1, z) && passable(read(c.x, c.y + 2, c.z)) && climbRise(read, c.x, c.y, c.z, x, z) <= MAX_CLIMB + 1e-9 && around(c.y + 1)) step(x, c.y + 1, z);
   }
 }
 

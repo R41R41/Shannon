@@ -12,7 +12,8 @@ import { climbRise, enterable, isClimbable as isClimbableCell, isWater, MAX_CLIM
  *
  * Two ways:
  *  - 'out'  the cells the body can walk TO from the start, by the walk's own rule (probeTools.walkStepsFrom: the rule probe path's search uses; one step up,
- *           a drop of three, the safe parkour, swimming and ladders). A drop may be possible where a climb back is not, so 'out' and 'in' differ.
+ *           a drop of three, the safe parkour, swimming and ladders) AND the diagonal steps of the route search (11/30 fix 8, C3: probe path's search does not take them, this count does,
+ *           because in the 7th run five of six places counted closed had a diagonal way out). A drop may be possible where a climb back is not, so 'out' and 'in' differ.
  *  - 'in'   the cells from which an enderman can walk TO the start. An enderman steps up one and comes down three at most (the ordinary mob's fall); it does
  *           not parkour. Its height (2.9) and its dislike of water are NOT used to shut a way: not knowing them exactly, the count errs to "it can come"
  *           (a wider set, so a pocket is called closed less often, never more).
@@ -111,7 +112,8 @@ export function countPocket(read: BlockReader, sources: Cell[], options: { way: 
   };
   for (const source of sources) add(source.x, source.y, source.z);
   if (options.way === 'out' && sources.length === 1) together.add(keyOf(sources[0].x, sources[0].y, sources[0].z));
-  const step = options.way === 'out' ? walkStepsFrom : comeStepsTo;
+  // 'out' counts the diagonal steps of the route search too (probeTools.diagonalStepsFrom, 11/30 fix 8 C3); 'in' does not (an enderman's diagonal needs both sides open, and two four-way steps reach the same cell).
+  const step = options.way === 'out' ? (readCell: BlockReader, cell: Cell, to: (x: number, y: number, z: number) => void) => walkStepsFrom(readCell, cell, to, { diagonal: true }) : comeStepsTo;
   let state: PocketState = 'closed', unknownBecause: Pocket['unknownBecause'];
   for (let i = 0; i < queue.length; i++) {
     if (stopped || queue.length > maxCells) { state = 'open'; break; }
