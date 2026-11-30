@@ -249,6 +249,7 @@ describe('task-bound native Minecraft goal evidence', () => {
     await expect(body.execute(command({ deadlineAt: new Date(f.now() - 1).toISOString() }), new AbortController().signal)).rejects.toThrow('BODY_DEADLINE');
     // The goal evidence's own listener is gone with the body. The one that stays is the connection's death ledger (utils/deathLedger: the deaths this connection
     // saw, kept for the attack hand's `already`; it belongs to the connection and is emptied at its `end`), which the body now starts with it (continue contracts 1).
-    await body.dispose(); expect(f.bot.listenerCount('entityDead')).toBe(listenersBefore + 1);
+    // So does its kill record (utils/killRecord, 11/30: the deaths the body caused, one per connection).
+    await body.dispose(); expect(f.bot.listenerCount('entityDead')).toBe(listenersBefore + 2);
   });
 });

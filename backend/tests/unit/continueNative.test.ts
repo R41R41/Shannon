@@ -271,7 +271,7 @@ describe('the blows the body took (amendment A-4)', () => {
   });
   it('the observation carries state.combat.recentHits', async () => {
     const { body } = fixture();
-    expect((body.observe().state as any).combat).toEqual({ recentHits: [] });
+    expect((body.observe().state as any).combat).toEqual({ recentHits: [], ownKills: [] });
     await body.dispose();
   });
 });
