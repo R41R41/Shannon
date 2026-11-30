@@ -345,7 +345,8 @@ export async function portal(parent: StepContext, args: PortalArgs): Promise<Ste
 }
 
 
-const COMMON_FIELDS = ['do', 'rel', 'note', 'onFail'];
+/** The fields every hand takes (act.ts); without `dependsOn` a portal hand that named it was refused (11/30). */
+const COMMON_FIELDS = ['do', 'rel', 'note', 'onFail', 'dependsOn'];
 const BLOCK_NAME = /^[a-z][a-z0-9_]{0,39}$/u;
 /**
  * What is wrong with a portal hand beyond the schema, in the head's own ranges (minecraftActHandRules.ts: needs `at` and `axis`; may `block`, `enter`,

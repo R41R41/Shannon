@@ -306,6 +306,7 @@ describe('portal: the cells and the head\'s ranges', () => {
     const ok = () => true;
     const hand = (extra: Record<string, unknown> = {}) => ({ do: 'portal', at: [{}], axis: 'x', ...extra });
     expect(portalProblem(hand({ block: 'obsidian', enter: false, canPlace: ['cobblestone'], maxPlace: 5, seconds: 60, rel: true }), ok)).toBeNull();
+    expect(portalProblem(hand({ dependsOn: [1], onFail: 'continue', note: 'x' }), ok)).toBeNull();
     expect(portalProblem({ do: 'portal', axis: 'x' }, ok)).toContain('at は枠の内側の左下のマス 1 つ');
     expect(portalProblem(hand({ at: [{}, {}] }), ok)).toContain('1 つ');
     expect(portalProblem({ do: 'portal', at: [{}] }, ok)).toContain('axis');

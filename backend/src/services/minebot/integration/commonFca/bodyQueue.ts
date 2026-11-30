@@ -34,8 +34,11 @@ export type QueueEnvelope = z.infer<typeof ENVELOPE>;
 const WAITING_MAX = 2;
 /** How many ended items are remembered (the references of `dependsOn` can name any of the items of the queue; a queue holds three at a time). */
 const RECENT_MAX = 64;
-/** How far ahead a queue command's deadline may lie (it only has to reach the item; the item's own limit is `maxMs` from its start). */
-export const QUEUE_ACCEPT_WINDOW_MS = 630_000;
+/**
+ * How far ahead a queue command's deadline may lie (it only has to reach the item; the item's own limit is `maxMs` from its start). The head sends 630 s at most (its DEADLINE_CAP_MS) and, since a go
+ * to one place may take 300 s (11/30), it sends just that for about 4 items in 10: with the same number here, a body clock a little behind the head's would turn them back.
+ */
+export const QUEUE_ACCEPT_WINDOW_MS = 720_000;
 
 /** The command's envelope: undefined for an ordinary command, null when it carries one that is not a well formed act item, else the envelope. */
 export function readEnvelope(command: Command): QueueEnvelope | null | undefined {

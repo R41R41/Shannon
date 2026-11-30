@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CommonFcaControlLoop, type CommonFcaActuator } from '../../src/services/minebot/integration/commonFca/controlLoop.js';
+import { QUEUE_ACCEPT_WINDOW_MS } from '../../src/services/minebot/integration/commonFca/bodyQueue.js';
 import type { MinecraftControlCommand as Command, MinecraftControlReceipt as Receipt } from '../../src/services/minebot/integration/commonFca/minecraftControlContract.js';
 
 // Reconstructed transport fixture, not Minecraft success evidence. q110/q111 item ids,
@@ -144,5 +145,23 @@ describe('obsidian queue time uses the existing public exception, without extend
     expect(f.loop.leaseHeld).toBe(true);
     expect(await f.receipts()).toEqual(expect.arrayContaining([expect.objectContaining({ id: a.id, outcome: 'unknown', inputsReleased: false })]));
     expect(f.actuator.execute).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('11/30: what the head may send is not turned back', () => {
+  it('takes an obsidian hand over 160 s that names the hands it depends on', async () => {
+    const f = fixture(), command = item('obsidian-depends', 220_000, [{ ...obsidian(), dependsOn: [] }]);
+    await f.deliver(command);
+    expect(f.started).toEqual([command.id]);
+    f.running.get(command.id)!.finish();
+  });
+  it('takes a deadline at the head\'s 630 s when its clock is a little ahead, and not one past the window', async () => {
+    const f = fixture(), hands = [{ do: 'dig', at: [{ x: 202, y: -58, z: 170 }] }];
+    const at = (milliseconds: number) => ({ deadlineAt: new Date(NOW + milliseconds).toISOString() });
+    await f.deliver(item('past-the-window', 19_465, hands, at(QUEUE_ACCEPT_WINDOW_MS + 1_000)));
+    expect(f.started).toEqual([]);
+    await f.deliver(item('at-the-cap', 19_465, hands, at(630_000 + 2_000)));
+    expect(f.started).toEqual(['at-the-cap']);
+    f.running.get('at-the-cap')!.finish();
   });
 });

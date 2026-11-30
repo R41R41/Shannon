@@ -5,7 +5,8 @@ export const OBSIDIAN_LIMITS = { sources: 24, seconds: 300 } as const;
 export const OBSIDIAN_RECOVERY_MS = 20_000;
 export const OBSIDIAN_ACT_MAX_MS = OBSIDIAN_LIMITS.seconds * 1000 + OBSIDIAN_RECOVERY_MS;
 
-const COMMON_FIELDS = ['do', 'rel', 'note', 'onFail'];
+/** The fields every hand takes (act.ts). 11/30: without `dependsOn` a hand that named it was refused, and over 160 s the whole act was turned back (its time was not counted, below). */
+const COMMON_FIELDS = ['do', 'rel', 'note', 'onFail', 'dependsOn'];
 const BLOCK_NAME = /^[a-z][a-z0-9_]{0,39}$/u;
 /**
  * What is wrong with an obsidian hand beyond the schema, in the head's own ranges (minecraftActHandRules.ts: needs `at`; may `count`, `seconds`,
