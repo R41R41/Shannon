@@ -58,15 +58,6 @@ async function walkSearch(read: BlockReader, from: Cell, goals: Set<string>, box
   const queue: Cell[] = [from];
   let goal: string | null = goals.has(start) ? start : null, limited = false;
   const inside = (x: number, y: number, z: number) => x >= box.x0 && x <= box.x1 && y >= box.y0 && y <= box.y1 && z >= box.z0 && z <= box.z1;
-  // run 47: an open trapdoor's plate stands on one edge of its cell, a whole block high: a step across that edge at the body's height (feet, head; a climb's levels too) is not one.
-  const across = (c: Cell, x: number, z: number, first: number, levels: number): boolean => {
-    const toward = x < c.x ? 'w' : x > c.x ? 'e' : z < c.z ? 'n' : 's';
-    const from = toward === 'w' ? 'e' : toward === 'e' ? 'w' : toward === 'n' ? 's' : 'n';
-    for (let dy = first; dy < first + levels; dy++) {
-      if (read(x, c.y + dy, z)?.plates?.includes(from) || read(c.x, c.y + dy, c.z)?.plates?.includes(toward)) return true;
-    }
-    return false;
-  };
   const push = (c: Cell, x: number, y: number, z: number) => {
     if (!inside(x, y, z)) return;
     const k = key(x, y, z);
@@ -79,41 +70,58 @@ async function walkSearch(read: BlockReader, from: Cell, goals: Set<string>, box
     if (dist.size >= maxCells || performance.now() > deadline) { limited = true; break; }
     if ((i & 255) === 0 && slicer.due()) await slicer.pause();
     const c = queue[i];
-    const here = read(c.x, c.y, c.z);
-    for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as const) {
-      const x = c.x + dx, z = c.z + dz;
-      if (standable(read, x, c.y, z)) { if (!across(c, x, z, 0, 2)) push(c, x, c.y, z); continue; }
-      // A climb of one: room over the head, and no more than the route search climbs (r7: 1.2 from the floor stood on; a fence is no step).
-      if (standable(read, x, c.y + 1, z) && passable(read(c.x, c.y + 2, c.z)) && climbRise(read, c.x, c.y, c.z, x, z) <= MAX_CLIMB + 1e-9) { if (!across(c, x, z, 1, 2)) push(c, x, c.y + 1, z); continue; }
-      if (!passable(read(x, c.y, z)) || !passable(read(x, c.y + 1, z)) || across(c, x, z, 0, 2)) continue;
-      // Off the edge: the cell it lands in, within three (water too: the walk's movements keep infiniteLiquidDropdownDistance off). The
-      // cells fallen through are open ones (leaves and doors under the feet are not broken or opened: they are landed on, or no way).
-      let fall = 0;
-      for (let k = 1; k <= MAX_FALL + 1; k++) {
-        const cell = read(x, c.y - k, z);
-        if (isWater(cell)) { if (k <= MAX_FALL) push(c, x, c.y - k, z); fall = k; break; }
-        if (!enterable(cell)) { if (k - 1 >= 1 && k - 1 <= MAX_FALL && floorOf(cell)) push(c, x, c.y - k + 1, z); fall = k - 1; break; }
-        fall = k;
-      }
-      // The walk's safe parkour (utils/setMovements): a gap of one to three jumped to the same height, only where falling into it would
-      // be a drop of three at most (or water).
-      if (fall >= 1 && enterable(read(c.x, c.y + 2, c.z)) && enterable(read(x, c.y, z)) && enterable(read(x, c.y + 1, z))) {
-        for (let gap = 1; gap <= 3; gap++) {
-          const gx = c.x + dx * gap, gz = c.z + dz * gap;
-          if (!enterable(read(gx, c.y, gz)) || !enterable(read(gx, c.y + 1, gz)) || !enterable(read(gx, c.y + 2, gz))) break;
-          if (gapFall(read, gx, c.y, gz) > MAX_FALL) break;
-          const lx = c.x + dx * (gap + 1), lz = c.z + dz * (gap + 1);
-          if (standable(read, lx, c.y, lz) && enterable(read(lx, c.y + 2, lz))) { push(c, lx, c.y, lz); break; }
-        }
-      }
-    }
-    if (isWater(here) || climbable(here)) {
-      if (standable(read, c.x, c.y + 1, c.z)) push(c, c.x, c.y + 1, c.z);
-      const below = read(c.x, c.y - 1, c.z);
-      if (isWater(below) || climbable(below)) push(c, c.x, c.y - 1, c.z);
-    }
+    walkStepsFrom(read, c, (x, y, z) => push(c, x, y, z));
   }
   return { dist, prev, limited, goal };
+}
+
+/**
+ * The cells a body standing in `c` can step to without digging or laying a block, by the walk's rules (a step across, a climb of one with room over the head, a drop of three at most,
+ * the safe parkour over a gap, swimming and ladders): each one is given to `step`. The one rule shared by probe path's search and by the pocket count (utils/walkPocket), so the two never differ.
+ */
+export function walkStepsFrom(read: BlockReader, c: Cell, step: (x: number, y: number, z: number) => void): void {
+  // run 47: an open trapdoor's plate stands on one edge of its cell, a whole block high: a step across that edge at the body's height (feet, head; a climb's levels too) is not one.
+  const across = (c: Cell, x: number, z: number, first: number, levels: number): boolean => {
+    const toward = x < c.x ? 'w' : x > c.x ? 'e' : z < c.z ? 'n' : 's';
+    const from = toward === 'w' ? 'e' : toward === 'e' ? 'w' : toward === 'n' ? 's' : 'n';
+    for (let dy = first; dy < first + levels; dy++) {
+      if (read(x, c.y + dy, z)?.plates?.includes(from) || read(c.x, c.y + dy, c.z)?.plates?.includes(toward)) return true;
+    }
+    return false;
+  };
+  const here = read(c.x, c.y, c.z);
+  for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as const) {
+    const x = c.x + dx, z = c.z + dz;
+    if (standable(read, x, c.y, z)) { if (!across(c, x, z, 0, 2)) step(x, c.y, z); continue; }
+    // A climb of one: room over the head, and no more than the route search climbs (r7: 1.2 from the floor stood on; a fence is no step).
+    if (standable(read, x, c.y + 1, z) && passable(read(c.x, c.y + 2, c.z)) && climbRise(read, c.x, c.y, c.z, x, z) <= MAX_CLIMB + 1e-9) { if (!across(c, x, z, 1, 2)) step(x, c.y + 1, z); continue; }
+    if (!passable(read(x, c.y, z)) || !passable(read(x, c.y + 1, z)) || across(c, x, z, 0, 2)) continue;
+    // Off the edge: the cell it lands in, within three (water too: the walk's movements keep infiniteLiquidDropdownDistance off). The
+    // cells fallen through are open ones (leaves and doors under the feet are not broken or opened: they are landed on, or no way).
+    let fall = 0;
+    for (let k = 1; k <= MAX_FALL + 1; k++) {
+      const cell = read(x, c.y - k, z);
+      if (isWater(cell)) { if (k <= MAX_FALL) step(x, c.y - k, z); fall = k; break; }
+      if (!enterable(cell)) { if (k - 1 >= 1 && k - 1 <= MAX_FALL && floorOf(cell)) step(x, c.y - k + 1, z); fall = k - 1; break; }
+      fall = k;
+    }
+    // The walk's safe parkour (utils/setMovements): a gap of one to three jumped to the same height, only where falling into it would
+    // be a drop of three at most (or water).
+    if (fall >= 1 && enterable(read(c.x, c.y + 2, c.z)) && enterable(read(x, c.y, z)) && enterable(read(x, c.y + 1, z))) {
+      for (let gap = 1; gap <= 3; gap++) {
+        const gx = c.x + dx * gap, gz = c.z + dz * gap;
+        if (!enterable(read(gx, c.y, gz)) || !enterable(read(gx, c.y + 1, gz)) || !enterable(read(gx, c.y + 2, gz))) break;
+        if (gapFall(read, gx, c.y, gz) > MAX_FALL) break;
+        const lx = c.x + dx * (gap + 1), lz = c.z + dz * (gap + 1);
+        if (standable(read, lx, c.y, lz) && enterable(read(lx, c.y + 2, lz))) { step(lx, c.y, lz); break; }
+      }
+    }
+  }
+  if (isWater(here) || climbable(here)) {
+    if (standable(read, c.x, c.y + 1, c.z)) step(c.x, c.y + 1, c.z);
+    const below = read(c.x, c.y - 1, c.z);
+    if (isWater(below) || climbable(below)) step(c.x, c.y - 1, c.z);
+  }
 }
 
 /** How far a body would fall into a gap cell before landing (water: 0; nothing to land on within 64: Infinity), as setMovements' gapDrop. */

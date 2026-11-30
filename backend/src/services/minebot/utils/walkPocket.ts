@@ -1,0 +1,175 @@
+import type { BlockReader, Cell } from './localMap.js';
+import { walkStepsFrom } from './probeTools.js';
+import { climbRise, enterable, isClimbable as isClimbableCell, isWater, MAX_CLIMB, MAX_FALL, passable, standable } from './walkRules.js';
+
+/**
+ * How many cells of floor a body can walk on from a place (or to a place) without digging or laying a block: counted up to a limit of cells and of time.
+ * Why (11/30, run 8a, fifth try): 18 of 21 walks to a group ended on "no way". The body had walked down into a hollow with about 300 cells of floor and no way
+ * up (a drop it could take and no step it could climb), and everything after was the search running out of cells there; nothing said so to the head, which hunted
+ * from the hollow for about 6 minutes. The count answers three things: is the place a closed pocket (the hunt's walk does not step down into one that holds
+ * nothing of its goal), is the body in one (so the reason for a walk that went nowhere is the place, not the group), and can an enderman walk to a roof site
+ * (a site in a pocket that no enderman stands in brings nobody).
+ *
+ * Two ways:
+ *  - 'out'  the cells the body can walk TO from the start, by the walk's own rule (probeTools.walkStepsFrom: the rule probe path's search uses; one step up,
+ *           a drop of three, the safe parkour, swimming and ladders). A drop may be possible where a climb back is not, so 'out' and 'in' differ.
+ *  - 'in'   the cells from which an enderman can walk TO the start. An enderman steps up one and comes down three at most (the ordinary mob's fall); it does
+ *           not parkour. Its height (2.9) and its dislike of water are NOT used to shut a way: not knowing them exactly, the count errs to "it can come"
+ *           (a wider set, so a pocket is called closed less often, never more).
+ *
+ * Three answers: 'closed' (every reachable cell was counted and the walk ends in walls), 'open' (the limit of cells was passed: it goes on, so it is no pocket),
+ * 'unknown' (time ran out, or a cell next to the walk is not loaded). Callers treat 'unknown' as 'open': they act as they did before the count existed.
+ */
+export type PocketState = 'closed' | 'open' | 'unknown';
+export interface Pocket {
+  state: PocketState;
+  /** Cells counted (all of them when closed, the limit's worth when open). */
+  cells: number;
+  /** The extent of the cells counted along each axis (east-west, north-south, up-down), in cells. */
+  width: { x: number; z: number; y: number };
+  /** Whether a cell is among those counted (a closed pocket's whole floor). */
+  has(cell: Cell): boolean;
+  /** Whether any of the cells counted passes `test` (a closed pocket's whole floor; the limit's worth of an open one). */
+  some(test: (cell: Cell) => boolean): boolean;
+  /** The cells counted. */
+  list(): Cell[];
+  /**
+   * The cells counted that the start is walked back from as well (steps across and one step up, each of which has its way back: 'out' from one start only). What is walked to from
+   * any of them is exactly what is walked to from the start, so one count answers for all of them.
+   */
+  both(): Cell[];
+  /** Why 'unknown'. */
+  unknownBecause?: 'time' | 'unloaded';
+}
+
+/**
+ * The limits. 800 cells: counted on the fifth run's ground, the hollow closes at 242 cells for the body ('out') and 298 for an enderman ('in'), a third of the limit; a floor of
+ * 800 cells (a 28 by 28 square) is room enough to hunt in, so a count that passes it says "open" (it is no trap, and a count that went on would only cost). With the body's own
+ * reader (shared blocks, symbols kept) the count takes about 0.03 ms a cell: 800 cells are about 25 ms, the hollow about 10 ms. 100 ms of time: the count runs inside a route
+ * search and inside the roof sites' read (300 / 800 ms budgets), so a slow count (a cold read of the world) is cut and says "unknown".
+ */
+export const POCKET_MAX_CELLS = 800;
+export const POCKET_MAX_MS = 100;
+
+const keyOf = (x: number, y: number, z: number) => `${x},${y},${z}`;
+
+/**
+ * The cells an enderman can step from to reach `c` (its own way back from c: one up, three down; the walk's rule for what is standable). Read the other way round
+ * from walkStepsFrom: that gives where a body goes from c, this gives who can come to c.
+ */
+export function comeStepsTo(read: BlockReader, c: Cell, from: (x: number, y: number, z: number) => void): void {
+  for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as const) {
+    const x = c.x + dx, z = c.z + dz;
+    // From beside: the same level.
+    if (standable(read, x, c.y, z)) from(x, c.y, z);
+    // From a cell down: one step up (room over its head, the climb the route search allows).
+    if (standable(read, x, c.y - 1, z) && passable(read(x, c.y + 1, z)) && climbRise(read, x, c.y - 1, z, c.x, c.z) <= MAX_CLIMB + 1e-9) from(x, c.y - 1, z);
+    // From above: a drop of up to MAX_FALL into c's column (the cells it falls through are open; at the edge it steps off, feet and head clear).
+    for (let k = 1; k <= MAX_FALL; k++) {
+      const y = c.y + k;
+      if (!enterable(read(c.x, y - 1, c.z))) break;
+      if (passable(read(c.x, y, c.z)) && passable(read(c.x, y + 1, c.z)) && standable(read, x, y, z)) from(x, y, z);
+    }
+  }
+  // Up and down a ladder or in water: the neighbours above and below that move in those.
+  const here = read(c.x, c.y, c.z);
+  const below = read(c.x, c.y - 1, c.z), above = read(c.x, c.y + 1, c.z);
+  if ((isWater(below) || isClimbableCell(below)) && standable(read, c.x, c.y - 1, c.z)) from(c.x, c.y - 1, c.z);
+  if ((isWater(here) || isClimbableCell(here)) && (isWater(above) || isClimbableCell(above)) && standable(read, c.x, c.y + 1, c.z)) from(c.x, c.y + 1, c.z);
+}
+
+/** Counts the floor a body can walk to ('out') or an enderman can walk from ('in') starting from `sources`, up to the limits. */
+export function countPocket(read: BlockReader, sources: Cell[], options: { way: 'out' | 'in'; maxCells?: number; maxMs?: number; /** Ends the count 'open' as soon as a cell counted passes this test (a cell that proves the place is not shut in: an enderman stands there). */ stopAt?: (x: number, y: number, z: number) => boolean }): Pocket {
+  const maxCells = options.maxCells ?? POCKET_MAX_CELLS, maxMs = options.maxMs ?? POCKET_MAX_MS;
+  const until = performance.now() + maxMs;
+  let unloaded = false;
+  // Each cell is read once per count: the steps read the same neighbours again and again, and a read of the world (bodyReader) is the count's cost.
+  const memo = new Map<string, ReturnType<BlockReader>>();
+  const look: BlockReader = (x, y, z) => {
+    const k = keyOf(x, y, z);
+    let block = memo.get(k);
+    if (block === undefined) { block = read(x, y, z); memo.set(k, block); if (!block) unloaded = true; }
+    return block;
+  };
+  const seen = new Set<string>(), queue: Cell[] = [];
+  const box = { x0: Infinity, x1: -Infinity, y0: Infinity, y1: -Infinity, z0: Infinity, z1: -Infinity };
+  const add = (x: number, y: number, z: number) => {
+    const k = keyOf(x, y, z);
+    if (seen.has(k)) return;
+    seen.add(k); queue.push({ x, y, z });
+    box.x0 = Math.min(box.x0, x); box.x1 = Math.max(box.x1, x); box.y0 = Math.min(box.y0, y); box.y1 = Math.max(box.y1, y); box.z0 = Math.min(box.z0, z); box.z1 = Math.max(box.z1, z);
+  };
+  // Cells that are walked to from the start and back (a step across, a step up of one: the way back is the step across or the drop of one). Found along the first way a cell was reached.
+  const together = new Set<string>();
+  let from: Cell | null = null, fromTogether = false;
+  let stopped = false;
+  const addFrom = (x: number, y: number, z: number) => {
+    const fresh = !seen.has(keyOf(x, y, z));
+    add(x, y, z);
+    if (fresh && options.stopAt?.(x, y, z)) stopped = true;
+    if (fresh && from && fromTogether && Math.abs(x - from.x) + Math.abs(z - from.z) === 1 && (y === from.y || y === from.y + 1)) together.add(keyOf(x, y, z));
+  };
+  for (const source of sources) add(source.x, source.y, source.z);
+  if (options.way === 'out' && sources.length === 1) together.add(keyOf(sources[0].x, sources[0].y, sources[0].z));
+  const step = options.way === 'out' ? walkStepsFrom : comeStepsTo;
+  let state: PocketState = 'closed', unknownBecause: Pocket['unknownBecause'];
+  for (let i = 0; i < queue.length; i++) {
+    if (stopped || queue.length > maxCells) { state = 'open'; break; }
+    if ((i & 15) === 0 && performance.now() > until) { state = 'unknown'; unknownBecause = 'time'; break; }
+    from = queue[i]; fromTogether = together.has(keyOf(from.x, from.y, from.z));
+    step(look, from, addFrom);
+  }
+  // A cell beside the walk that is not loaded might be the way on: the count says it does not know (a closed pocket is only one that was read whole).
+  if (state === 'closed' && unloaded) { state = 'unknown'; unknownBecause = 'unloaded'; }
+  const width = queue.length ? { x: box.x1 - box.x0 + 1, z: box.z1 - box.z0 + 1, y: box.y1 - box.y0 + 1 } : { x: 0, z: 0, y: 0 };
+  return { state, cells: queue.length, width, has: cell => seen.has(keyOf(cell.x, cell.y, cell.z)), some: test => queue.some(test), list: () => queue.slice(), both: () => queue.filter(cell => together.has(keyOf(cell.x, cell.y, cell.z))), ...(unknownBecause ? { unknownBecause } : {}) };
+}
+
+/** What a pocket is in the words the head reads: "歩いて行ける床は約 300 マス（東西 22・南北 24・上下 11）". */
+export function pocketSizeWords(pocket: Pocket): string {
+  const count = pocket.cells < 30 ? `${pocket.cells} マス` : `約 ${Math.round(pocket.cells / 10) * 10} マス`;
+  return `${count}（東西 ${pocket.width.x}・南北 ${pocket.width.z}・上下 ${pocket.width.y}）`;
+}
+/** How a body gets out of a pocket it cannot walk out of, as probe kind=roofsite says it (maxDig 40〜60・maxPlace 24〜30, canDig with the stone round the feet): one way of saying it for the head. */
+export const POCKET_WAY_OUT = '掘る・置くを許した go（maxDig 40〜60・maxPlace 24〜30、canDig に足元の周りの石も入れる）なら出られるかもしれない';
+
+/**
+ * The cells an enderman stands in to come at a roof (about the cell `roof`: the roof is a 3 by 3 hole, so it comes to the ring two cells out; one cell up or down from the roof's
+ * level, the first it can stand in, as the camp's walkableAround reads the ring). Empty when none of the ring can be stood in.
+ */
+export function roofApproach(read: BlockReader, roof: Cell): Cell[] {
+  const cells: Cell[] = [];
+  for (let dx = -2; dx <= 2; dx++) for (let dz = -2; dz <= 2; dz++) {
+    if (Math.max(Math.abs(dx), Math.abs(dz)) !== 2) continue;
+    for (const dy of [0, 1, -1]) {
+      if (standable(read, roof.x + dx, roof.y + dy, roof.z + dz)) { cells.push({ x: roof.x + dx, y: roof.y + dy, z: roof.z + dz }); break; }
+    }
+  }
+  return cells;
+}
+
+/** The feet cell of a creature standing at a position (its box is in the cell its feet are in). */
+export const feetOf = (position: { x: number; y: number; z: number }): Cell => ({ x: Math.floor(position.x), y: Math.floor(position.y + 1e-3), z: Math.floor(position.z) });
+
+export interface EndermenWay {
+  /** 'closed': the cells an enderman walks to the roof from were all counted (`cells` of them); 'open': they go on (or could not be counted): nothing is known of any one enderman. */
+  state: PocketState;
+  cells: number;
+  /** The endermen asked about, and how many of them stand where the roof can be walked to from ('closed' only; `of` otherwise: no enderman is ruled out). */
+  of: number;
+  comers: number;
+  pocket: Pocket;
+}
+/**
+ * Whether the endermen can walk to a roof at `roof` (the count 'in' from the roof's ring). A closed count rules out the ones that stand outside it. An open one rules out none,
+ * and so does an unknown one (time, cells not loaded): every one of them "can come", which is what the callers did before this existed.
+ */
+export function endermenWalkTo(read: BlockReader, roof: Cell, endermen: Array<{ x: number; y: number; z: number }>, options: { maxMs?: number; maxCells?: number } = {}): EndermenWay {
+  const where = endermen.map(feetOf);
+  // An enderman met on the way proves the ground is not shut in against all of them at once: the count ends there (and says 'open').
+  const at = new Set(where.flatMap(cell => [0, 1, -1].map(dy => keyOf(cell.x, cell.y + dy, cell.z))));
+  const pocket = countPocket(read, roofApproach(read, roof), { way: 'in', ...options, stopAt: (x, y, z) => at.has(keyOf(x, y, z)) });
+  if (pocket.state !== 'closed') return { state: pocket.state, cells: pocket.cells, of: where.length, comers: where.length, pocket };
+  const comers = where.filter(cell => [0, 1, -1].some(dy => pocket.has({ x: cell.x, y: cell.y + dy, z: cell.z }))).length;
+  return { state: 'closed', cells: pocket.cells, of: where.length, comers, pocket };
+}
