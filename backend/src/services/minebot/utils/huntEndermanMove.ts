@@ -192,7 +192,7 @@ const edgeStops = (bot: any): number => Number(bot.edgeGuard?.stops ?? 0);
  * to blame, so none is marked and the hand does not walk to another group (the others are as far). The words say how big the pocket is and how a go gets out.
  * Already within 9 m with no enderman's eyes in sight (the hunt waited 8 s there, again and again: 8 such "walks" of 0 s on 11/30): steps to the nearest stand that sees one (moveToSightOf).
  */
-export async function moveToGroup(ctx: StepContext, group: { x: number; y: number; z: number; n: number; d: number }, options: { endAt?: number; watch?: () => HuntThreat | null; /** The endermen the walk may stop for when one is in sight and can be stared at (the hunt's picks, none it has given up on). */ targets?: () => Array<{ id: number; position: { x: number; y: number; z: number } }>; /** The hand's pick range (the head's `range`, at most 64): no walk stops for one farther than that less a margin (sightFarOf). */ range?: number } = {}): Promise<{ moved: boolean; words: string; sighted?: { id: number; distance: number | null }; threat?: HuntThreat; useless?: boolean; trapped?: boolean; /** The pocket and its way out in one sentence for the head of the hunt's line (walkPocket.pocketHeadWords), when `trapped`. */ pocketWords?: string; angry?: AngryOne; rimBlocked?: boolean }> {
+export async function moveToGroup(ctx: StepContext, group: { x: number; y: number; z: number; n: number; d: number }, options: { endAt?: number; watch?: () => HuntThreat | null; /** The endermen the walk may stop for when one is in sight and can be stared at (the hunt's picks, none it has given up on). */ targets?: () => Array<{ id: number; position: { x: number; y: number; z: number } }>; /** The hand's pick range (the head's `range`, at most 64): no walk stops for one farther than that less a margin (sightFarOf). */ range?: number; /** Ones the walk does not stop for when they come (waited for again and again with no blow landed). */ passOver?: (id: number) => boolean } = {}): Promise<{ moved: boolean; words: string; sighted?: { id: number; distance: number | null }; threat?: HuntThreat; useless?: boolean; trapped?: boolean; /** The pocket and its way out in one sentence for the head of the hunt's line (walkPocket.pocketHeadWords), when `trapped`. */ pocketWords?: string; angry?: AngryOne; rimBlocked?: boolean }> {
   const bot = ctx.bot, navigator = bot.pathfinder, previous = navigator?.movements;
   if (!navigator || !bot.entity?.position) return { moved: false, words: '歩く道具が無い' };
   const stop = Math.min(options.endAt ?? Infinity, ctx.deadline);
@@ -239,7 +239,7 @@ export async function moveToGroup(ctx: StepContext, group: { x: number; y: numbe
   // Angry endermen left (huntAngryLeft): the cells beside a long fall are not stepped into while one is (keepOffLongFalls), and one that comes stops the walk (until, below).
   const angryAt = { at: 0, any: false };
   const angryNow = (): boolean => { const t = Date.now(); if (t - angryAt.at >= 250) { angryAt.at = t; angryAt.any = angryLeft(bot, t).length > 0; } return angryAt.any; };
-  const approach = angryComing();
+  const approach = angryComing(options.passOver);
   let comes: AngryOne | null = null, modeWas = false;
   setHuntWalking(bot, true);
   try {

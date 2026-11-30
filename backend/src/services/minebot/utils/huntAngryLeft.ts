@@ -87,14 +87,14 @@ export function angryLeft(bot: any, now = Date.now()): AngryOne[] {
 }
 
 /**
- * A walk's look for an angry one that comes: the nearest within COMES_NEAR_M that has closed in by COMES_CLOSING_M since it was first seen within COMES_WINDOW_MS ago, or is
+ * A walk's look for an angry one that comes (not one `passOver` names: waited for from a roof again and again with no blow landed, fight.ts noHitPass): the nearest within COMES_NEAR_M that has closed in by COMES_CLOSING_M since it was first seen within COMES_WINDOW_MS ago, or is
  * within COMES_CLOSE_M. Why not the distance alone: one that cannot come (it stands in a hollow 5 below, held at a roof it could not climb) stays at the same distance for minutes and
  * would stop every walk.
  * Why COMES_NEAR_M is 12: the one at the sixth try's death crossed 2.4 m in 0.23 s (about 10 m/s, the log's own times), and the body needs about a second from the stop to a safe
  * stand (the next look is 150 ms off; a step or two). 4 m, where the rim's own hand starts, was too late.
  */
 export const COMES_NEAR_M = 12, COMES_CLOSE_M = 4, COMES_CLOSING_M = 1, COMES_WINDOW_MS = 1500;
-export function angryComing(): { check(bot: any, now?: number): AngryOne | null } {
+export function angryComing(passOver: (id: number) => boolean = () => false): { check(bot: any, now?: number): AngryOne | null } {
   const samples = new Map<number, Array<{ at: number; distance: number }>>();
   // One within COMES_CLOSE_M when the walk began (an angry one left right by, a roof's stuck one) is told only when it closes in, until it has been seen farther than that once: the 4 m
   // rule would stop each walk at its first look and the hunt would fight it for 20 s again and again. One that appears within 4 m later (a teleport) is told at once.
@@ -106,7 +106,7 @@ export function angryComing(): { check(bot: any, now?: number): AngryOne | null 
       const all = angryLeft(bot, now);
       if (first) { first = false; for (const one of all) if (one.distance !== null && one.distance <= COMES_CLOSE_M) close.add(one.id); }
       for (const one of all) {
-        if (one.distance === null) continue;
+        if (one.distance === null || passOver(one.id)) continue;
         if (close.has(one.id) && one.distance > COMES_CLOSE_M) close.delete(one.id);
         const list = (samples.get(one.id) ?? []).filter(sample => now - sample.at <= COMES_WINDOW_MS);
         list.push({ at: now, distance: one.distance });

@@ -98,6 +98,15 @@ describe('angryComing: one that comes to the body in the walk', () => {
     expect(found?.id).toBe(1);
     expect(found?.distance).toBeCloseTo(9, 3);
   });
+  it('one the walk is told to pass over (waited for with no blow landed) is not told when it appears within 4 m or closes in; the others are', () => {
+    const bot = body([enderman(1, 30.5, 64, 0.5), enderman(2, 30.5, 64, 4.5)]);
+    const look = angryComing(id => id === 1);
+    expect(look.check(bot, 1_000)).toBeNull();
+    bot.entities[1].position = new Vec3(3.5, 64, 0.5);
+    expect(look.check(bot, 1_150)).toBeNull();
+    bot.entities[2].position = new Vec3(3.5, 64, 2.5);
+    expect(look.check(bot, 1_300)?.id).toBe(2);
+  });
   it('one that stands off within 12 m and does not close in is not told (a stuck one: 5 below in a hollow)', () => {
     const bot = body([enderman(2, 8.5, 59, 0.5)]);
     const look = angryComing();

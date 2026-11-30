@@ -339,6 +339,19 @@ export function tallyEndermanFight(bot: any, id: number, ms: number, landed: num
   return { hands: entry.hands, ms: entry.ms, landed: entry.landed };
 }
 export function forgetEndermanTally(bot: any, id: number): void { endermanTallies.get(nativeActionHost(bot))?.delete(id); }
+/**
+ * One that was waited for from a roof in at least NOHIT_HANDS hands without a blow landed, within NOHIT_PASS_MS of the last of them, is passed over for now: the pick takes another one
+ * first (it still takes this one when there is no other), and a walk to a group is not stopped for it. Not one that strikes the body now (strikingTheBody). Why: 11/30, run 8a, eighth
+ * try: #1093 got a roof five times (61 s) and #905 six times (47 s), 0 blows each, because an angry one is always the pick's first and the walk stopped for every one that came near.
+ */
+export const NOHIT_HANDS = 2, NOHIT_PASS_MS = 90_000;
+export function noHitPass(bot: any, id: number, now = Date.now()): boolean {
+  try {
+    const entry = endermanTallies.get(nativeActionHost(bot))?.get(id);
+    if (!entry || entry.hands < NOHIT_HANDS || entry.landed > 0 || now - entry.at > NOHIT_PASS_MS) return false;
+    return !strikingTheBody(bot, bot.entities?.[id], now);
+  } catch { return false; }
+}
 
 /**
  * The endermen this hunt has failed at (a stare that did not anger it, one that never came, one it could not reach): left out of its pick for the rest of the hunt
@@ -501,7 +514,7 @@ export function pickEnderman(bot: any): any {
   // 11/30: not one more than PICK_DY_MAX higher or lower (9-13 off took 25-128 s or never), unless it is already angry (it comes whatever is done).
   const level = (entity: any) => Math.abs(entity.position.y - at.y) <= PICK_DY_MAX || endermanAngry(bot.registry, entity);
   const all = endermenToPick(bot).near.filter(entity => !hiddenFromRoof(bot, entity) && level(entity));
-  const fresh = all.filter(entity => endermanMissCount(bot, entity.id) < MISS_STREAK_NOTE);
+  const fresh = all.filter(entity => endermanMissCount(bot, entity.id) < MISS_STREAK_NOTE && !noHitPass(bot, entity.id));
   const near = fresh.length ? fresh : all;
   const angry = near.find(entity => { try { return endermanAngry(bot.registry, entity); } catch { return false; } });
   if (angry) return angry;
@@ -754,7 +767,7 @@ async function fightWatched(ctx: StepContext, args: FightArgs): Promise<StepOutc
           const ids = new Set(inGroup.map(entity => entity.id));
           return [...inGroup, ...endermenToPick(bot).near.filter(entity => ok(entity) && !ids.has(entity.id))];
         };
-        const moved = await moveToGroup(ctx, group, { endAt: endAt - WATCH_LEFT_MS, watch: () => huntThreat(bot, walkFrom), targets: mayStopFor, range });
+        const moved = await moveToGroup(ctx, group, { endAt: endAt - WATCH_LEFT_MS, watch: () => huntThreat(bot, walkFrom), targets: mayStopFor, range, passOver: (id: number) => noHitPass(bot, id) });
         notes.push(moved.words);
         if (moved.trapped) { walkedTrapped = true; if (moved.pocketWords) trappedWords = moved.pocketWords; }
         // One came in sight (the walk ended in a cell that sees it, or stopped for it): the body steps off a rim first if it stands on one, and the pick below takes it.

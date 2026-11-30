@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { Vec3 } from 'vec3';
-import { endermanMissCount, endermanTallyWords, endermenFarther, endermenWithoutSight, endermanStuckAway, forgetEndermanTally, noteStuckAngry, pickEnderman, standoffBelow, tallyEndermanFight, withMissStreak } from '../../src/services/minebot/utils/primitives/fight.js';
+import { endermanMissCount, endermanTallyWords, endermenFarther, endermenWithoutSight, endermanStuckAway, forgetEndermanTally, noHitPass, noteStuckAngry, pickEnderman, standoffBelow, tallyEndermanFight, withMissStreak } from '../../src/services/minebot/utils/primitives/fight.js';
 import { noteHiddenFromRoof } from '../../src/services/minebot/utils/huntEndermanCamp.js';
 import { closedWord, stoppedLine } from '../../src/services/minebot/utils/actReport.js';
 
@@ -41,6 +41,35 @@ describe('fight picks the enderman of a roof hunt', () => {
   it('keeps the 8-30 m band ahead of a farther one, and an angry one ahead of all', () => {
     expect(pickEnderman(body({}, [enderman(3, 40.5), enderman(4, 20.5, 5.5)]))?.id).toBe(4);
     expect(pickEnderman(body({}, [enderman(3, 40.5), enderman(4, 20.5, 5.5), enderman(5, 45.5, -9.5, true)]))?.id).toBe(5);
+  });
+
+  // 11/30 run 8a, eighth try: an angry one that two roofs were built for with no blow landed was the pick's first again and again (#1093: five roofs, 61 s).
+  it('passes over an angry one that two hands waited for with no blow landed, for another; takes it again when it is the only one, and after the pass has run out', () => {
+    const bot = body({}, [enderman(1, 20.5, 5.5, true), enderman(2, 25.5, -9.5)]);
+    expect(pickEnderman(bot)?.id).toBe(1);
+    tallyEndermanFight(bot, 1, 15_000, 0);
+    expect(noHitPass(bot, 1)).toBe(false);
+    expect(pickEnderman(bot)?.id).toBe(1);
+    tallyEndermanFight(bot, 1, 15_000, 0);
+    expect(noHitPass(bot, 1)).toBe(true);
+    expect(pickEnderman(bot)?.id).toBe(2);
+    expect(pickEnderman(body({}, [enderman(1, 20.5, 5.5, true)]))?.id).toBe(1);
+    const late = body({}, [enderman(1, 20.5, 5.5, true), enderman(2, 25.5, -9.5)]);
+    tallyEndermanFight(late, 1, 15_000, 0, Date.now() - 100_000);
+    tallyEndermanFight(late, 1, 15_000, 0, Date.now() - 100_000);
+    expect(noHitPass(late, 1)).toBe(false);
+    expect(pickEnderman(late)?.id).toBe(1);
+  });
+  it('a blow landed in any hand, or its death, ends the pass', () => {
+    const bot = body({}, [enderman(1, 20.5, 5.5, true), enderman(2, 25.5, -9.5)]);
+    tallyEndermanFight(bot, 1, 15_000, 0);
+    tallyEndermanFight(bot, 1, 15_000, 2);
+    expect(noHitPass(bot, 1)).toBe(false);
+    const other = body({}, [enderman(1, 20.5, 5.5, true)]);
+    tallyEndermanFight(other, 1, 15_000, 0); tallyEndermanFight(other, 1, 15_000, 0);
+    expect(noHitPass(other, 1)).toBe(true);
+    forgetEndermanTally(other, 1);
+    expect(noHitPass(other, 1)).toBe(false);
   });
 
   it('gives none when none stands 12-64 m off (the caller keeps its own pick)', () => {
