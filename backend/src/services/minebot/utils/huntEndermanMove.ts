@@ -298,7 +298,11 @@ export async function moveToGroup(ctx: StepContext, group: { x: number; y: numbe
       if (ctx.stop?.aborted) throw new StepStopped(String(ctx.stop.reason));
       const legAt = Date.now(), legFrom = bot.entity.position.clone();
       let out: GoOutcome;
-      sightGoal?.setTargets(candidates());
+      // The goal gets the group's own endermen first (SightGoal reads the first few only: ones near the body that cannot be seen would crowd them out), then the rest, nearest the body first.
+      sightGoal?.setTargets((() => {
+        const list = candidates(), mine = (t: SightTarget) => Math.hypot(t.x - group.x, t.z - group.z) <= GROUP_NEAR_M && Math.abs(t.y - group.y) <= PICK_DY_MAX;
+        return [...list.filter(mine), ...list.filter(t => !mine(t))];
+      })());
       try { out = await goWith(ctx, goal, Math.min(MOVE_LEG_MS, walkEnd - Date.now()), { opened: [], leaves: 0 }, {
         keepSearching: true,
         // Every 150 ms: an angry one that comes stops the walk (the rim's own hand starts at 4 m, too late); one that appears (or goes) while the body walks changes the way the route is

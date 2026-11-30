@@ -340,3 +340,17 @@ describe('SightGoal: the time the lines may take', () => {
     expect(goal.isEnd({ x: 0, y: 64, z: 0 })).toBe(true);
   });
 });
+
+describe('the goal reads the endermen of the group first', () => {
+  it('ten endermen near the body that cannot be seen do not crowd out the two of the group 90 m off: the walk ends where one of the group is in sight', async () => {
+    const { ctx, bot } = world();
+    // ten that stand 10 m from the cell read below (under SIGHT_NEAR_M: never an end), nearer the body than the group's two
+    for (let i = 0; i < 10; i++) bot.entities[20 + i] = enderman(20 + i, 40.5, 64, -3 + i * 0.5);
+    bot.entities[5] = enderman(5, 85.5, 64, 2.5);
+    bot.entities[6] = enderman(6, 88.5, 64, -2.5);
+    let seen: number | null = null;
+    script.leg = (_n, _look, _o, goal) => { seen = goal.seen(30, 64, 0); return { noPath: true }; };
+    await moveToGroup(ctx, GROUP, { targets: () => Object.values(bot.entities) as any[] });
+    expect([5, 6]).toContain(seen);
+  });
+});
