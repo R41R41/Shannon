@@ -92,6 +92,12 @@ const MOVE_LEG_MS = 5_000;
 const MOVE_BLOCKED_LEGS = 2, MOVE_STILL_M = 1.5, MOVE_NO_WAY_MS = 15_000;
 const MOVE_LOITER_M = 6, MOVE_LOITER_MS = 15_000;
 const MOVE_EDGE_MS = 30_000, MOVE_EDGE_STOPS = 8, MOVE_EDGE_GAIN_M = 4;
+/**
+ * The edge guard held the body back over and over (11/30, run 8a, eighth try: three walks, 153, 157 and 129 stops, about 40 s, the body 0 to 4 m on): MOVE_EDGE_FAST_STOPS stops in
+ * MOVE_EDGE_FAST_MS without the group MOVE_EDGE_GAIN_M nearer end the walk as "edge" without the 30 s above, and a walk that ended "no way" with MOVE_EDGE_AS_STOPS or more of the guard's
+ * stops in it is told as the edge too: the head read 「道が無い」 for a body that was held at a drop, and the group is left out the same (a walk on to the next one at once).
+ */
+const MOVE_EDGE_FAST_MS = 10_000, MOVE_EDGE_FAST_STOPS = 60, MOVE_EDGE_AS_STOPS = 20;
 /** A way to the cell nearest the group is walked when its end is this much nearer the group than the feet (the search's own answer, noPath, gives it), and no more than that is hoped for from asking again. */
 const NEAREST_GAIN_M = 2;
 /** The walk looks for a danger and for one in sight twice a second (the lines of sight are the dear part). */
@@ -321,10 +327,11 @@ export async function moveToGroup(ctx: StepContext, group: { x: number; y: numbe
       else if (now - anchorAt >= MOVE_LOITER_MS) { ended = 'loiter'; break; }
       const gap = flat();
       if (gap <= best - MOVE_EDGE_GAIN_M) { best = gap; bestAt = now; bestStops = edgeStops(bot); }
-      else if (now - bestAt >= MOVE_EDGE_MS && edgeStops(bot) - bestStops >= MOVE_EDGE_STOPS) { ended = 'edge'; break; }
+      else if ((now - bestAt >= MOVE_EDGE_MS && edgeStops(bot) - bestStops >= MOVE_EDGE_STOPS) || (now - bestAt >= MOVE_EDGE_FAST_MS && edgeStops(bot) - bestStops >= MOVE_EDGE_FAST_STOPS)) { ended = 'edge'; break; }
       else if (now - Math.max(bestAt, noWayAt) >= MOVE_NO_WAY_MS) { ended = 'blocked'; break; }
     }
     if (ended === 'time' && flat() <= 9) ended = 'arrived';
+    if (ended === 'blocked' && edgeStops(bot) - stopsBefore >= MOVE_EDGE_AS_STOPS) ended = 'edge';
   } finally { closeNearestWalk(nearest, bot); setHuntWalking(bot, false); letGo(bot); try { if (previous) navigator.setMovements(previous); } catch { /* kept */ } }
   const feet = feetCell(bot);
   const after = bot.entity.position.distanceTo({ x: group.x, y: bot.entity.position.y, z: group.z } as any);

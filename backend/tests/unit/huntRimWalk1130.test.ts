@@ -138,6 +138,25 @@ describe('a walk to a group with an angry one left', () => {
     expect(out.words).not.toMatch(/\(-?\d+,\s*-?\d+,\s*-?\d+\)/u);
     expect(script.calls).toBeLessThanOrEqual(3);
   });
+  // 11/30 run 8a, eighth try: three walks with 153, 157 and 129 stops of the edge guard, the body 0 to 4 m on, were told 「道が無いか行き詰まった」.
+  it('no way, with the edge guard holding the body back many times: told as the edge, not as no way, and the group is passed over', async () => {
+    const { ctx, bot } = world();
+    script.movements = { canDig: true, getNeighbors: () => [move(8, 64, 0)] };
+    script.leg = () => { bot.edgeGuard.stops += 40; return { noPath: true }; };
+    const out = await moveToGroup(ctx, GROUP);
+    expect(out.moved).toBe(false);
+    expect(out.useless).toBe(true);
+    expect(out.words).toContain('理由: 崖際で止められ続けた');
+    expect(out.words).not.toContain('道が無いか行き詰まった');
+    expect(inFailedGroup(bot, { position: { x: 92, z: 0 } })).toBe(true);
+  });
+  it('no way with few stops of the edge guard is still no way', async () => {
+    const { ctx, bot } = world();
+    script.movements = { canDig: true, getNeighbors: () => [move(8, 64, 0)] };
+    script.leg = () => { bot.edgeGuard.stops += 2; return { noPath: true }; };
+    const out = await moveToGroup(ctx, GROUP);
+    expect(out.words).toContain('理由: 道が無いか行き詰まった');
+  });
   it('an angry one left, but nothing was refused (the walk had no rim to pass): the walk is judged as before', async () => {
     const { ctx, bot } = world();
     bot.entities[7] = enderman(7, 30.5, 64, 0.5);
