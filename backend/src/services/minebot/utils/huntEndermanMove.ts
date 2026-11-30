@@ -13,7 +13,7 @@ import { walkStepsFrom } from './probeTools.js';
 import { inventoryCount, letGo, StepStopped, type StepContext } from './primitives/common.js';
 import { goWith, walkMovements, type GoOutcome } from './primitives/walk.js';
 import { closeNearestWalk, newNearestWalk } from './walkNearest.js';
-import { seesFrom, SightGoal, type SightTarget } from './huntSightGoal.js';
+import { seesFrom, SightGoal, sightFarOf, SIGHT_NEAR_M, type SightTarget } from './huntSightGoal.js';
 import { countPocket, POCKET_WAY_OUT, pocketSizeWords } from './walkPocket.js';
 
 const { goals } = pathfinder;
@@ -234,7 +234,7 @@ const edgeStops = (bot: any): number => Number(bot.edgeGuard?.stops ?? 0);
  * to blame, so none is marked and the hand does not walk to another group (the others are as far). The words say how big the pocket is and how a go gets out.
  * Already within 9 m with no enderman's eyes in sight (the hunt waited 8 s there, again and again: 8 such "walks" of 0 s on 11/30): steps to the nearest stand that sees one (moveToSightOf).
  */
-export async function moveToGroup(ctx: StepContext, group: { x: number; y: number; z: number; n: number; d: number }, options: { endAt?: number; watch?: () => HuntThreat | null; /** The endermen the walk may stop for when one is in sight and can be stared at (the hunt's picks, none it has given up on). */ targets?: () => Array<{ id: number; position: { x: number; y: number; z: number } }> } = {}): Promise<{ moved: boolean; words: string; sighted?: { id: number; distance: number | null }; threat?: HuntThreat; useless?: boolean; trapped?: boolean; angry?: AngryOne; rimBlocked?: boolean }> {
+export async function moveToGroup(ctx: StepContext, group: { x: number; y: number; z: number; n: number; d: number }, options: { endAt?: number; watch?: () => HuntThreat | null; /** The endermen the walk may stop for when one is in sight and can be stared at (the hunt's picks, none it has given up on). */ targets?: () => Array<{ id: number; position: { x: number; y: number; z: number } }>; /** The hand's pick range (the head's `range`, at most 64): no walk stops for one farther than that less a margin (sightFarOf). */ range?: number } = {}): Promise<{ moved: boolean; words: string; sighted?: { id: number; distance: number | null }; threat?: HuntThreat; useless?: boolean; trapped?: boolean; angry?: AngryOne; rimBlocked?: boolean }> {
   const bot = ctx.bot, navigator = bot.pathfinder, previous = navigator?.movements;
   if (!navigator || !bot.entity?.position) return { moved: false, words: '歩く道具が無い' };
   const stop = Math.min(options.endAt ?? Infinity, ctx.deadline);
@@ -251,21 +251,25 @@ export async function moveToGroup(ctx: StepContext, group: { x: number; y: numbe
   // The group's own end (GoalNear 8 m): the pocket test and the arrival test keep it as it was. The walk's goal adds the cells from which an enderman the hunt may go for is in sight (SightGoal).
   const groupGoal = new goals.GoalNear(Math.floor(group.x), Math.floor(group.y), Math.floor(group.z), 8);
   const read = bodyReader(bot);
-  const sightGoal = options.targets ? new SightGoal(Math.floor(group.x), Math.floor(group.y), Math.floor(group.z), 8, read, (x, y, z) => besideRim({ x, y, z })) : null;
+  // How far a walk may stop for one: the hand's range less a margin. With a range so short that no cell is between the nearest and the farthest, there is no stopping for one and the goal is the group's alone.
+  const sightFar = sightFarOf(options.range ?? 64);
+  const sightGoal = options.targets && sightFar > SIGHT_NEAR_M ? new SightGoal(Math.floor(group.x), Math.floor(group.y), Math.floor(group.z), 8, read, (x, y, z) => besideRim({ x, y, z }), undefined, sightFar) : null;
   const goal = sightGoal ?? groupGoal;
   const nearest = newNearestWalk();
   // The endermen the walk may stop for, as they stand now (taken again each leg, and at each look of the walk).
-  const candidates = (): SightTarget[] => {
-    if (!options.targets) return [];
+  const atStart = new Set<number>();
+  const allTargets = (): SightTarget[] => {
+    if (!sightGoal || !options.targets) return [];
     const me = bot.entity.position;
     try {
       return options.targets().filter(e => e?.position).map(e => ({ id: e.id, x: e.position.x, y: e.position.y, z: e.position.z }))
         .sort((a, b) => Math.hypot(a.x - me.x, a.z - me.z) - Math.hypot(b.x - me.x, b.z - me.z));
     } catch { return []; }
   };
-  // Ones in sight from where the walk begins are not stopped for (three that failed in a row moved the hunt: it is the group that is wanted).
-  const atStart = new Set<number>();
-  if (sightGoal) { const here = feetCell(bot); if (here) for (const t of candidates()) if (seesFrom(read, { x: here.x + 0.5, y: here.y, z: here.z + 0.5 }, t)) atStart.add(t.id); }
+  // Ones in sight from where the walk begins are not stopped for, by the look or by the goal (three that failed in a row moved the hunt: it is the group that is wanted, and a cell
+  // where the walk began would be the end of every such walk).
+  if (sightGoal) { const here = feetCell(bot); if (here) for (const t of allTargets()) if (seesFrom(read, { x: here.x + 0.5, y: here.y, z: here.z + 0.5 }, t, sightFar)) atStart.add(t.id); }
+  const candidates = (): SightTarget[] => allTargets().filter(t => !atStart.has(t.id));
   let sighted: { id: number; distance: number | null } | null = null, sightHow: 'goal' | 'look' = 'look', lookAt = 0, threatNow: HuntThreat | null = null, searchMs = 0;
   const besideRim = (c: { x: number; y: number; z: number }): boolean => { try { return besideLongFall(read, c.x, c.y, c.z); } catch { return true; } };
   let pockets: ReturnType<typeof keepOutOfPockets> | null = null;
@@ -317,8 +321,7 @@ export async function moveToGroup(ctx: StepContext, group: { x: number; y: numbe
             const here = feetCell(bot);
             if (here && !besideRim(here)) {
               for (const target of candidates().slice(0, 8)) {
-                if (atStart.has(target.id)) continue;
-                if (seesFrom(read, { x: here.x + 0.5, y: here.y, z: here.z + 0.5 }, target)) { sighted = { id: target.id, distance: Math.hypot(target.x - bot.entity.position.x, target.z - bot.entity.position.z) }; return 'sight'; }
+                if (seesFrom(read, { x: here.x + 0.5, y: here.y, z: here.z + 0.5 }, target, sightFar)) { sighted = { id: target.id, distance: Math.hypot(target.x - bot.entity.position.x, target.z - bot.entity.position.z) }; return 'sight'; }
               }
             }
           }
@@ -326,7 +329,7 @@ export async function moveToGroup(ctx: StepContext, group: { x: number; y: numbe
         },
         // The route the search gives (to the goal, or when it fails to the cell nearest it): its last drop that cannot be climbed back is counted; a closed pocket with no goal in it is
         // left out of the search and the search is asked again (on the next turn: this runs inside the pathfinder's own update; not if the leg has ended and the goal is another or none).
-        onRoute: (route, status) => { if (status !== 'success' && pockets?.check(route)) queueMicrotask(() => { try { if (navigator.goal === undefined || navigator.goal === goal) navigator.setGoal(goal); } catch { /* the walk goes on as it was */ } }); },
+        onRoute: (route, status) => { const last = route[route.length - 1]; if ((status !== 'success' || (last && !groupGoal.isEnd(last))) && pockets?.check(route)) queueMicrotask(() => { try { if (navigator.goal === undefined || navigator.goal === goal) navigator.setGoal(goal); } catch { /* the walk goes on as it was */ } }); },
       }); }
       catch (error) { if (error instanceof StepStopped) throw error; ended = 'cut'; break; }
       searchMs += out.searchMs ?? 0;

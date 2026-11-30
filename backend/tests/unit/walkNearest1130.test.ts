@@ -12,7 +12,7 @@ const FLOOR = 64;
 beforeEach(() => { vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date', 'performance'] }); });
 afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
 
-type Answer = { at: number; status?: string; path?: Array<{ x: number; y: number; z: number }>; end?: boolean; arrive?: boolean };
+type Answer = { at: number; moveTo?: number; status?: string; path?: Array<{ x: number; y: number; z: number }>; end?: boolean; arrive?: boolean };
 /** A body whose route search is scripted per goal set: the n-th setGoal (a goal, not null) plays plans[n]. `end` is the way being walked to its end (the body at its last cell, not moving). */
 function scripted(plans: Answer[][]) {
   const bot: any = Object.assign(new EventEmitter(), {
@@ -37,6 +37,7 @@ function scripted(plans: Answer[][]) {
         if (bot.pathfinder.goal !== g) return;
         if (answer.arrive) { bot.entity.position = new Vec3(40.5, FLOOR, 0.5); moving = false; bot.emit('goal_reached', g); return; }
         if (answer.end) { bot.entity.position = new Vec3(last[last.length - 1].x + 0.5, FLOOR, 0.5); moving = false; return; }
+        if (answer.moveTo !== undefined) bot.entity.position = new Vec3(answer.moveTo + 0.5, FLOOR, 0.5);
         last = answer.path ?? [];
         moving = last.length > 0;
         bot.emit('path_update', { status: answer.status ?? 'success', path: last });
@@ -107,5 +108,40 @@ describe('walkNearest: the way to the cell nearest the goal is walked and asked 
     const out = await run(goWith(ctx, goal, 1500, { opened: [], leaves: 0 }, { keepSearching: true, walkNearest: near() }), 3000);
     expect(out.timedOut).toBe(true);
     expect(sets[sets.length - 1]).toBeNull();
+  });
+
+  // The search ran while the body walked a partial way to the cell nearest then; the answer comes from a body that is somewhere else.
+  it('a bad answer from a body that walked 2 m or more since the search began: the search is asked once more, from where it is, and a good answer then is walked', async () => {
+    const { ctx, goal, sets } = scripted([[{ at: 300, moveTo: 6, status: 'noPath', path: way(7) }], [{ at: 200, status: 'noPath', path: way(30), moveTo: 6 }, { at: 1500, end: true }], [{ at: 200, arrive: true }]]);
+    const walkNearest = near();
+    const out = await run(goWith(ctx, goal, 9000, { opened: [], leaves: 0 }, { keepSearching: true, walkNearest }), 5000);
+    expect(out.reached).toBe(true);
+    expect(sets.filter(Boolean).length).toBeGreaterThanOrEqual(2);
+    expect(walkNearest.state.nomore).toBe(false);
+    expect(walkNearest.state.walks).toBe(1);
+  });
+  it('a second bad answer ends the walk: the search is asked once more, not again and again (two searches, then nomore)', async () => {
+    const { ctx, goal, sets } = scripted([[{ at: 300, moveTo: 6, status: 'noPath', path: way(7) }], [{ at: 200, moveTo: 12, status: 'noPath', path: way(13) }], [{ at: 200, moveTo: 18, status: 'noPath', path: way(19) }]]);
+    const walkNearest = near();
+    const out = await run(goWith(ctx, goal, 9000, { opened: [], leaves: 0 }, { keepSearching: true, walkNearest }), 4000);
+    expect((out.error as Error)?.name).toBe('NoPath');
+    expect(walkNearest.state.nomore).toBe(true);
+    expect(walkNearest.state.replans).toBe(1);
+    expect(sets.filter(Boolean)).toHaveLength(2);
+  });
+  it('an empty way with noPath (the feet are the nearest) ends at once as nomore from a body that had not moved; it was a plain end with no error before', async () => {
+    const { ctx, goal } = scripted([[{ at: 100, status: 'noPath', path: [] }]]);
+    const walkNearest = near();
+    const out = await run(goWith(ctx, goal, 8000, { opened: [], leaves: 0 }, { keepSearching: true, walkNearest }), 2000);
+    expect((out.error as Error)?.name).toBe('NoPath');
+    expect(walkNearest.state.nomore).toBe(true);
+  });
+  it('an empty way with noPath from a body that walked meanwhile: asked once more, then ends', async () => {
+    const { ctx, goal, sets } = scripted([[{ at: 300, moveTo: 5, status: 'noPath', path: [] }], [{ at: 200, status: 'noPath', path: [] }]]);
+    const walkNearest = near();
+    const out = await run(goWith(ctx, goal, 8000, { opened: [], leaves: 0 }, { keepSearching: true, walkNearest }), 3000);
+    expect((out.error as Error)?.name).toBe('NoPath');
+    expect(sets.filter(Boolean)).toHaveLength(2);
+    expect(walkNearest.state.nomore).toBe(true);
   });
 });

@@ -244,29 +244,51 @@ export interface GoWithOptions {
  * when the goal is reached or on an empty path of any other status (the caller reads the goal itself), rejects NoPath / Timeout on a non-empty path with that status,
  * GoalChanged when the goal is replaced, PathStopped when the path is stopped. `cancel` takes its listeners off (a walk that ended another way, a stop).
  */
+/** A body that walked this far while a search ran has the search asked once more (walkNearest). */
+const NEAREST_REASK_M = 2;
 export function gotoSearching(bot: any, goal: any, nearest?: { toward: { x: number; z: number }; gain: number; state: NearestWalk }, onSearch?: (ms: number) => void, resume = false): { done: Promise<void>; cancel: () => void } {
   let cancel = () => { /* set below */ };
   const done = new Promise<void>((resolve, reject) => {
     const failure = (name: string, message: string) => Object.assign(new Error(message), { name });
     const goalReached = () => finish();
     let searchFrom = Date.now();
+    let searchAt: { x: number; z: number } | null = bot.entity?.position ? { x: bot.entity.position.x, z: bot.entity.position.z } : null;
+    /**
+     * An answer of noPath or timeout, with the way to the cell nearest the goal (or none: the feet are the nearest). That way is walked when its end is `gain` m nearer than the feet.
+     * Not nearer: if the body walked 2 m or more since the search began (the search ran while the body walked a partial way, to the cell nearest then), the search is asked once more from
+     * where it is now (the ground loaded since is read); a second answer with no gain, or one from a body that had not moved, ends the walk (`nomore`).
+     */
+    const judge = (path: any[], status: string, nearest: { toward: { x: number; z: number }; gain: number; state: NearestWalk }) => {
+      const state = nearest.state, here = bot.entity?.position;
+      const end = path.length ? path[path.length - 1] : null;
+      const better = here && end ? Math.hypot(here.x - nearest.toward.x, here.z - nearest.toward.z) - Math.hypot(end.x + 0.5 - nearest.toward.x, end.z + 0.5 - nearest.toward.z) : 0;
+      if (end && better >= nearest.gain) {
+        if (!state.walking) { state.walks++; state.since = Date.now(); state.from = here ? { x: here.x, z: here.z } : null; state.walking = true; }
+        state.reasked = false;
+        return;
+      }
+      const moved = here && searchAt ? Math.hypot(here.x - searchAt.x, here.z - searchAt.z) : 0;
+      if (!state.reasked && moved >= NEAREST_REASK_M) {
+        state.reasked = true; state.replans++;
+        searchAt = here ? { x: here.x, z: here.z } : null;
+        // On the next turn: the pathfinder sets its path from this answer after the event, and a goal set now would be undone by it.
+        queueMicrotask(() => { if (!over && bot.pathfinder.goal === goal) { try { bot.pathfinder.setGoal(goal); } catch { /* the walk ends on its time */ } } });
+        return;
+      }
+      closeNearestWalk(state, bot); state.nomore = true;
+      finish(failure(status === 'noPath' ? 'NoPath' : 'Timeout', 'No path to the goal!'));
+    };
     const onUpdate = (results: any) => {
       const path = Array.isArray(results?.path) ? results.path : [];
-      if (results?.status !== 'partial') { onSearch?.(Date.now() - searchFrom); searchFrom = Date.now(); }
-      if (path.length === 0) { if (results?.status !== 'partial') finish(); }
-      else if (results?.status === 'noPath' || results?.status === 'timeout') {
-        if (!nearest) { finish(failure(results.status === 'noPath' ? 'NoPath' : 'Timeout', results.status === 'noPath' ? 'No path to the goal!' : 'Took to long to decide path to goal!')); return; }
-        // The way to the cell nearest the goal is walked when it brings the body nearer; the way is not thrown away for the answer.
-        const end = path[path.length - 1], here = bot.entity?.position;
-        const gain = here ? Math.hypot(here.x - nearest.toward.x, here.z - nearest.toward.z) - Math.hypot(end.x + 0.5 - nearest.toward.x, end.z + 0.5 - nearest.toward.z) : 0;
-        const state = nearest.state;
-        if (gain >= nearest.gain) {
-          if (!state.walking) { state.walks++; state.since = Date.now(); state.from = here ? { x: here.x, z: here.z } : null; state.walking = true; }
-        } else { closeNearestWalk(state, bot); state.nomore = true; finish(failure(results.status === 'noPath' ? 'NoPath' : 'Timeout', 'No path to the goal!')); }
-      }
-      else if (nearest && results?.status === 'success') closeNearestWalk(nearest.state, bot);
+      const status = results?.status;
+      if (status !== 'partial') { onSearch?.(Date.now() - searchFrom); searchFrom = Date.now(); }
+      if (nearest && (status === 'noPath' || status === 'timeout')) { judge(path, status, nearest); return; }
+      if (path.length === 0) { if (status !== 'partial') finish(); }
+      else if (status === 'noPath') finish(failure('NoPath', 'No path to the goal!'));
+      else if (status === 'timeout') finish(failure('Timeout', 'Took to long to decide path to goal!'));
+      else if (nearest && status === 'success') { closeNearestWalk(nearest.state, bot); nearest.state.reasked = false; }
     };
-    const goalChanged = (next: any) => { if (next !== goal) finish(failure('GoalChanged', 'The goal was changed before it could be completed!')); else searchFrom = Date.now(); };
+    const goalChanged = (next: any) => { if (next !== goal) finish(failure('GoalChanged', 'The goal was changed before it could be completed!')); else { searchFrom = Date.now(); if (bot.entity?.position) searchAt = { x: bot.entity.position.x, z: bot.entity.position.z }; } };
     const stopped = () => finish(failure('PathStopped', 'Path was stopped before it could be completed! Thus, the desired goal was not reached.'));
     let over = false;
     const detach = () => {

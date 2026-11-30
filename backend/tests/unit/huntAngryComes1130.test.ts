@@ -109,3 +109,20 @@ describe('the hunt when a walk to a group ends where one is in sight', () => {
     expect(script.opts[0].targets().map((e: any) => e.id)).toContain(7);
   });
 });
+
+describe('the endermen a walk to a group is given (review of 77a927e8)', () => {
+  it('the endermen of the group at any distance from the body, and those of the pick; not one far from the group, nor one at a height the stare cannot use; and the hand range', async () => {
+    script.left = 1; script.cameOn = 99;
+    const bot = body();
+    bot.entities[8] = { id: 8, name: 'enderman', position: new Vec3(100.5, 64, 4.5), isValid: true, height: 2.9, width: 0.6, metadata: [0, null, false, false] };
+    bot.entities[9] = { id: 9, name: 'enderman', position: new Vec3(140.5, 64, 0.5), isValid: true, height: 2.9, width: 0.6, metadata: [0, null, false, false] };
+    bot.entities[10] = { id: 10, name: 'enderman', position: new Vec3(95.5, 80, 0.5), isValid: true, height: 2.9, width: 0.6, metadata: [0, null, false, false] };
+    await hunt(bot);
+    const ids = script.opts[0].targets().map((e: any) => e.id);
+    expect(ids).toContain(8);
+    expect(ids).toContain(7);
+    expect(ids).not.toContain(9);
+    expect(ids).not.toContain(10);
+    expect(script.opts[0].range).toBe(64);
+  });
+});

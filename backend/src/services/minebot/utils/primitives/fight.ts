@@ -32,7 +32,7 @@ import { clearRoofToReturn, EndermanCamp, endermanRoofSites, hiddenFromRoof, hid
   walkBackToOwnRoof, pickUpRemembered } from '../huntEndermanCamp.js';
 import { huntCandidates } from '../huntEndermanProbe.js';
 import { ANGRY_STUCK_MS, BLIND_WATCH_MS, HuntTally, PICK_DY_MAX, STARE_RANGE_MAX, STARE_RANGE_MIN } from '../huntEndermanStare.js';
-import { accountFight, moveTarget, moveToGroup, moveToSightOf, pearlsHeld, stepOffRim } from '../huntEndermanMove.js';
+import { accountFight, GROUP_NEAR_M, moveTarget, moveToGroup, moveToSightOf, pearlsHeld, stepOffRim } from '../huntEndermanMove.js';
 import { rememberAngry } from '../huntAngryLeft.js';
 import { endermenWalkTo } from '../walkPocket.js';
 import { ENDERMAN_EYE, endermanAngry, endermanLine } from '../huntEnderman.js';
@@ -341,11 +341,11 @@ export function endermanTallyWords(id: number, tally: { hands: number; ms: numbe
   return `#${id} へは ${tally.hands} 回目の fight・計 ${Math.round(tally.ms / 1000)} 秒・打撃 計 ${tally.landed}${missed}`;
 }
 /** The endermen fight may pick: within ENDERMAN_PICK_RANGE, alive, not one that stuck angry (above); nearest first. And the stuck ones apart. */
-function endermenToPick(bot: any): { near: any[]; stuck: Array<{ entity: any; at: Cell }> } {
+function endermenToPick(bot: any, within = pickRangeOf(bot)): { near: any[]; stuck: Array<{ entity: any; at: Cell }> } {
   const at = bot.entity?.position;
   if (!at) return { near: [], stuck: [] };
   const all = (Object.values(bot.entities ?? {}) as any[]).filter(entity => entity && entity !== bot.entity && entity.position && entity.isValid !== false
-    && String(entity.name ?? '').toLowerCase() === 'enderman' && entity.position.distanceTo(at) <= pickRangeOf(bot) && !isDying(bot, entity))
+    && String(entity.name ?? '').toLowerCase() === 'enderman' && entity.position.distanceTo(at) <= within && !isDying(bot, entity))
     .sort((a, b) => a.position.distanceTo(at) - b.position.distanceTo(at));
   const near: any[] = [], stuck: Array<{ entity: any; at: Cell }> = [];
   for (const entity of all) { if (huntSkipped(bot, entity.id)) continue; const where = stuckWhere(bot, entity); if (where) stuck.push({ entity, at: where }); else near.push(entity); }
@@ -722,10 +722,17 @@ async function fightWatched(ctx: StepContext, args: FightArgs): Promise<StepOutc
         moveTries++;
         huntStage(bot, '群れへ歩く', `${group.n} 体の群れ・約 ${Math.round(group.d)}m 先`);
         const walkFrom = Date.now();
-        // The walk stops where one is in sight that this hand may go for (the pick's own rules: not given up on, not hidden from the roof, its misses not at the note's streak), and
-        // not twice for the same one in this hand (a stop that came to nothing would be walked and stopped again and again).
-        const mayStopFor = () => endermenToPick(bot).near.filter(entity => !stoppedFor.has(entity.id) && !hiddenFromRoof(bot, entity) && endermanMissCount(bot, entity.id) < MISS_STREAK_NOTE);
-        const moved = await moveToGroup(ctx, group, { endAt: endAt - WATCH_LEFT_MS, watch: () => huntThreat(bot, walkFrom), targets: mayStopFor });
+        // The walk's goal and look take: the endermen of the group it walks to (within GROUP_NEAR_M of its middle and at most PICK_DY_MAX off its height, as densestGroup counts them), at
+        // any distance from the body (a group 100 m off is out of the pick's range at the start, and the cells that see one of them are what the walk looks for on the way), and the ones
+        // the pick may take now. Not the ones the hunt gave up on, not hidden from the roof, not at the note's streak of misses, and not one this hand's walk stopped for already (a stop
+        // that came to nothing would be walked and stopped again and again).
+        const mayStopFor = () => {
+          const ok = (entity: any) => !stoppedFor.has(entity.id) && !hiddenFromRoof(bot, entity) && endermanMissCount(bot, entity.id) < MISS_STREAK_NOTE;
+          const inGroup = endermenToPick(bot, Infinity).near.filter(entity => ok(entity) && Math.hypot(entity.position.x - group.x, entity.position.z - group.z) <= GROUP_NEAR_M && Math.abs(entity.position.y - group.y) <= PICK_DY_MAX);
+          const ids = new Set(inGroup.map(entity => entity.id));
+          return [...inGroup, ...endermenToPick(bot).near.filter(entity => ok(entity) && !ids.has(entity.id))];
+        };
+        const moved = await moveToGroup(ctx, group, { endAt: endAt - WATCH_LEFT_MS, watch: () => huntThreat(bot, walkFrom), targets: mayStopFor, range });
         notes.push(moved.words);
         if (moved.trapped) walkedTrapped = true;
         // One came in sight (the walk ended in a cell that sees it, or stopped for it): the body steps off a rim first if it stands on one, and the pick below takes it.
