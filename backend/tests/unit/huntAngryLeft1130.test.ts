@@ -71,9 +71,28 @@ describe('angryComing: one that comes to the body in the walk', () => {
     const look = angryComing();
     for (let t = 0; t < 10; t++) expect(look.check(bot, 1_000 + t * 150)).toBeNull();
   });
-  it('one that appears within 4 m is told at once (a teleport)', () => {
+  it('one that appears within 4 m while the walk goes is told at once (a teleport)', () => {
+    const bot = body([enderman(1, 30.5, 64, 0.5)]);
+    const look = angryComing();
+    expect(look.check(bot, 1_000)).toBeNull();
+    bot.entities[1].position = new Vec3(3.5, 64, 0.5);
+    expect(look.check(bot, 1_150)?.id).toBe(1);
+  });
+  it('one within 4 m when the walk began (one left by, a stuck one) is told only when it closes in, until it has been seen farther than 4 m', () => {
     const bot = body([enderman(1, 3.5, 64, 0.5)]);
-    expect(angryComing().check(bot, 1_000)?.id).toBe(1);
+    const look = angryComing();
+    for (let t = 0; t < 6; t++) expect(look.check(bot, 1_000 + t * 150)).toBeNull();
+    // it closes in: told
+    bot.entities[1].position = new Vec3(2.2, 64, 0.5);
+    expect(look.check(bot, 2_000)?.id).toBe(1);
+    // seen farther than 4 m, and then within 4 m again (without closing in over the window): the 4 m rule is on again
+    const other = body([enderman(2, 3.5, 64, 0.5)]);
+    const again = angryComing();
+    expect(again.check(other, 1_000)).toBeNull();
+    other.entities[2].position = new Vec3(6.5, 64, 0.5);
+    expect(again.check(other, 3_000)).toBeNull();
+    other.entities[2].position = new Vec3(3.5, 64, 0.5);
+    expect(again.check(other, 6_000)?.id).toBe(2);
   });
   it('one beyond 12 m is not told however fast it closes in; one that is not angry is never told', () => {
     const bot = body([enderman(1, 30.5, 64, 0.5), enderman(2, 3.5, 64, 0.5, false)]);

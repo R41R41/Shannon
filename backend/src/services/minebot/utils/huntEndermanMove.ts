@@ -12,6 +12,8 @@ import { angryComing, angryLeft, type AngryOne } from './huntAngryLeft.js';
 import { walkStepsFrom } from './probeTools.js';
 import { inventoryCount, letGo, StepStopped, type StepContext } from './primitives/common.js';
 import { goWith, walkMovements, type GoOutcome } from './primitives/walk.js';
+import { closeNearestWalk, newNearestWalk } from './walkNearest.js';
+import { seesFrom, SightGoal, type SightTarget } from './huntSightGoal.js';
 import { countPocket, POCKET_WAY_OUT, pocketSizeWords } from './walkPocket.js';
 
 const { goals } = pathfinder;
@@ -90,6 +92,12 @@ const MOVE_LOITER_M = 6, MOVE_LOITER_MS = 15_000;
 const MOVE_EDGE_MS = 30_000, MOVE_EDGE_STOPS = 8, MOVE_EDGE_GAIN_M = 4;
 /** What a cell right beside a long fall or lava adds to this walk's cost (a step is 1): a way a cell or two farther in is taken, and the rim still is when there is no other way. */
 const RIM_STEP_COST = 4;
+/** A way to the cell nearest the group is walked when its end is this much nearer the group than the feet (the search's own answer, noPath, gives it), and no more than that is hoped for from asking again. */
+const NEAREST_GAIN_M = 2;
+/** The walk looks for a danger and for one in sight twice a second (the lines of sight are the dear part). */
+const LOOK_EVERY_MS = 500;
+/** A walk that ends where one is in sight counts as a move of the hunt when it took the body this far toward the group (less is where it began). */
+const SIGHT_MOVED_M = 6;
 /**
  * While an angry enderman is left (huntAngryLeft) the walk does not step into a rim at all. Why: 11/30, run 8a, fourth and sixth tries: an angry one that stayed behind came to the
  * body on the rim of a shaft with lava under it, and the body went over (a cost of 4 a cell had not kept the walk off it: a way round costs more than that over a long ground).
@@ -211,8 +219,8 @@ export function keepOutOfPockets(movements: any, bot: any, goal: { isEnd(node: a
   };
   return { said, check };
 }
-type WalkEnd = 'arrived' | 'time' | 'blocked' | 'loiter' | 'edge' | 'threat' | 'cut' | 'trapped' | 'angry' | 'rim';
-const endWords: Record<WalkEnd, string> = { arrived: '着いた', time: '歩く時間が終わった', blocked: '道が無いか行き詰まった', loiter: '同じ所から動けなかった', edge: '崖際で止められ続けた', threat: '危険で止めた', cut: '歩きが途中で切れた', trapped: '歩いて出られない所にいる', angry: '怒った相手が来たので止めた', rim: '怒った相手が残っていて、縁の隣を通れなかった' };
+type WalkEnd = 'arrived' | 'time' | 'blocked' | 'loiter' | 'edge' | 'threat' | 'cut' | 'trapped' | 'angry' | 'rim' | 'sight';
+const endWords: Record<WalkEnd, string> = { arrived: '着いた', time: '歩く時間が終わった', blocked: '道が無いか行き詰まった', loiter: '同じ所から動けなかった', edge: '崖際で止められ続けた', threat: '危険で止めた', cut: '歩きが途中で切れた', trapped: '歩いて出られない所にいる', angry: '怒った相手が来たので止めた', rim: '怒った相手が残っていて、縁の隣を通れなかった', sight: '目の見える狙える相手が出たので止めた' };
 const noWayOf = (out: GoOutcome): boolean => out.search?.status === 'noPath' || /NoPath/iu.test(String((out.error as Error | null)?.message ?? out.error ?? ''));
 /** The edge guard's count of the stops it made (a body without it has none). */
 const edgeStops = (bot: any): number => Number(bot.edgeGuard?.stops ?? 0);
@@ -226,7 +234,7 @@ const edgeStops = (bot: any): number => Number(bot.edgeGuard?.stops ?? 0);
  * to blame, so none is marked and the hand does not walk to another group (the others are as far). The words say how big the pocket is and how a go gets out.
  * Already within 9 m with no enderman's eyes in sight (the hunt waited 8 s there, again and again: 8 such "walks" of 0 s on 11/30): steps to the nearest stand that sees one (moveToSightOf).
  */
-export async function moveToGroup(ctx: StepContext, group: { x: number; y: number; z: number; n: number; d: number }, options: { endAt?: number; watch?: () => HuntThreat | null } = {}): Promise<{ moved: boolean; words: string; threat?: HuntThreat; useless?: boolean; trapped?: boolean; angry?: AngryOne; rimBlocked?: boolean }> {
+export async function moveToGroup(ctx: StepContext, group: { x: number; y: number; z: number; n: number; d: number }, options: { endAt?: number; watch?: () => HuntThreat | null; /** The endermen the walk may stop for when one is in sight and can be stared at (the hunt's picks, none it has given up on). */ targets?: () => Array<{ id: number; position: { x: number; y: number; z: number } }> } = {}): Promise<{ moved: boolean; words: string; sighted?: { id: number; distance: number | null }; threat?: HuntThreat; useless?: boolean; trapped?: boolean; angry?: AngryOne; rimBlocked?: boolean }> {
   const bot = ctx.bot, navigator = bot.pathfinder, previous = navigator?.movements;
   if (!navigator || !bot.entity?.position) return { moved: false, words: '歩く道具が無い' };
   const stop = Math.min(options.endAt ?? Infinity, ctx.deadline);
@@ -240,7 +248,26 @@ export async function moveToGroup(ctx: StepContext, group: { x: number; y: numbe
   let circleAt = began;
   const walkEnd = Math.min(Date.now() + MOVE_WALK_MS, stop - 1_000);
   const flat = () => Math.hypot(bot.entity.position.x - group.x, bot.entity.position.z - group.z);
-  const goal = new goals.GoalNear(Math.floor(group.x), Math.floor(group.y), Math.floor(group.z), 8);
+  // The group's own end (GoalNear 8 m): the pocket test and the arrival test keep it as it was. The walk's goal adds the cells from which an enderman the hunt may go for is in sight (SightGoal).
+  const groupGoal = new goals.GoalNear(Math.floor(group.x), Math.floor(group.y), Math.floor(group.z), 8);
+  const read = bodyReader(bot);
+  const sightGoal = options.targets ? new SightGoal(Math.floor(group.x), Math.floor(group.y), Math.floor(group.z), 8, read, (x, y, z) => besideRim({ x, y, z })) : null;
+  const goal = sightGoal ?? groupGoal;
+  const nearest = newNearestWalk();
+  // The endermen the walk may stop for, as they stand now (taken again each leg, and at each look of the walk).
+  const candidates = (): SightTarget[] => {
+    if (!options.targets) return [];
+    const me = bot.entity.position;
+    try {
+      return options.targets().filter(e => e?.position).map(e => ({ id: e.id, x: e.position.x, y: e.position.y, z: e.position.z }))
+        .sort((a, b) => Math.hypot(a.x - me.x, a.z - me.z) - Math.hypot(b.x - me.x, b.z - me.z));
+    } catch { return []; }
+  };
+  // Ones in sight from where the walk begins are not stopped for (three that failed in a row moved the hunt: it is the group that is wanted).
+  const atStart = new Set<number>();
+  if (sightGoal) { const here = feetCell(bot); if (here) for (const t of candidates()) if (seesFrom(read, { x: here.x + 0.5, y: here.y, z: here.z + 0.5 }, t)) atStart.add(t.id); }
+  let sighted: { id: number; distance: number | null } | null = null, sightHow: 'goal' | 'look' = 'look', lookAt = 0, threatNow: HuntThreat | null = null, searchMs = 0;
+  const besideRim = (c: { x: number; y: number; z: number }): boolean => { try { return besideLongFall(read, c.x, c.y, c.z); } catch { return true; } };
   let pockets: ReturnType<typeof keepOutOfPockets> | null = null;
   let rims: RimKeep | null = null;
   // Angry endermen left (huntAngryLeft): the cells beside a long fall are not stepped into while one is (keepOffLongFalls), and one that comes stops the walk (until, below).
@@ -254,7 +281,7 @@ export async function moveToGroup(ctx: StepContext, group: { x: number; y: numbe
       const movements = walkMovements(bot, true);
       modeWas = angryNow();
       rims = keepOffLongFalls(movements, bot, angryNow);
-      pockets = keepOutOfPockets(movements, bot, goal);
+      pockets = keepOutOfPockets(movements, bot, groupGoal);
       // The walk's own drop is kept (three cells). It was 2 here, but the search counts a drop down to the floor BLOCK it lands on (see walkMovements), so this walk went down
       // one cell only: 30 of the first 40 walks of the third run 8a (11/30) ended on "no way". How many of those the drop alone cost is not known.
       movements.canDig = false;
@@ -267,23 +294,52 @@ export async function moveToGroup(ctx: StepContext, group: { x: number; y: numbe
       if (ctx.stop?.aborted) throw new StepStopped(String(ctx.stop.reason));
       const legAt = Date.now(), legFrom = bot.entity.position.clone();
       let out: GoOutcome;
+      sightGoal?.setTargets(candidates());
       try { out = await goWith(ctx, goal, Math.min(MOVE_LEG_MS, walkEnd - Date.now()), { opened: [], leaves: 0 }, {
         keepSearching: true,
         // Every 150 ms: an angry one that comes stops the walk (the rim's own hand starts at 4 m, too late); one that appears (or goes) while the body walks changes the way the route is
         // searched, and the route is searched again when one appears (the one in hand may pass a rim).
+        walkNearest: { toward: { x: group.x, z: group.z }, gain: NEAREST_GAIN_M, state: nearest },
         until: () => {
           const now = angryNow();
           if (now && !modeWas) { try { if (navigator.goal === undefined || navigator.goal === goal) navigator.setGoal(goal); } catch { /* the walk goes on as it was */ } }
           modeWas = now;
           comes = approach.check(bot);
-          return comes ? 'angry' : null;
+          if (comes) return 'angry';
+          // Twice a second: a danger (the hunt's own watch) and, for a walk that may stop for one, an enderman now in sight that can be stared at (cheap tests first; the lines are read
+          // for the nearest few only, and not for one that was in sight where the walk began).
+          const t = Date.now();
+          if (t - lookAt < LOOK_EVERY_MS) return null;
+          lookAt = t;
+          threatNow = options.watch?.() ?? null;
+          if (threatNow) return 'threat';
+          if (sightGoal) {
+            const here = feetCell(bot);
+            if (here && !besideRim(here)) {
+              for (const target of candidates().slice(0, 8)) {
+                if (atStart.has(target.id)) continue;
+                if (seesFrom(read, { x: here.x + 0.5, y: here.y, z: here.z + 0.5 }, target)) { sighted = { id: target.id, distance: Math.hypot(target.x - bot.entity.position.x, target.z - bot.entity.position.z) }; return 'sight'; }
+              }
+            }
+          }
+          return null;
         },
         // The route the search gives (to the goal, or when it fails to the cell nearest it): its last drop that cannot be climbed back is counted; a closed pocket with no goal in it is
         // left out of the search and the search is asked again (on the next turn: this runs inside the pathfinder's own update; not if the leg has ended and the goal is another or none).
         onRoute: (route, status) => { if (status !== 'success' && pockets?.check(route)) queueMicrotask(() => { try { if (navigator.goal === undefined || navigator.goal === goal) navigator.setGoal(goal); } catch { /* the walk goes on as it was */ } }); },
       }); }
       catch (error) { if (error instanceof StepStopped) throw error; ended = 'cut'; break; }
+      searchMs += out.searchMs ?? 0;
       if (out.ended === 'angry' && comes) { ended = 'angry'; break; }
+      if (out.ended === 'threat' && threatNow) { threat = threatNow; ended = 'threat'; break; }
+      if (out.ended === 'sight' && sighted) { ended = 'sight'; break; }
+      // The goal reached away from the group is a cell that sees one (SightGoal): the walk is over there.
+      if (sightGoal && out.reached && flat() > 9) {
+        const here = feetCell(bot), id = here ? sightGoal.seen(here.x, here.y, here.z) : null;
+        if (id !== null) { sightHow = 'goal'; const target = candidates().find(t => t.id === id); sighted = { id, distance: target ? Math.hypot(target.x - bot.entity.position.x, target.z - bot.entity.position.z) : null }; ended = 'sight'; break; }
+      }
+      // The search said again that no way is nearer than where the body stands: it is over, as it is at two such legs in a row (blocked), without waiting for them.
+      if (nearest.nomore) { ended = 'blocked'; break; }
       const said = `${out.search?.status ?? '道探しなし'}${out.stuck ? '（動けず）' : ''}`;
       legs.set(said, (legs.get(said) ?? 0) + 1);
       threat = options.watch?.() ?? null;
@@ -300,18 +356,31 @@ export async function moveToGroup(ctx: StepContext, group: { x: number; y: numbe
       else if (now - Math.max(bestAt, noWayAt) >= MOVE_NO_WAY_MS) { ended = 'blocked'; break; }
     }
     if (ended === 'time' && flat() <= 9) ended = 'arrived';
-  } finally { setHuntWalking(bot, false); letGo(bot); try { if (previous) navigator.setMovements(previous); } catch { /* kept */ } }
+  } finally { closeNearestWalk(nearest, bot); setHuntWalking(bot, false); letGo(bot); try { if (previous) navigator.setMovements(previous); } catch { /* kept */ } }
   const feet = feetCell(bot);
   const after = bot.entity.position.distanceTo({ x: group.x, y: bot.entity.position.y, z: group.z } as any);
   const where = feet ? `(${feet.x},${feet.y},${feet.z})` : '';
   const seconds = (Date.now() - began) / 1000;
+  // What the walk did that the line of its end tells (no coordinates): how it ended where one was in sight, the ways walked to the cell nearest the group (and kept from leg to leg),
+  // the seconds the route search took, the lines of sight read. The line's own first part (the legs) is as it was.
+  const told = (extra = ''): string => walkDetail(legs, Date.now() - circleAt, edgeStops(bot) - stopsBefore, [extra, pocketDetail(pockets?.said ?? null),
+    sighted ? `見える所: ${ended === 'sight' && sightHow === 'goal' ? '着いて終わった' : '途中で見えて止めた'}（#${sighted.id} まで ${Math.round(sighted.distance ?? 0)}m・歩き始めから ${seconds.toFixed(0)} 秒）` : '',
+    nearest.walks ? `道を捨てずに歩いた ${nearest.walks} 回（${(nearest.ms / 1000).toFixed(0)} 秒・${Math.round(nearest.metres)}m・探し直し ${nearest.replans} 回${nearest.nomore ? '・これ以上近づけないと答えた' : ''}）` : '',
+    searchMs ? `道探し ${(searchMs / 1000).toFixed(1)} 秒` : '',
+    sightGoal && sightGoal.stats.checks ? `視線 ${sightGoal.stats.checks} 回・${Math.round(sightGoal.stats.ms)}ms${sightGoal.stats.over ? '（上限で打ち切り）' : ''}` : ''].filter(Boolean).join('・'));
+  if (ended === 'sight' && sighted) {
+    // A cell that sees one the hunt may go for: the walk is over (arrived: no group is marked), the fight picks it up from here.
+    huntWalkEnd(endWords.sight, seconds, Math.round(before), Math.round(after), undefined, told());
+    const progress = before - after;
+    return { moved: progress >= SIGHT_MOVED_M, sighted, words: `エンダーマン #${sighted.id}（${Math.round(sighted.distance ?? 0)}m 先）の目が見える所まで歩いた（${Math.round(before)}m→${Math.round(after)}m）` };
+  }
   if (ended === 'angry' && comes) {
     const near = comes as AngryOne;
-    huntWalkEnd(endWords.angry, seconds, Math.round(before), Math.round(after), undefined, walkDetail(legs, Date.now() - circleAt, edgeStops(bot) - stopsBefore, `#${near.id} が ${Math.round(near.distance ?? 0)}m`));
+    huntWalkEnd(endWords.angry, seconds, Math.round(before), Math.round(after), undefined, told(`#${near.id} が ${Math.round(near.distance ?? 0)}m`));
     return { moved: false, angry: near, words: `怒ったエンダーマン #${near.id} が ${Math.round(near.distance ?? 0)}m まで近づいたので、群れへ歩くのを止めた（${Math.round(before)}m→${Math.round(after)}m）` };
   }
   if (threat) {
-    huntWalkEnd(endWords[ended], seconds, Math.round(before), Math.round(after), undefined, walkDetail(legs, Date.now() - circleAt, edgeStops(bot) - stopsBefore, pocketDetail(pockets?.said ?? null)));
+    huntWalkEnd(endWords[ended], seconds, Math.round(before), Math.round(after), undefined, told());
     return { moved: false, threat, words: `群れへ歩く途中で止めた（${Math.round(before)}m→${Math.round(after)}m）` };
   }
   const heightOff = Math.abs(bot.entity.position.y - group.y);
@@ -333,7 +402,7 @@ export async function moveToGroup(ctx: StepContext, group: { x: number; y: numbe
   const leftCount = angryLeft(bot).length;
   const rimBlocked = !moved && !pocket && noWayOn && leftCount > 0 && (rims?.refused ?? 0) > 0;
   if (rimBlocked) ended = 'rim';
-  huntWalkEnd(endWords[ended], seconds, Math.round(before), Math.round(after), undefined, walkDetail(legs, Date.now() - circleAt, edgeStops(bot) - stopsBefore, [pocketDetail(pockets?.said ?? null), pocket ? `床 ${pocket.cells} マス` : ''].filter(Boolean).join('・')));
+  huntWalkEnd(endWords[ended], seconds, Math.round(before), Math.round(after), undefined, told(pocket ? `床 ${pocket.cells} マス` : ''));
   // The group is left out only when the walk showed it is no use: no way to it (blocked, loiter, edge), a height the stare cannot use where the body came to it, or a
   // whole minute that brought it no nearer. A walk cut by the hand's own end or by an error, or still getting on when its time ran out, says nothing of the group.
   const wholeMinute = walkEnd - began >= MOVE_WALK_MS - 1_000;

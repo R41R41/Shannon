@@ -73,18 +73,25 @@ export function angryLeft(bot: any, now = Date.now()): AngryOne[] {
 export const COMES_NEAR_M = 12, COMES_CLOSE_M = 4, COMES_CLOSING_M = 1, COMES_WINDOW_MS = 1500;
 export function angryComing(): { check(bot: any, now?: number): AngryOne | null } {
   const samples = new Map<number, Array<{ at: number; distance: number }>>();
+  // One within COMES_CLOSE_M when the walk began (an angry one left right by, a roof's stuck one) is told only when it closes in, until it has been seen farther than that once: the 4 m
+  // rule would stop each walk at its first look and the hunt would fight it for 20 s again and again. One that appears within 4 m later (a teleport) is told at once.
+  const close = new Set<number>();
+  let first = true;
   return {
     check(bot: any, now = Date.now()): AngryOne | null {
       let best: AngryOne | null = null;
-      for (const one of angryLeft(bot, now)) {
+      const all = angryLeft(bot, now);
+      if (first) { first = false; for (const one of all) if (one.distance !== null && one.distance <= COMES_CLOSE_M) close.add(one.id); }
+      for (const one of all) {
         if (one.distance === null) continue;
+        if (close.has(one.id) && one.distance > COMES_CLOSE_M) close.delete(one.id);
         const list = (samples.get(one.id) ?? []).filter(sample => now - sample.at <= COMES_WINDOW_MS);
         list.push({ at: now, distance: one.distance });
         samples.set(one.id, list);
         if (one.distance > COMES_NEAR_M) continue;
         const earliest = list[0];
         const closing = earliest.distance - one.distance >= COMES_CLOSING_M && now - earliest.at >= 200;
-        if ((closing || one.distance <= COMES_CLOSE_M) && (!best || one.distance < (best.distance ?? Infinity))) best = one;
+        if ((closing || (one.distance <= COMES_CLOSE_M && !close.has(one.id))) && (!best || one.distance < (best.distance ?? Infinity))) best = one;
       }
       return best;
     },

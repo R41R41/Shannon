@@ -5,16 +5,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 // 11/30 (run 8a, fourth and sixth tries): an angry one that was given up on stayed behind, the hunt walked to a group, and the angry one came to the body on a rim. The walk is scripted
 // (it stops for the angry one on its n-th call), the rim step is scripted; the hunt around them is the real one.
 const script = vi.hoisted(() => ({
-  left: 0, walks: 0, rimSteps: 0, onRim: true, rimMoved: true, cameOn: 0,
+  left: 0, walks: 0, rimSteps: 0, onRim: true, rimMoved: true, cameOn: 0, sightOn: -1, opts: [] as any[],
   came: () => ({ id: 7, distance: 8 }) as { id: number; distance: number } | null,
 }));
 vi.mock('../../src/services/minebot/utils/huntEndermanMove.js', async (importOriginal: any) => ({
   ...(await importOriginal()),
   moveTarget: () => (script.left > 0 ? { x: 90.5, y: 64, z: 0.5, n: 3, d: 90 } : null),
-  moveToGroup: async () => {
+  moveToGroup: async (_ctx: unknown, _group: unknown, options: any) => {
     const n = script.walks++;
+    script.opts.push(options);
     script.left--;
     await new Promise(resolve => setTimeout(resolve, 3_000));
+    if (n === script.sightOn) return { moved: true, sighted: { id: 7, distance: 30 }, words: '#7 の目が見える所まで歩いた' };
     const near = n === script.cameOn ? script.came() : null;
     return near ? { moved: false, angry: near, words: `怒った #${near.id} が来たので止めた` } : { moved: false, useless: true, words: `歩き ${n + 1}` };
   },
@@ -48,7 +50,7 @@ async function hunt(bot = body()) {
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
-  script.left = 0; script.walks = 0; script.rimSteps = 0; script.onRim = true; script.rimMoved = true; script.cameOn = 0;
+  script.left = 0; script.walks = 0; script.rimSteps = 0; script.onRim = true; script.rimMoved = true; script.cameOn = 0; script.sightOn = -1; script.opts = [];
   script.came = () => ({ id: 7, distance: 8 });
 });
 afterEach(() => { vi.useRealTimers(); });
@@ -86,5 +88,24 @@ describe('the hunt when an angry one comes during a walk to a group', () => {
     await hunt();
     expect(script.walks).toBe(2);
     expect(script.rimSteps).toBe(0);
+  });
+});
+
+describe('the hunt when a walk to a group ends where one is in sight', () => {
+  it('the walk is given the endermen it may stop for (not one it has stopped for in this hand), and the body steps off a rim first', async () => {
+    script.left = 2; script.sightOn = 0; script.cameOn = 99;
+    const out = await hunt();
+    expect(script.walks).toBeGreaterThanOrEqual(1);
+    expect(script.rimSteps).toBeGreaterThanOrEqual(1);
+    expect(out.text).toContain('#7 の目が見える所まで歩いた');
+    expect(out.text).toContain('縁の隣から退いた');
+    // the first walk may stop for #7 (a target of the hunt); the next one is not asked to stop for it again
+    expect(typeof script.opts[0].targets).toBe('function');
+    if (script.opts[1]) expect(script.opts[1].targets().map((e: any) => e.id)).not.toContain(7);
+  });
+  it('a walk is asked to stop for the endermen the pick may go for, and for none that is hidden or has been given up on', async () => {
+    script.left = 1; script.cameOn = 99;
+    await hunt();
+    expect(script.opts[0].targets().map((e: any) => e.id)).toContain(7);
   });
 });

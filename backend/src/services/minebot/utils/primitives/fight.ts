@@ -645,6 +645,8 @@ async function fightWatched(ctx: StepContext, args: FightArgs): Promise<StepOutc
   let failedInRow = 0, movedInRow = 0, forceMove = false, threatSince = started, resumeOnce = false;
   /** A walk to a group went nowhere because the body stands in a closed pocket of floor: no other group is walked to in this hand (none is reachable from here either). */
   let walkedTrapped = false;
+  /** The endermen a walk to a group stopped for in this hand (the walk does not stop for one twice). */
+  const stoppedFor = new Set<number>();
   const pickupHp = args.retreatHp ?? HUNT_RETREAT_HP;
   const visible = (entity: any) => eyesClear(bot, entity);
   const skipped = (entity: any) => !!stuckWhere(bot, entity) || huntSkipped(bot, entity.id);
@@ -720,9 +722,18 @@ async function fightWatched(ctx: StepContext, args: FightArgs): Promise<StepOutc
         moveTries++;
         huntStage(bot, '群れへ歩く', `${group.n} 体の群れ・約 ${Math.round(group.d)}m 先`);
         const walkFrom = Date.now();
-        const moved = await moveToGroup(ctx, group, { endAt: endAt - WATCH_LEFT_MS, watch: () => huntThreat(bot, walkFrom) });
+        // The walk stops where one is in sight that this hand may go for (the pick's own rules: not given up on, not hidden from the roof, its misses not at the note's streak), and
+        // not twice for the same one in this hand (a stop that came to nothing would be walked and stopped again and again).
+        const mayStopFor = () => endermenToPick(bot).near.filter(entity => !stoppedFor.has(entity.id) && !hiddenFromRoof(bot, entity) && endermanMissCount(bot, entity.id) < MISS_STREAK_NOTE);
+        const moved = await moveToGroup(ctx, group, { endAt: endAt - WATCH_LEFT_MS, watch: () => huntThreat(bot, walkFrom), targets: mayStopFor });
         notes.push(moved.words);
         if (moved.trapped) walkedTrapped = true;
+        // One came in sight (the walk ended in a cell that sees it, or stopped for it): the body steps off a rim first if it stands on one, and the pick below takes it.
+        if (moved.sighted) {
+          stoppedFor.add(moved.sighted.id);
+          const off = await stepOffRim(ctx);
+          if (off.words) notes.push(off.words);
+        }
         // An angry one came while the body walked (the walk stopped for it, no group marked): off the rim first if the body stands on one, then the hunt's own fight takes it, for a
         // while at most (ANGRY_COMES_FIGHT_S: past it the stop is told and the hunt goes on as it does after any fight). Health under the hunt's limit: no fight is started here.
         if (moved.angry) {

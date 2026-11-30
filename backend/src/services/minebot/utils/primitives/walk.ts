@@ -1,3 +1,4 @@
+import { closeNearestWalk, type NearestWalk } from '../walkNearest.js';
 import pathfinder from 'mineflayer-pathfinder';
 import { Vec3 } from 'vec3';
 import { buildMovements } from '../setMovements.js';
@@ -209,7 +210,7 @@ export interface SearchSaid { status: string; nodes: number }
  * Any other change of dimension during a walk (a death and a respawn elsewhere) is not: the act's watch stops with `dimension_changed`.
  */
 export const portalWalks = new WeakSet<object>();
-export interface GoOutcome { reached: boolean; timedOut: boolean; stuck: boolean; error: unknown; search: SearchSaid | null; opens: string[]; /** The body came into another dimension while it walked (a portal: arrival, not a failure). */ crossed?: boolean; magma?: Cell; /** The word `until` gave when it stopped the walk. */ ended?: string }
+export interface GoOutcome { reached: boolean; timedOut: boolean; stuck: boolean; error: unknown; search: SearchSaid | null; opens: string[]; /** The body came into another dimension while it walked (a portal: arrival, not a failure). */ crossed?: boolean; magma?: Cell; /** The word `until` gave when it stopped the walk. */ ended?: string; /** walkNearest: ways walked to the cell nearest the goal, how long and how far they took the body, and whether the search said at last that no way is nearer (nomore). */ nearest?: NearestWalk; /** Seconds the route search took in this leg (from a goal set to its last answer; one that is partial goes on). */ searchMs?: number }
 
 /** go's way of using goWith: its own stuck time, a test of work that holds the body still on purpose (a dig, a block laid), and a look at each route found. */
 export interface GoWithOptions {
@@ -228,6 +229,14 @@ export interface GoWithOptions {
    * a group, which stops for an angry enderman that comes (a leg is 5 s, too long to wait for). The same look may do other work (the hunt's walk asks for its route again there).
    */
   until?: () => string | null;
+  /**
+   * For the hunt's walk to a group only (needs keepSearching). When the route search says noPath (or times out) it still gives the way to the cell it could reach nearest the goal
+   * (mineflayer-pathfinder's index.js emits path_update and walks that path); goto ended on it and the goal dropped with it, which threw the way away at every such answer (11/30, run 8a,
+   * sixth try: 115 such legs, about 195 s of the walk's 328 s). With this the body walks that way (when its end is `gain` metres or more nearer to `toward` than the feet), asks for a way
+   * again when the way ends (the ground loaded since is read then), and the walk ends with `nearest.nomore` when that answer is noPath again with no such gain. A leg that ends on its
+   * time, moving, keeps the goal and the way for the next leg (the same goal object is passed again). Everything else is as it was.
+   */
+  walkNearest?: { toward: { x: number; z: number }; gain: number; /** Kept by the caller across the legs of one walk. */ state: NearestWalk };
 }
 
 /**
@@ -235,18 +244,29 @@ export interface GoWithOptions {
  * when the goal is reached or on an empty path of any other status (the caller reads the goal itself), rejects NoPath / Timeout on a non-empty path with that status,
  * GoalChanged when the goal is replaced, PathStopped when the path is stopped. `cancel` takes its listeners off (a walk that ended another way, a stop).
  */
-export function gotoSearching(bot: any, goal: any): { done: Promise<void>; cancel: () => void } {
+export function gotoSearching(bot: any, goal: any, nearest?: { toward: { x: number; z: number }; gain: number; state: NearestWalk }, onSearch?: (ms: number) => void, resume = false): { done: Promise<void>; cancel: () => void } {
   let cancel = () => { /* set below */ };
   const done = new Promise<void>((resolve, reject) => {
     const failure = (name: string, message: string) => Object.assign(new Error(message), { name });
     const goalReached = () => finish();
+    let searchFrom = Date.now();
     const onUpdate = (results: any) => {
       const path = Array.isArray(results?.path) ? results.path : [];
+      if (results?.status !== 'partial') { onSearch?.(Date.now() - searchFrom); searchFrom = Date.now(); }
       if (path.length === 0) { if (results?.status !== 'partial') finish(); }
-      else if (results?.status === 'noPath') finish(failure('NoPath', 'No path to the goal!'));
-      else if (results?.status === 'timeout') finish(failure('Timeout', 'Took to long to decide path to goal!'));
+      else if (results?.status === 'noPath' || results?.status === 'timeout') {
+        if (!nearest) { finish(failure(results.status === 'noPath' ? 'NoPath' : 'Timeout', results.status === 'noPath' ? 'No path to the goal!' : 'Took to long to decide path to goal!')); return; }
+        // The way to the cell nearest the goal is walked when it brings the body nearer; the way is not thrown away for the answer.
+        const end = path[path.length - 1], here = bot.entity?.position;
+        const gain = here ? Math.hypot(here.x - nearest.toward.x, here.z - nearest.toward.z) - Math.hypot(end.x + 0.5 - nearest.toward.x, end.z + 0.5 - nearest.toward.z) : 0;
+        const state = nearest.state;
+        if (gain >= nearest.gain) {
+          if (!state.walking) { state.walks++; state.since = Date.now(); state.from = here ? { x: here.x, z: here.z } : null; state.walking = true; }
+        } else { closeNearestWalk(state, bot); state.nomore = true; finish(failure(results.status === 'noPath' ? 'NoPath' : 'Timeout', 'No path to the goal!')); }
+      }
+      else if (nearest && results?.status === 'success') closeNearestWalk(nearest.state, bot);
     };
-    const goalChanged = (next: any) => { if (next !== goal) finish(failure('GoalChanged', 'The goal was changed before it could be completed!')); };
+    const goalChanged = (next: any) => { if (next !== goal) finish(failure('GoalChanged', 'The goal was changed before it could be completed!')); else searchFrom = Date.now(); };
     const stopped = () => finish(failure('PathStopped', 'Path was stopped before it could be completed! Thus, the desired goal was not reached.'));
     let over = false;
     const detach = () => {
@@ -257,7 +277,8 @@ export function gotoSearching(bot: any, goal: any): { done: Promise<void>; cance
     function finish(err?: Error) { if (over) return; over = true; detach(); setTimeout(() => (err ? reject(err) : resolve()), 0); }
     cancel = () => { if (over) return; over = true; detach(); resolve(); };
     bot.on?.('path_stop', stopped); bot.on?.('goal_reached', goalReached); bot.on?.('path_update', onUpdate); bot.on?.('goal_updated', goalChanged);
-    bot.pathfinder.setGoal(goal);
+    // A leg that begins with the goal and its way kept from the last one goes on with them (nearest walks only).
+    if (!(resume && bot.pathfinder.goal === goal && bot.pathfinder.isMoving?.())) bot.pathfinder.setGoal(goal);
   });
   return { done, cancel: () => cancel() };
 }
@@ -342,6 +363,7 @@ export async function goWith(ctx: StepContext, goal: any, timeoutMs: number, not
   bot.on?.('physicsTick', checkMagma);
   let last = bot.entity.position.clone(), lastMoveAt = Date.now(), stuck = false, crossed = false;
   let ended: string | undefined;
+  let searchMs = 0;
   let anchor = bot.entity.position.clone(), anchorAt = Date.now();
   const dimension0 = dimensionOf(bot);
   const watch = setInterval(() => {
@@ -355,6 +377,13 @@ export async function goWith(ctx: StepContext, goal: any, timeoutMs: number, not
       if (why) { ended = why; try { bot.pathfinder.stop(); bot.pathfinder.setGoal(null); } catch { /* the walk ends below */ } return; }
     }
     if (ended) return;
+    const nearest = options.walkNearest;
+    if (nearest?.state.walking && Date.now() - nearest.state.since > 300 && bot.pathfinder.isMoving?.() === false) {
+      // The way to the cell nearest the goal is walked to its end: the search is asked again from here (ground loaded since is read then).
+      closeNearestWalk(nearest.state, bot); nearest.state.replans++;
+      try { bot.pathfinder.setGoal(goal); } catch { /* the walk ends on its time */ }
+      return;
+    }
     try { openAhead(); } catch { /* the walk goes on; a shut door stops it below */ }
     try { cloudAhead(); } catch { /* a look at the clouds never stops the walk */ }
     const now = bot.entity?.position;
@@ -375,7 +404,8 @@ export async function goWith(ctx: StepContext, goal: any, timeoutMs: number, not
   try {
     checkMagma();
     if (!magma) {
-      goingOn = options.keepSearching ? gotoSearching(bot, goal) : null;
+      if (options.walkNearest && !(bot.pathfinder.goal === goal && bot.pathfinder.isMoving?.() === true)) closeNearestWalk(options.walkNearest.state, bot);
+      goingOn = options.keepSearching ? gotoSearching(bot, goal, options.walkNearest, ms => { searchMs += ms; }, !!options.walkNearest) : null;
       const done = await guard(ctx, goingOn ? goingOn.done : Promise.resolve(bot.pathfinder.goto(goal)), Math.max(500, timeoutMs));
       if (!done) timedOut = true;
       checkMagma();
@@ -387,11 +417,13 @@ export async function goWith(ctx: StepContext, goal: any, timeoutMs: number, not
     clearInterval(watch); detach();
     // The goal this walk set goes with it. A goal left standing is walked on by whatever movements are put back next (the body's own profile,
     // which digs): a pick-up that restored it dug a vein cell the mine hand was digging, a dig twice, found by a unit test that failed 1 in 2 under load.
-    try { bot.pathfinder.setGoal(null); } catch { /* the walk's result stands */ }
+    // A nearest walk that ran out of its leg's time while moving along a way keeps the goal and the way for the next leg.
+    const keepOn = !!options.walkNearest && timedOut && !stuck && !ended && !crossed && !magma && options.walkNearest.state.walking && bot.pathfinder.isMoving?.() === true;
+    if (!keepOn) { try { bot.pathfinder.setGoal(null); } catch { /* the walk's result stands */ } }
   }
   function detach() { goingOn?.cancel(); bot.removeListener?.('path_update', onRoute); bot.removeListener?.('diggingCompleted', onDug); bot.removeListener?.('physicsTick', checkMagma); sprint.close(); }
   if (!crossed && portalWalks.has(bot) && dimensionOf(bot) !== dimension0) crossed = true;
-  return { reached: !crossed && !magma && atGoal(bot, goal), timedOut: timedOut && !crossed, stuck: stuck && !crossed && !ended, error: crossed ? null : error, search, opens, crossed, ...(magma ? { magma } : {}), ...(ended ? { ended } : {}) };
+  return { reached: !crossed && !magma && atGoal(bot, goal), timedOut: timedOut && !crossed, stuck: stuck && !crossed && !ended, error: crossed ? null : error, search, opens, crossed, ...(magma ? { magma } : {}), ...(ended ? { ended } : {}), ...(options.walkNearest ? { nearest: options.walkNearest.state } : {}), searchMs };
 }
 
 /** The dimension the body is in, as the server names it (`overworld`, `the_nether`, `the_end`, with or without `minecraft:`); '' when not known. */
