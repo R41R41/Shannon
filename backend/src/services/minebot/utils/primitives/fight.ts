@@ -37,6 +37,7 @@ import { accountFight, GROUP_NEAR_M, moveTarget, moveToGroup, moveToSightOf, pea
 import { forgetAngry, rememberAngry } from '../huntAngryLeft.js';
 import { noteBodyStruck } from '../huntPearls.js';
 import { endermenWalkTo } from '../walkPocket.js';
+import { noteRefusal, PILE_NEAR_M, pileHeld, refusalWords, unwalkableAmong } from '../huntReach.js';
 import { ENDERMAN_ANGRY_STRIKE_HEIGHTS, ENDERMAN_EYE, endermanAngry, endermanLine, endermanStrikePoint, roofsLeftWords } from '../huntEnderman.js';
 import { hideoutsFrom } from '../huntCamp.js';
 import { scanLoadedBlocks } from '../loadedBlockScan.js';
@@ -516,9 +517,25 @@ export function pickEnderman(bot: any): any {
   const level = (entity: any) => Math.abs(entity.position.y - at.y) <= PICK_DY_MAX || endermanAngry(bot.registry, entity);
   const all = endermenToPick(bot).near.filter(entity => !hiddenFromRoof(bot, entity) && level(entity));
   const fresh = all.filter(entity => endermanMissCount(bot, entity.id) < MISS_STREAK_NOTE && !noHitPass(bot, entity.id));
-  const near = fresh.length ? fresh : all;
-  const angry = near.find(entity => { try { return endermanAngry(bot.registry, entity); } catch { return false; } });
+  const near0 = fresh.length ? fresh : all;
+  noteRefusal(bot, null);
+  const angry = near0.find(entity => { try { return endermanAngry(bot.registry, entity); } catch { return false; } });
   if (angry) return angry;
+  // 12/1, run 8a, ninth try (huntReach): no new one is angered while two or more angry ones that the pick passed over stand within 12 m (a pile at the rim), for 45 s at most; and one the ground
+  // counted whole says cannot walk to the roof is not angered (a count that is open, cut by time or not loaded leaves everyone in).
+  let near = near0;
+  try {
+    const held = pileHeld(bot);
+    if (held.held && near0.length) { noteRefusal(bot, `怒った相手が ${held.pile} 体、${PILE_NEAR_M}m 内に残っている間は、新しく怒らせない（来るのを屋根の下で待つ。45 秒まで）`); return null; }
+    const here = feetCell(bot);
+    if (here && near0.length) {
+      const cannot = unwalkableAmong(bot, bodyReader(bot), here, near0);
+      if (cannot.size) {
+        near = near0.filter(entity => !cannot.has(entity.id));
+        if (!near.length) { noteRefusal(bot, `見えているエンダーマン ${near0.length} 体は、屋根まで歩いて来られる道が無い（床を全部数えて確かめた）。怒らせずに別の群れへ移るか屋根を建て直す`); return null; }
+      }
+    }
+  } catch { near = near0; }
   let band: Array<{ id: number }> = [];
   let laid = true;
   // Under a roof already laid (the cap over the 3x3 at feet+2), one whose eyes only the cap hides is seen from the roof's edge step: the camp's exit takes it.
@@ -528,6 +545,14 @@ export function pickEnderman(bot: any): any {
   } catch { band = []; }
   if (band.length) return bot.entities?.[band[0].id] ?? null;
   return laid ? sightStandPick(bot, near) : roofHerePick(bot, near);
+}
+/** One enderman the ground counted whole says cannot walk to a roof where the body stands (huntReach; the count is kept 15 s). Not for one that is angry: it is the pick's first whatever is done. */
+function unwalkableOne(bot: any, entity: any): boolean {
+  try {
+    const here = feetCell(bot);
+    if (!here || endermanAngry(bot.registry, entity)) return false;
+    return unwalkableAmong(bot, bodyReader(bot), here, [entity]).has(entity.id);
+  } catch { return false; }
 }
 /**
  * Under a laid roof with no eyes in sight from it or its edge steps: the nearest one (of the SIGHT_PICK_MAX nearest) for which a stand within a short
@@ -685,7 +710,7 @@ async function fightWatched(ctx: StepContext, args: FightArgs): Promise<StepOutc
   const stoppedFor = new Set<number>();
   const pickupHp = args.retreatHp ?? HUNT_RETREAT_HP;
   const visible = (entity: any) => eyesClear(bot, entity);
-  const skipped = (entity: any) => !!stuckWhere(bot, entity) || huntSkipped(bot, entity.id);
+  const skipped = (entity: any) => !!stuckWhere(bot, entity) || huntSkipped(bot, entity.id) || unwalkableOne(bot, entity);
   /** The group the hunt moves to: only when none whose eyes are in sight is left (one behind a hill is no one to stare at), or after failing at three in a row. */
   const groupToMove = () => (walkedTrapped ? null : moveTarget(bot, range, skipped, visible, 1, forceMove));
   /** One to go for now: not tried yet, or tried and its eyes are in sight. */
@@ -992,6 +1017,9 @@ async function fightOnce(ctx: StepContext, args: FightArgs): Promise<StepOutcome
     if (typeof wanted === 'string' && stance === 'fight' && /^(minecraft:)?enderman$/u.test(wanted.trim().toLowerCase())) {
       const chosen = pickEnderman(bot);
       if (chosen) return chosen;
+      // The pick took nobody on purpose (a pile of angry ones at the rim, or none that can walk to the roof): not the nearest by the plain search below, which would anger one of them.
+      const refused = refusalWords(bot);
+      if (refused) { hiddenEyes = refused; return null; }
       hiddenEyes = endermenWithoutSight(bot);
       if (hiddenEyes) return null;
     }
