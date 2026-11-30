@@ -35,6 +35,7 @@ import { huntCandidates } from '../huntEndermanProbe.js';
 import { ANGRY_STUCK_MS, BLIND_WATCH_MS, HuntTally, PICK_DY_MAX, STARE_RANGE_MAX, STARE_RANGE_MIN } from '../huntEndermanStare.js';
 import { accountFight, GROUP_NEAR_M, moveTarget, moveToGroup, moveToSightOf, pearlsHeld, stepOffRim } from '../huntEndermanMove.js';
 import { rememberAngry } from '../huntAngryLeft.js';
+import { noteBodyStruck } from '../huntPearls.js';
 import { endermenWalkTo } from '../walkPocket.js';
 import { ENDERMAN_ANGRY_STRIKE_HEIGHTS, ENDERMAN_EYE, endermanAngry, endermanLine, endermanStrikePoint } from '../huntEnderman.js';
 import { hideoutsFrom } from '../huntCamp.js';
@@ -1247,7 +1248,8 @@ async function fightOnce(ctx: StepContext, args: FightArgs): Promise<StepOutcome
     if (!turned || reflexHeld(bot) || !bot.entities?.[other.id] || !endermanStrikePoint(bodyReader(bot), bot.entity.position, other.position, ENDERMAN_ANGRY_STRIKE_HEIGHTS)) return false;
     blows++; swings.push(Date.now()); backBlows++; backLast = other.id;
     backNote = `手の相手ではない #${backLast} に打たれたので打ち返した ${backBlows} 回`;
-    await sweepWithout(bot as never, roofBlowNeedsNoSweep(other), () => bot.attack(other));
+    // B3: told before the swing (the death can come within the 60 ms of a sprinting blow), so that the pearls of this kill are remembered as those of a reflex's kill are.
+    await sweepWithout(bot as never, roofBlowNeedsNoSweep(other), () => { noteBodyStruck(bot, other); bot.attack(other); });
     return true;
   };
 

@@ -22,6 +22,7 @@ vi.mock('../../src/services/minebot/utils/huntEndermanMove.js', async (importOri
 
 import { endermanStuckAway, fight, noteStuckAngry } from '../../src/services/minebot/utils/primitives/fight.js';
 import { installHitRecord } from '../../src/services/minebot/utils/hitRecord.js';
+import { clearRememberedPearls, rememberedPearls } from '../../src/services/minebot/utils/huntPearls.js';
 
 const registry = { entitiesByName: { enderman: { metadataKeys: ['flags', 'carried', 'creepy', 'stared_at'] } } };
 function body(health = 20) {
@@ -213,6 +214,27 @@ describe('A1 (last part): a hand that gave up on its enderman as "did not arrive
     const { bot, hit } = pit(64);
     const { out } = await inHand(bot, () => { other(bot, 8, new Vec3(0.5, 64, 3.0)); hit(8); }, 3_000);
     expect(out.reason).toBe('limit_time');
+  });
+
+  it('E7: the enderman the hand struck back at dies: its pearl is remembered, as that of a reflex\'s kill is (before: not, the blow does not go through `strikeReady`)', async () => {
+    const { bot, hit } = pit(64);
+    const attacks: number[] = [];
+    bot.attack = (e: any) => { attacks.push(e.id); };
+    const running = fight(ctx(bot) as any, { target: 'enderman', seconds: 40, pearls: 2 } as any);
+    await vi.advanceTimersByTimeAsync(8_000);
+    other(bot, 8, new Vec3(0.5, 64, 3.0)); hit(8);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(attacks).toContain(8);
+    const dead = bot.entities[8];
+    delete bot.entities[8];
+    bot.entities[900] = { id: 900, name: 'item', position: new Vec3(0.5, 64, 4.5), isValid: true, getDroppedItem: () => ({ name: 'ender_pearl', count: 1 }) };
+    bot.emit('entityDead', dead);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(rememberedPearls(bot).map(drop => drop.id)).toEqual([900]);
+    // Nothing left to walk to: the hand ends as before.
+    clearRememberedPearls(bot); delete bot.entities[900];
+    await vi.advanceTimersByTimeAsync(60_000);
+    await running;
   });
 
   it('given up on a pit enderman (marked): no word is left on endermen', async () => {
