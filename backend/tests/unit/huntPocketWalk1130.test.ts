@@ -68,6 +68,25 @@ describe('keepOutOfPockets: a drop into a closed place with none of the goal in 
     expect(movements.getNeighbors(cell(4, 64, 0)).length).toBe(1);
   });
 
+  // 11/30 run 8a, eighth try: the floor under the body was counted at the walk's start and again at once for the drop checks: 42 counts of 80 ms went on records and repeats in 14 minutes.
+  it('the count made where the walk began answers "is the body in a closed place" while it stands in that cell, and the same count is not made twice', () => {
+    const bot = worldBot(hollow(3), { x: 10, y: 64, z: 0 });
+    const same = { x: 10, y: 64, z: 0 };
+    // counted whole and closed: the body is inside, no drop is refused and no landing is counted
+    const shut = keepOutOfPockets(fakeMovements([]), bot, farGoal, undefined, { cell: same, pocket: { state: 'closed' } });
+    expect(shut.check(intoHollow)).toBe(false);
+    expect(shut.said.counted).toBe(0);
+    // counted whole and open: the body is outside, the landing is counted as it was
+    const wide = keepOutOfPockets(fakeMovements([]), bot, farGoal, undefined, { cell: same, pocket: { state: 'open' } });
+    expect(wide.check(intoHollow)).toBe(true);
+    expect(wide.said.counted).toBe(1);
+    // cut by time, or the body has moved since: counted again where it stands (outside here)
+    const cut = keepOutOfPockets(fakeMovements([]), bot, farGoal, undefined, { cell: same, pocket: { state: 'unknown' } });
+    expect(cut.check(intoHollow)).toBe(true);
+    const moved = keepOutOfPockets(fakeMovements([]), bot, farGoal, undefined, { cell: { x: 0, y: 61, z: 0 }, pocket: { state: 'closed' } });
+    expect(moved.check(intoHollow)).toBe(true);
+  });
+
   it('the same landing is not counted again, however often the route is read', () => {
     const bot = worldBot(hollow(3), { x: 10, y: 64, z: 0 });
     const { said, check } = keepOutOfPockets(fakeMovements([]), bot, farGoal);

@@ -111,6 +111,8 @@ export { keepOffLongFalls, type RimKeep };
  * may ask for a new route for that. Past either the walk is as it was before the count existed: no drop is refused. About 25 ms for an open place (800 cells), 10 ms for a hollow.
  */
 export const POCKET_FILTER_MS = 600, POCKET_REPLANS = 12;
+/** The count of the floor for the record at a walk's end is cut at this (ms). */
+const FLOOR_END_MS = 40;
 /**
  * A drop of this many cells or more is looked at. Two is the first that the body cannot climb back from (a climb is one), but a drop of one is no safe step: in the fifth run's
  * ground the shelf was reached by a drop of two and then two drops of one, and the ledge of the second could not be climbed back (the count says: closed, 2 cells).
@@ -130,7 +132,7 @@ const DROP_NO_RETURN = 1;
  * loaded), one with the goal in it, and a drop of one are as before. The body itself in a closed pocket: nothing is refused (it is looking for the way out, if there is one).
  * For the walk's own movements only: go and the other hands do not read this. `said` is for the log.
  */
-export function keepOutOfPockets(movements: any, bot: any, goal: { isEnd(node: any): boolean }, budgetMs = POCKET_FILTER_MS): { said: { counted: number; refused: number; replans: number; ms: number }; check(route: any[]): boolean } {
+export function keepOutOfPockets(movements: any, bot: any, goal: { isEnd(node: any): boolean }, budgetMs = POCKET_FILTER_MS, counted?: { cell: { x: number; y: number; z: number }; pocket: { state: string } }): { said: { counted: number; refused: number; replans: number; ms: number }; check(route: any[]): boolean } {
   const read = bodyReader(bot), said = { counted: 0, refused: 0, replans: 0, ms: 0 };
   const trapped = new Set<string>(), fine = new Set<string>();
   const keyOf = (c: { x: number; y: number; z: number }) => `${c.x},${c.y},${c.z}`;
@@ -138,7 +140,9 @@ export function keepOutOfPockets(movements: any, bot: any, goal: { isEnd(node: a
   const bodyInside = (): boolean => {
     if (inside === undefined) {
       const feet = feetCell(bot);
-      try { inside = !!feet && countPocketNoted(read, [feet], { way: 'out' }, '降り先の確かめの前に、体のいる所').state === 'closed'; } catch { inside = false; }
+      // The count made where the walk began is the answer while the body still stands in that cell and it was counted whole (not cut by time): no second count of the same floor.
+      if (counted && feet && counted.pocket.state !== 'unknown' && counted.cell.x === feet.x && counted.cell.y === feet.y && counted.cell.z === feet.z) inside = counted.pocket.state === 'closed';
+      else { try { inside = !!feet && countPocketNoted(read, [feet], { way: 'out' }, '降り先の確かめの前に、体のいる所').state === 'closed'; } catch { inside = false; } }
     }
     return inside;
   };
@@ -207,8 +211,14 @@ export async function moveToGroup(ctx: StepContext, group: { x: number; y: numbe
   const began = Date.now();
   if (before <= 9) return await standNear(ctx, group, before);
   // 11/30 fix 8 (C4): the floor under the body at the start and at the end of the walk goes into the line of its end (a record only: nothing is decided by it).
-  const floorAt = (reason: string): string => { try { const here = feetCell(bot); return here ? pocketRecordWords(countPocketNoted(bodyReader(bot), [here], { way: 'out' }, reason)) : '不明'; } catch { return '不明'; } };
-  const floorStart = floorAt('群れへの歩きの始め');
+  // A record for the line's end: where the body stands is counted (and its size told) at the start and at the end. The start's count is shared with the drop checks (keepOutOfPockets); the end's is
+  // cut at FLOOR_END_MS (it decides nothing: the count of a walk that went nowhere, below, is the whole one), since 42 counts of 80 ms each went on these records in 14 minutes (run 8a, eighth try).
+  const floorAt = (reason: string, options: { maxMs?: number } = {}): { words: string; cell: { x: number; y: number; z: number } | null; pocket: ReturnType<typeof countPocketNoted> | null } => {
+    try { const here = feetCell(bot); if (!here) return { words: '不明', cell: null, pocket: null }; const pocket = countPocketNoted(bodyReader(bot), [here], { way: 'out', ...options }, reason); return { words: pocketRecordWords(pocket), cell: here, pocket }; }
+    catch { return { words: '不明', cell: null, pocket: null }; }
+  };
+  const startCount = floorAt('群れへの歩きの始め');
+  const floorStart = startCount.words;
   let floorEnd: string | null = null;
   let threat: HuntThreat | null = null;
   let ended: WalkEnd = 'time';
@@ -253,7 +263,7 @@ export async function moveToGroup(ctx: StepContext, group: { x: number; y: numbe
       const movements = walkMovements(bot, true);
       modeWas = angryNow();
       rims = keepOffLongFalls(movements, bot, angryNow);
-      pockets = keepOutOfPockets(movements, bot, groupGoal);
+      pockets = keepOutOfPockets(movements, bot, groupGoal, undefined, startCount.cell && startCount.pocket ? { cell: startCount.cell, pocket: startCount.pocket } : undefined);
       // The walk's own drop is kept (three cells). It was 2 here, but the search counts a drop down to the floor BLOCK it lands on (see walkMovements), so this walk went down
       // one cell only: 30 of the first 40 walks of the third run 8a (11/30) ended on "no way". How many of those the drop alone cost is not known.
       movements.canDig = false;
@@ -339,7 +349,7 @@ export async function moveToGroup(ctx: StepContext, group: { x: number; y: numbe
   const seconds = (Date.now() - began) / 1000;
   // What the walk did that the line of its end tells (no coordinates): how it ended where one was in sight, the ways walked to the cell nearest the group (and kept from leg to leg),
   // the seconds the route search took, the lines of sight read. The line's own first part (the legs) is as it was.
-  const told = (extra = ''): string => walkDetail(legs, Date.now() - circleAt, edgeStops(bot) - stopsBefore, [extra, pocketDetail(pockets?.said ?? null), `床 始め ${floorStart}・終わり ${floorEnd ??= floorAt('群れへの歩きの終わり')}`,
+  const told = (extra = ''): string => walkDetail(legs, Date.now() - circleAt, edgeStops(bot) - stopsBefore, [extra, pocketDetail(pockets?.said ?? null), `床 始め ${floorStart}・終わり ${floorEnd ??= floorAt('群れへの歩きの終わり', { maxMs: FLOOR_END_MS }).words}`,
     sighted ? `見える所: ${ended === 'sight' && sightHow === 'goal' ? '着いて終わった' : '途中で見えて止めた'}（#${sighted.id} まで ${Math.round(sighted.distance ?? 0)}m・歩き始めから ${seconds.toFixed(0)} 秒）` : '',
     nearest.walks ? `道を捨てずに歩いた ${nearest.walks} 回（${(nearest.ms / 1000).toFixed(0)} 秒・${Math.round(nearest.metres)}m・探し直し ${nearest.replans} 回${nearest.nomore ? '・これ以上近づけないと答えた' : ''}）` : '',
     searchMs ? `道探し ${(searchMs / 1000).toFixed(1)} 秒` : '',

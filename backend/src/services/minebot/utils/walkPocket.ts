@@ -57,7 +57,11 @@ export interface Pocket {
 export const POCKET_MAX_CELLS = 800;
 export const POCKET_MAX_MS = 100;
 
-const keyOf = (x: number, y: number, z: number) => `${x},${y},${z}`;
+/**
+ * A cell as one number (x and z within a million, y within -64..960): the count's sets and memo are keyed by it. A string key (`x,y,z`) was built for every read and every neighbour,
+ * more than twice the time of the sets alone in a count of 800 cells (11/30, run 8a, eighth try: the count took 80 ms on average, 22% of them cut at the 100 ms limit).
+ */
+const keyOf = (x: number, y: number, z: number): number => ((x + 1_048_576) * 2_097_152 + (z + 1_048_576)) * 1024 + (y + 64);
 
 /**
  * The cells an enderman can step from to reach `c` (its own way back from c: one up, three down; the walk's rule for what is standable). Read the other way round
@@ -90,23 +94,21 @@ export function countPocket(read: BlockReader, sources: Cell[], options: { way: 
   const startedAt = performance.now(), until = startedAt + maxMs;
   let unloaded = false;
   // Each cell is read once per count: the steps read the same neighbours again and again, and a read of the world (bodyReader) is the count's cost.
-  const memo = new Map<string, ReturnType<BlockReader>>();
+  const memo = new Map<number, ReturnType<BlockReader>>();
   const look: BlockReader = (x, y, z) => {
     const k = keyOf(x, y, z);
     let block = memo.get(k);
     if (block === undefined) { block = read(x, y, z); memo.set(k, block); if (!block) unloaded = true; }
     return block;
   };
-  const seen = new Set<string>(), queue: Cell[] = [];
-  const box = { x0: Infinity, x1: -Infinity, y0: Infinity, y1: -Infinity, z0: Infinity, z1: -Infinity };
+  const seen = new Set<number>(), queue: Cell[] = [];
   const add = (x: number, y: number, z: number) => {
     const k = keyOf(x, y, z);
     if (seen.has(k)) return;
     seen.add(k); queue.push({ x, y, z });
-    box.x0 = Math.min(box.x0, x); box.x1 = Math.max(box.x1, x); box.y0 = Math.min(box.y0, y); box.y1 = Math.max(box.y1, y); box.z0 = Math.min(box.z0, z); box.z1 = Math.max(box.z1, z);
   };
   // Cells that are walked to from the start and back (a step across, a step up of one: the way back is the step across or the drop of one). Found along the first way a cell was reached.
-  const together = new Set<string>();
+  const together = new Set<number>();
   let from: Cell | null = null, fromTogether = false;
   let stopped = false;
   const addFrom = (x: number, y: number, z: number) => {
@@ -129,6 +131,9 @@ export function countPocket(read: BlockReader, sources: Cell[], options: { way: 
   }
   // A cell beside the walk that is not loaded might be the way on: the count says it does not know (a closed pocket is only one that was read whole).
   if (state === 'closed' && unloaded) { state = 'unknown'; unknownBecause = 'unloaded'; }
+  // The extent along each axis, read once from the cells counted (it was kept up with six comparisons for every cell added).
+  const box = { x0: Infinity, x1: -Infinity, y0: Infinity, y1: -Infinity, z0: Infinity, z1: -Infinity };
+  for (const c of queue) { if (c.x < box.x0) box.x0 = c.x; if (c.x > box.x1) box.x1 = c.x; if (c.y < box.y0) box.y0 = c.y; if (c.y > box.y1) box.y1 = c.y; if (c.z < box.z0) box.z0 = c.z; if (c.z > box.z1) box.z1 = c.z; }
   const width = queue.length ? { x: box.x1 - box.x0 + 1, z: box.z1 - box.z0 + 1, y: box.y1 - box.y0 + 1 } : { x: 0, z: 0, y: 0 };
   return { state, cells: queue.length, width, has: cell => seen.has(keyOf(cell.x, cell.y, cell.z)), some: test => queue.some(test), list: () => queue.slice(), both: () => queue.filter(cell => together.has(keyOf(cell.x, cell.y, cell.z))), ms: performance.now() - startedAt, ...(unknownBecause ? { unknownBecause } : {}) };
 }
@@ -240,7 +245,7 @@ export interface EndermenWay {
  */
 export function endermenWalkTo(read: BlockReader, roof: Cell, endermen: Array<{ x: number; y: number; z: number }>, options: { maxMs?: number; maxCells?: number } = {}): EndermenWay {
   const where = endermen.map(feetOf);
-  const keysOf = where.map(cell => new Set([0, 1, -1].map(dy => keyOf(cell.x, cell.y + dy, cell.z))));
+  const keysOf = where.map(cell => new Set<number>([0, 1, -1].map(dy => keyOf(cell.x, cell.y + dy, cell.z))));
   const met = new Set<number>();
   const pocket = countPocket(read, roofApproach(read, roof), {
     way: 'in', ...options,
