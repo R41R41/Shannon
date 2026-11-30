@@ -6,6 +6,8 @@ import { huntWalkEnd } from './huntStageLog.js';
 import { nativeActionHost } from '../execution/ActionExecution.js';
 import { densestGroup, HuntTally, MOVE_BELOW, MOVE_MAX_M, PICK_DY_MAX, pickable, STARE_RANGE_MAX } from './huntEndermanStare.js';
 import type { HuntThreat } from './huntDanger.js';
+import { setHuntWalking } from './huntWalking.js';
+import { besideLongFall } from './voidFooting.js';
 import { inventoryCount, letGo, StepStopped, type StepContext } from './primitives/common.js';
 import { goWith, walkMovements, type GoOutcome } from './primitives/walk.js';
 
@@ -79,6 +81,22 @@ const MOVE_LEG_MS = 5_000;
 const MOVE_BLOCKED_LEGS = 2, MOVE_STILL_M = 1.5, MOVE_NO_WAY_MS = 15_000;
 const MOVE_LOITER_M = 6, MOVE_LOITER_MS = 15_000;
 const MOVE_EDGE_MS = 30_000, MOVE_EDGE_STOPS = 8, MOVE_EDGE_GAIN_M = 4;
+/** What a cell right beside a long fall or lava adds to this walk's cost (a step is 1): a way a cell or two farther in is taken, and the rim still is when there is no other way. */
+const RIM_STEP_COST = 4;
+function keepOffLongFalls(movements: any, bot: any): void {
+  const read = bodyReader(bot), kept = new Map<string, number>();
+  movements.exclusionAreasStep = [...(movements.exclusionAreasStep ?? []), (block: any) => {
+    const p = block?.position;
+    if (!p) return 0;
+    const key = `${p.x},${p.y},${p.z}`;
+    let cost = kept.get(key);
+    if (cost === undefined) {
+      try { cost = besideLongFall(read, p.x, p.y, p.z) ? RIM_STEP_COST : 0; } catch { cost = 0; }
+      kept.set(key, cost);
+    }
+    return cost;
+  }];
+}
 type WalkEnd = 'arrived' | 'time' | 'blocked' | 'loiter' | 'edge' | 'threat' | 'cut';
 const endWords: Record<WalkEnd, string> = { arrived: '着いた', time: '歩く時間が終わった', blocked: '道が無いか行き詰まった', loiter: '同じ所から動けなかった', edge: '崖際で止められ続けた', threat: '危険で止めた', cut: '歩きが途中で切れた' };
 const noWayOf = (out: GoOutcome): boolean => out.search?.status === 'noPath' || /NoPath/iu.test(String((out.error as Error | null)?.message ?? out.error ?? ''));
@@ -104,9 +122,11 @@ export async function moveToGroup(ctx: StepContext, group: { x: number; y: numbe
   let ended: WalkEnd = 'time';
   const walkEnd = Math.min(Date.now() + MOVE_WALK_MS, stop - 1_000);
   const flat = () => Math.hypot(bot.entity.position.x - group.x, bot.entity.position.z - group.z);
+  setHuntWalking(bot, true);
   try {
     try {
       const movements = walkMovements(bot, true);
+      keepOffLongFalls(movements, bot);
       // The walk's own drop is kept (three cells). It was 2 here, but the search counts a drop down to the floor BLOCK it lands on (see walkMovements), so this walk went down
       // one cell only: 30 of the first 40 walks of the third run 8a (11/30) ended on "no way". How many of those the drop alone cost is not known.
       movements.canDig = false;
@@ -136,7 +156,7 @@ export async function moveToGroup(ctx: StepContext, group: { x: number; y: numbe
       else if (now - Math.max(bestAt, noWayAt) >= MOVE_NO_WAY_MS) { ended = 'blocked'; break; }
     }
     if (ended === 'time' && flat() <= 9) ended = 'arrived';
-  } finally { letGo(bot); try { if (previous) navigator.setMovements(previous); } catch { /* kept */ } }
+  } finally { setHuntWalking(bot, false); letGo(bot); try { if (previous) navigator.setMovements(previous); } catch { /* kept */ } }
   const feet = feetCell(bot);
   const after = bot.entity.position.distanceTo({ x: group.x, y: bot.entity.position.y, z: group.z } as any);
   const where = feet ? `(${feet.x},${feet.y},${feet.z})` : '';

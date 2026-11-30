@@ -63,6 +63,19 @@ export function footingAt(read: BlockReader, feet: Cell): Footing {
   };
 }
 
+/** A fall this long hurts (5 or more) and cannot be walked back up. */
+export const LONG_FALL = 8;
+const BESIDE: ReadonlyArray<readonly [number, number]> = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+/** Whether a body with its feet at (x, y, z) has right beside it (not across a corner) an open cell with no floor within LONG_FALL, or with lava under it within that: a blow can push it in. */
+export function besideLongFall(read: BlockReader, x: number, y: number, z: number): boolean {
+  return BESIDE.some(([dx, dz]) => {
+    const here = read(x + dx, y, z + dz), head = read(x + dx, y + 1, z + dz);
+    if (!here || !head || !passable(here) || !passable(head)) return false;
+    const under = dropUnder(read, x + dx, y, z + dz, LONG_FALL);
+    return under.lava || under.bottomless;
+  });
+}
+
 /** "幅 1 の橋・左右とも空所（落差 28、下は溶岩）" or "周り 8 マスのうち空所 3（落差 12）"; '' when there is no void round the feet. */
 export function footingWords(footing: Footing): string {
   if (!footing.count) return '';

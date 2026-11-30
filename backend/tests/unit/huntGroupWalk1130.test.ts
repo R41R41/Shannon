@@ -21,6 +21,7 @@ vi.mock('../../src/services/minebot/utils/primitives/walk.js', () => ({
 
 import { GROUP_FORGET_MS, inFailedGroup, moveTarget, moveToGroup } from '../../src/services/minebot/utils/huntEndermanMove.js';
 import { huntWalkEnd } from '../../src/services/minebot/utils/huntStageLog.js';
+import { isHuntWalking } from '../../src/services/minebot/utils/huntWalking.js';
 import { ENDERMAN_EYE } from '../../src/services/minebot/utils/huntEnderman.js';
 
 // Made-up places only: the body at the origin, a group 90 m east of it.
@@ -245,5 +246,46 @@ describe('the walk-end line', () => {
     expect(line).toBe('🎯 群れへの歩きの終わり: 道が無いか行き詰まった・9.8 秒・91m→88m');
     expect(line).not.toContain('狩りの段階');
     expect(line).not.toMatch(/\(\s*-?\d+\s*,/u);
+  });
+});
+
+// 11/30, run 8a, fourth try: on a walk along the rim of a shaft over lava, an angry enderman came and the body went over.
+describe('the walk to a group and the rim', () => {
+  it('is marked while it goes on (the rim hands then count an angry enderman), and no more when it ends: arrived, stuck or thrown', async () => {
+    const { bot, ctx, position } = world();
+    const during: boolean[] = [];
+    script.after = n => { during.push(isHuntWalking(bot)); position.x = Math.min(position.x + 45, 85); };
+    await moveToGroup(ctx, GROUP);
+    expect(during.length).toBeGreaterThan(0);
+    expect(during.every(Boolean)).toBe(true);
+    expect(isHuntWalking(bot)).toBe(false);
+    script.calls = 0; script.leg = () => ({ stuck: true }); script.after = () => {};
+    const second = world();
+    await moveToGroup(second.ctx, GROUP);
+    expect(isHuntWalking(second.bot)).toBe(false);
+    script.calls = 0; script.leg = () => { throw new Error('gone'); };
+    const third = world();
+    await moveToGroup(third.ctx, GROUP);
+    expect(isHuntWalking(third.bot)).toBe(false);
+  });
+  it('costs more on the cells right beside a long fall or lava, and no more elsewhere', async () => {
+    const { bot, ctx, position } = world();
+    // A floor at y 63; a shaft 20 deep at x 5 (z 0), a lava pool two down at x 20, a drop of three at x 30.
+    bot.blockAt = (at: Vec3) => {
+      const x = Math.floor(at.x), y = Math.floor(at.y), z = Math.floor(at.z);
+      const air = { name: 'air', boundingBox: 'empty' }, stone = { name: 'stone', boundingBox: 'block' }, lava = { name: 'lava', boundingBox: 'empty' };
+      const cell = z !== 0 ? (y < 64 ? stone : air) : x === 5 ? (y < 44 ? stone : air) : x === 20 ? (y < 62 ? lava : air) : x === 30 ? (y < 61 ? stone : air) : y < 64 ? stone : air;
+      return { ...cell, position: new Vec3(x, y, z) };
+    };
+    let used: any = null;
+    bot.pathfinder.setMovements = (movements: any) => { used ??= movements; };
+    script.after = () => { position.x = 85; };
+    await moveToGroup(ctx, GROUP);
+    const cost = (x: number) => used.exclusionAreasStep.reduce((sum: number, area: (block: any) => number) => sum + area({ position: new Vec3(x, 64, 0) }), 0);
+    expect(cost(4)).toBe(4);
+    expect(cost(6)).toBe(4);
+    expect(cost(19)).toBe(4);
+    expect(cost(29)).toBe(0);
+    expect(cost(12)).toBe(0);
   });
 });

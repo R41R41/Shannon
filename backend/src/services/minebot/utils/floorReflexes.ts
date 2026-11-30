@@ -21,6 +21,7 @@ import { standableAt } from './standability.js';
 import { footingAt, footingWords, rimSafeAgainst, type Footing } from './voidFooting.js';
 import { isBurning, lavaReleasedBy } from './lavaSafety.js';
 import { beginEngagement, engagedWithAny } from './engagement.js';
+import { isHuntWalking } from './huntWalking.js';
 import { holdShieldForDraw, noteShieldActivation, type ShieldBlockState } from './shieldBlock.js';
 import { PROTECTED_UTILITY_BLOCKS } from '../constants.js';
 import { canHarvest } from './toolChoice.js';
@@ -3849,7 +3850,9 @@ export function installFloorReflexes(bot: FloorBody, config: FloorConfig = floor
     state.meleeNextAt = t + MELEE_GAP_MS;
     const body = bot.entity; if (!body) return false;
     // The cheap looks first: an enemy within reach of a blow, then a rim or a hurt just now on a floor (the enemies' exposure is read after).
-    const fought = (name: string) => headFightsKind(bot, name) || (health > FLEE_HEALTH && engagedWithAny(bot, [name], { exceptAccepted: true }));
+    // On the hunt's walk to a group nothing fights the endermen: an angry one (isThreat) that comes near is the rim's, as any other enemy (huntWalking).
+    const fought = (name: string) => !(name === 'enderman' && isHuntWalking(bot))
+      && (headFightsKind(bot, name) || (health > FLEE_HEALTH && engagedWithAny(bot, [name], { exceptAccepted: true })));
     let candidates: MeleeThreat[] = [];
     try { candidates = meleeCandidatesInRange(bot, MELEE_BARRIER_PREP_RANGE, fought); } catch { return false; }
     if (!candidates.length) return false;

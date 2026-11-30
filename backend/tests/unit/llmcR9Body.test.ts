@@ -32,6 +32,8 @@ const { runAct, ACT_HANDS } = await import('../../src/services/minebot/instantSk
 const walkModule: any = await import('../../src/services/minebot/utils/primitives/walk.js');
 const localMap: any = await import('../../src/services/minebot/utils/localMap.js');
 const { probePath } = await import('../../src/services/minebot/utils/probeTools.js');
+const { beginEngagement } = await import('../../src/services/minebot/utils/engagement.js');
+const { setHuntWalking } = await import('../../src/services/minebot/utils/huntWalking.js');
 
 type Cell = { name: string; boundingBox: string; diggable?: boolean; hardness?: number };
 const AIR: Cell = { name: 'air', boundingBox: 'empty' };
@@ -396,5 +398,40 @@ describe('a walk to a cell with no floor under it (run 33 +504, +726, +754: act 
     const outcome = await walkModule.walk(ctxOf(bot), { to: { x: 3, y: 64, z: 0 }, range: 0.5 });
     expect(outcome).toMatchObject({ ok: false, reason: 'not_arrived' });
     expect(outcome.text).toMatch(/probe path の決まりでは歩いて行ける（3 マス）が、体はそこまで進まなかった。次のマス \(1,64,0\)（東1）は 足 air・頭 air・下 stone。足のマス \(0,64,0\) は 足 air・頭 air・下 stone。そのマスに zombie #9 がいる$/u);
+  });
+});
+
+// 11/30, run 8a, fourth try: an angry enderman 3.5 m off at the rim of a shaft over lava, the hunt walking to a group. The engagement rule left it to the rim's hands and they left it to the hunt.
+describe('an angry enderman at a rim while the hunt of endermen is under way', () => {
+  const angry = (x: number, y: number, z: number) => ({ id: 1600, name: 'enderman', type: 'hostile', height: 2.9, width: 0.6, position: new Vec3(x, y, z), health: 40, metadata: [0, true] });
+  const start = (mob: any) => {
+    const clock = { at: 60_000_000 };
+    const { bot, ledger } = scene(ledge, new Vec3(5.5, 55, 0.5), { health: 20, items: [IRON_SWORD, COBBLE, SHIELD], mobs: { 1600: mob }, now: () => clock.at });
+    bot.registry.entitiesByName.enderman = { type: 'hostile', metadataKeys: ['shared_flags', 'creepy'] };
+    beginEngagement(bot, ['enderman']);
+    return { bot, ledger, clock };
+  };
+  it('is left to the hunt while the hunt fights (no hand of the rim)', async () => {
+    const { bot, ledger, clock } = start(angry(8.5, 55, 1.5));
+    await rounds(bot, clock, 3);
+    expect(meleeLines(ledger)).toHaveLength(0);
+    expect(bot.entity.position).toEqual(new Vec3(5.5, 55, 0.5));
+  });
+  it('is taken by the rim on the walk to a group: a step off the rim', async () => {
+    const { bot, ledger, clock } = start(angry(8.5, 55, 1.5));
+    setHuntWalking(bot, true);
+    await rounds(bot, clock, 1);
+    expect(meleeLines(ledger).length).toBeGreaterThan(0);
+    expect(meleeLines(ledger)[0].detail).toContain('空所から離れる向きへ');
+    setHuntWalking(bot, false);
+  });
+  it('a calm one near the rim on the walk is no enemy', async () => {
+    const calm = angry(8.5, 55, 1.5);
+    calm.metadata = [0, false];
+    const { bot, ledger, clock } = start(calm);
+    setHuntWalking(bot, true);
+    await rounds(bot, clock, 3);
+    expect(meleeLines(ledger)).toHaveLength(0);
+    setHuntWalking(bot, false);
   });
 });
