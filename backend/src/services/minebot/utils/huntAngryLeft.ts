@@ -24,7 +24,7 @@ const DEAD_KEEP_MS = 10 * 60_000;
 const memory = new BodyMap<{ seen: Map<number, Seen>; dead: Map<number, number>; listening: boolean; dimension: string }>();
 const dimensionOf = (bot: any): string => { try { return String(bot?.game?.dimension ?? ''); } catch { return ''; } };
 
-function stateOf(bot: any): { seen: Map<number, Seen>; listening: boolean; dimension: string } {
+function stateOf(bot: any): { seen: Map<number, Seen>; dead: Map<number, number>; listening: boolean; dimension: string } {
   let state = memory.get(bot);
   const dimension = dimensionOf(bot);
   if (!state || state.dimension !== dimension) { state = { seen: new Map(), dead: new Map(), listening: state?.listening ?? false, dimension }; memory.set(bot, state); }
