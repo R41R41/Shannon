@@ -2,7 +2,7 @@ import pathfinder from 'mineflayer-pathfinder';
 import { bodyReader, feetCell } from './localMap.js';
 import { sightStand } from './huntEndermanCamp.js';
 import { ENDERMAN_EYE, endermanLine } from './huntEnderman.js';
-import { huntWalkEnd } from './huntStageLog.js';
+import { huntWalkEnd, walkDetail } from './huntStageLog.js';
 import { nativeActionHost } from '../execution/ActionExecution.js';
 import { densestGroup, HuntTally, MOVE_BELOW, MOVE_MAX_M, PICK_DY_MAX, pickable, STARE_RANGE_MAX } from './huntEndermanStare.js';
 import type { HuntThreat } from './huntDanger.js';
@@ -120,6 +120,8 @@ export async function moveToGroup(ctx: StepContext, group: { x: number; y: numbe
   if (before <= 9) return await standNear(ctx, group, before);
   let threat: HuntThreat | null = null;
   let ended: WalkEnd = 'time';
+  const legs = new Map<string, number>(), stopsBefore = edgeStops(bot);
+  let circleAt = began;
   const walkEnd = Math.min(Date.now() + MOVE_WALK_MS, stop - 1_000);
   const flat = () => Math.hypot(bot.entity.position.x - group.x, bot.entity.position.z - group.z);
   setHuntWalking(bot, true);
@@ -142,13 +144,15 @@ export async function moveToGroup(ctx: StepContext, group: { x: number; y: numbe
       let out: GoOutcome;
       try { out = await goWith(ctx, goal, Math.min(MOVE_LEG_MS, walkEnd - Date.now()), { opened: [], leaves: 0 }); }
       catch (error) { if (error instanceof StepStopped) throw error; ended = 'cut'; break; }
+      const said = `${out.search?.status ?? '道探しなし'}${out.stuck ? '（動けず）' : ''}`;
+      legs.set(said, (legs.get(said) ?? 0) + 1);
       threat = options.watch?.() ?? null;
       if (threat) { ended = 'threat'; break; }
       const now = Date.now(), here = bot.entity.position, noWay = noWayOf(out);
       blocked = (out.stuck || noWay) && here.distanceTo(legFrom) < MOVE_STILL_M ? blocked + 1 : 0;
       if (blocked >= MOVE_BLOCKED_LEGS) { ended = 'blocked'; break; }
       noWayAt = noWay ? Math.min(noWayAt, legAt) : Infinity;
-      if (here.distanceTo(anchor) >= MOVE_LOITER_M) { anchor = here.clone(); anchorAt = now; }
+      if (here.distanceTo(anchor) >= MOVE_LOITER_M) { anchor = here.clone(); anchorAt = now; circleAt = now; }
       else if (now - anchorAt >= MOVE_LOITER_MS) { ended = 'loiter'; break; }
       const gap = flat();
       if (gap <= best - MOVE_EDGE_GAIN_M) { best = gap; bestAt = now; bestStops = edgeStops(bot); }
@@ -161,7 +165,7 @@ export async function moveToGroup(ctx: StepContext, group: { x: number; y: numbe
   const after = bot.entity.position.distanceTo({ x: group.x, y: bot.entity.position.y, z: group.z } as any);
   const where = feet ? `(${feet.x},${feet.y},${feet.z})` : '';
   const seconds = (Date.now() - began) / 1000;
-  huntWalkEnd(endWords[ended], seconds, Math.round(before), Math.round(after));
+  huntWalkEnd(endWords[ended], seconds, Math.round(before), Math.round(after), undefined, walkDetail(legs, Date.now() - circleAt, edgeStops(bot) - stopsBefore));
   if (threat) return { moved: false, threat, words: `群れへ歩く途中で止めた（${Math.round(before)}m→${Math.round(after)}m）` };
   const heightOff = Math.abs(bot.entity.position.y - group.y);
   const level = heightOff <= PICK_DY_MAX;

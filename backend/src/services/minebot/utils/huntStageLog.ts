@@ -34,10 +34,19 @@ export function resetHuntStage(bot: object): void { lastStage.delete(nativeActio
 
 /**
  * The end of a walk to a group, one line of its own (not a stage: the stage lines keep their form for the tools that read them): why it ended, how long it took,
- * and the metres to the group before and after. Plain words, no coordinates.
+ * and the metres to the group before and after. Plain words, no coordinates. `detail` (walkDetail) goes after them.
  */
-export function huntWalkEnd(reason: string, seconds: number, from: number, to: number, sink: StageSink = line => log.info(line)): string {
-  const line = `🎯 群れへの歩きの終わり: ${reason}・${seconds.toFixed(1)} 秒・${from}m→${to}m`;
+export function huntWalkEnd(reason: string, seconds: number, from: number, to: number, sink: StageSink = line => log.info(line), detail = ''): string {
+  const line = `🎯 群れへの歩きの終わり: ${reason}・${seconds.toFixed(1)} 秒・${from}m→${to}m${detail ? `・${detail}` : ''}`;
   sink(line);
   return line;
+}
+
+/**
+ * How a walk's legs ended, counted: what the route search last said in each (success, partial, timeout, noPath …) and whether the leg ended stuck, with the seconds in the last
+ * circle and the edge guard's stops. Why: 11/30, run 8a, fourth try: eight walks (260 s) ended "not out of one place" and nothing in the log said what held the body there.
+ */
+export function walkDetail(legs: ReadonlyMap<string, number>, circleMs: number, stops: number): string {
+  if (!legs.size) return '';
+  return `区間 ${[...legs].map(([word, n]) => `${word} ${n}`).join('、')}・最後の円に ${Math.round(circleMs / 1000)} 秒・崖際の停止 ${stops} 回`;
 }

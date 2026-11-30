@@ -20,7 +20,7 @@ vi.mock('../../src/services/minebot/utils/primitives/walk.js', () => ({
 }));
 
 import { GROUP_FORGET_MS, inFailedGroup, moveTarget, moveToGroup } from '../../src/services/minebot/utils/huntEndermanMove.js';
-import { huntWalkEnd } from '../../src/services/minebot/utils/huntStageLog.js';
+import { huntWalkEnd, walkDetail } from '../../src/services/minebot/utils/huntStageLog.js';
 import { isHuntWalking } from '../../src/services/minebot/utils/huntWalking.js';
 import { ENDERMAN_EYE } from '../../src/services/minebot/utils/huntEnderman.js';
 
@@ -287,5 +287,17 @@ describe('the walk to a group and the rim', () => {
     expect(cost(19)).toBe(4);
     expect(cost(29)).toBe(0);
     expect(cost(12)).toBe(0);
+  });
+});
+
+describe('the end of a walk says how its legs ended', () => {
+  it('counts what the search said, the last circle and the stops at a rim, after the metres', () => {
+    const detail = walkDetail(new Map([['partial', 5], ['noPath（動けず）', 1]]), 15_200, 4);
+    expect(detail).toBe('区間 partial 5、noPath（動けず） 1・最後の円に 15 秒・崖際の停止 4 回');
+    expect(huntWalkEnd('同じ所から動けなかった', 30.31, 28, 10, () => {}, detail)).toBe(`🎯 群れへの歩きの終わり: 同じ所から動けなかった・30.3 秒・28m→10m・${detail}`);
+  });
+  it('adds nothing when no leg was walked', () => {
+    expect(walkDetail(new Map(), 0, 0)).toBe('');
+    expect(huntWalkEnd('着いた', 1, 11, 6, () => {}, '')).toBe('🎯 群れへの歩きの終わり: 着いた・1.0 秒・11m→6m');
   });
 });
