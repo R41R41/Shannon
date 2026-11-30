@@ -6,6 +6,7 @@ import { fillGoHeights, go } from '../../src/services/minebot/utils/primitives/g
 import { carryOf } from '../../src/services/minebot/utils/longRouteGo.js';
 import { boatModMayBePresent, noteBoatModMissing } from '../../src/services/minebot/utils/boatCrossing.js';
 import { StepStopped, type StepContext } from '../../src/services/minebot/utils/primitives/common.js';
+import { LINE_MAX } from '../../src/services/minebot/utils/actReport.js';
 
 // 11/30: the far route (utils/longRouteGo) as go() takes it from the head's own hand, through the act the way the body runs it (executeAction with a motor port of its own for each act).
 // The body walks by the real physics and the real route search (tests/helpers/physicsBody); the coarse map is read from columns made from the same ground.
@@ -143,7 +144,8 @@ describe('the act\'s time', () => {
     const cut = first.got.outcome!;
     expect(cut.ok).toBe(false);
     expect(cut.reason).toBe('timeout');
-    expect(cut.text.length).toBeLessThanOrEqual(160);
+    expect(cut.text.length).toBeLessThanOrEqual(LINE_MAX);
+    expect(cut.text).not.toMatch(/…$/u);
     expect(cut.text.startsWith('go 止まった timeout: ')).toBe(true);
     expect(cut.text).toMatch(/進んだところ/u);
     expect(cut.text).toMatch(/同じ行き先の go をもう一度/u);
@@ -160,14 +162,15 @@ describe('the act\'s time', () => {
     expect(carryOf(sim.bot)).toBeUndefined();
   });
 
-  it('a trip that runs past its own time (1.5 times what was predicted and 60 s) says where it got in a line within 160 characters, and the next act goes on', async () => {
+  it('a trip that runs past its own time (1.5 times what was predicted and 60 s) says where it got in a line within the limit of a stopped line, and the next act goes on', async () => {
     const sim = body(flat);
     let shifted = false;
     const first = await act(sim, [{ do: 'go', to: { x: 300, y: 64, z: 0 } }], elapsed => { if (!shifted && elapsed > 6_000) { shifted = true; vi.setSystemTime(Date.now() + 295_000); } });
     const cut = json(first);
     expect(cut.ok).toBe(false);
     const line: string = cut.lines[0].line;
-    expect(line.length).toBeLessThanOrEqual(160);
+    expect(line.length).toBeLessThanOrEqual(LINE_MAX);
+    expect(line).not.toMatch(/…$/u);
     expect(line.startsWith('go 止まった ')).toBe(true);
     expect(Math.abs(cut.at.x - x(sim))).toBeLessThan(2);
     expect(x(sim)).toBeGreaterThan(20);
@@ -298,7 +301,8 @@ describe('a safety stop of a leg reaches the head', () => {
     expect(out.ok).toBe(false);
     expect(out.lines[0].line).toMatch(/遠くへの道の途中（残り 200m）/u);
     expect(out.lines[0].line).toMatch(/^go 止まった unsafe/u);
-    expect(out.lines[0].line.length).toBeLessThanOrEqual(160);
+    expect(out.lines[0].line.length).toBeLessThanOrEqual(LINE_MAX);
+    expect(out.lines[0].line).not.toMatch(/…$/u);
     expect(seen.routeLines.length).toBe(1);
   });
 });

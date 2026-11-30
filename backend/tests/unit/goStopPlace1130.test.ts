@@ -3,6 +3,7 @@ import { makeSim, type Ground, type Sim, type Stack } from '../helpers/physicsBo
 import { go, type GoArgs } from '../../src/services/minebot/utils/primitives/go.js';
 import { lastNodeWithin, lastSteadyNode } from '../../src/services/minebot/utils/goBudget.js';
 import type { StepContext, StepOutcome } from '../../src/services/minebot/utils/primitives/common.js';
+import { LINE_MAX } from '../../src/services/minebot/utils/actReport.js';
 
 // 11/30: where a go that is stopped by a dig or place limit leaves the body: on a floor that was there, not on the edge of a drop or out on a bridge it laid, and the same go sent again goes on.
 beforeEach(() => { vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date', 'performance'] }); });
@@ -90,13 +91,14 @@ describe('a dig limit in a wall', () => {
 });
 
 describe('the line of a stop that has the heights put before it', () => {
-  it('keeps the reason and what to do next within 160 characters, with the height words first', async () => {
+  it('keeps the reason and what to do next within the limit of a stopped line, with the height words first', async () => {
     const thick = over(flat, box('stone', 10, 30, FLOOR, FLOOR + 6, -R - 1, R + 1));
     const sim = makeSim(thick, { items: [PICK] });
     // The place is given with x and z only: the body fills in the height (its words go first in the line).
     const outcome = await drive(sim, go(ctxOf(sim), { goals: [{ x: 36, z: 0 }], canDig: ['stone'], maxDig: 3 }));
     expect(outcome.reason).toBe('limit_dig');
-    expect(outcome.text.length).toBeLessThanOrEqual(160);
+    expect(outcome.text.length).toBeLessThanOrEqual(LINE_MAX);
+    expect(outcome.text).not.toMatch(/…$/u);
     expect(outcome.text.startsWith('(36,0) の高さは y=')).toBe(true);
     expect(outcome.text).toContain('go 止まった limit_dig');
     // The next step is in the line too (maxDig on the way up, the surface's own hint at the surface): more than the reason.

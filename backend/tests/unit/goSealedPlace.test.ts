@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { makeSim, type Ground, type Sim } from '../helpers/physicsBody.js';
 import { digRuleOf, go, goMovements, sealedAtWords, sealedGoalWords, type GoState } from '../../src/services/minebot/utils/primitives/go.js';
+import { LINE_MAX } from '../../src/services/minebot/utils/actReport.js';
 
 // Run 47 (hold 6): a go to (190,-13,180), where the place and the cell over it were clay and the go could dig stone and deepslate only. No search can end in a block that is not dug: each ran
 // its 5 s out, six times, 50 s in all. A place that is a block not on the list is said before any search, with the way out: dig it (canDig) or go to a cell beside it.
@@ -29,7 +30,8 @@ describe('a place that is a block the go may not dig', () => {
     expect(value.ok).toBe(false);
     expect(value.text).toMatch(/^go 止まった dead_end: 行き先 \(5,64,0\) は clay で canDig に無い。隣の立てる所 \(\d+,64,-?\d+\)/u);
     expect(value.text).toContain('掘り進むなら canDig に clay（遅い）');
-    expect(value.text.length).toBeLessThanOrEqual(160);
+    expect(value.text.length).toBeLessThanOrEqual(LINE_MAX);
+    expect(value.text).not.toMatch(/…$/u);
     expect(elapsed).toBeLessThan(1_000);
   });
   it('is gone to when the block may be dug, and when a cell beside it is the place', async () => {
@@ -88,7 +90,8 @@ describe('run52: the whole arrival radius is buried, not just the named cell', (
     expect(value.text).toContain('1m以内の到着候補7マス');
     expect(value.text).toContain('dirt');
     expect(value.text).toContain('canDig');
-    expect(value.text.length).toBeLessThanOrEqual(160);
+    expect(value.text.length).toBeLessThanOrEqual(LINE_MAX);
+    expect(value.text).not.toMatch(/…$/u);
     expect(search).not.toHaveBeenCalled();
     expect(sim.bot.dugBlocks).toEqual([]);
     expect(Math.floor(sim.bot.entity.position.x)).toBe(0);

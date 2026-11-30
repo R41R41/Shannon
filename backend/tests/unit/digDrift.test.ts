@@ -6,6 +6,7 @@ import { ServerDigUnconfirmedError } from '../../src/services/minebot/utils/digB
 import { Vec3 } from 'vec3';
 import { ACT_HANDS, runAct } from '../../src/services/minebot/instantSkills/act.js';
 import { recentStopLines } from '../../src/services/minebot/utils/localMap.js';
+import { LINE_MAX } from '../../src/services/minebot/utils/actReport.js';
 
 // Run 46 (hold 6): the water poured over the lava carried the body 7 m away while it dug obsidian; the dig waited for its guard (49 s) and the hand stood still.
 // A body that has left the reach of the block it digs stops the dig at once (out_of_reach), so that the hand can stand again.
@@ -111,7 +112,7 @@ describe('dig: the breathing refusal reaches the head', () => {
     expect(line).toContain('不足');
     expect(line).toContain('1〜2マス単位で再判定');
     expect(line).toContain('1マスでも不足なら水外から掘る');
-    expect(line.length).toBeLessThanOrEqual(160);
+    expect(line.length).toBeLessThanOrEqual(LINE_MAX);
     expect(recentStopLines(sim.bot).join('\n')).toContain('呼吸不足');
     expect(native).not.toHaveBeenCalled();
   });
