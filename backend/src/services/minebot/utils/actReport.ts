@@ -110,7 +110,7 @@ const CLOSED: Record<string, string> = {
   enderman_not_visible: '対象に届かない', not_provoked: '対象に届かない',
   support_not_removed: '掘れない', support_changed: '掘れない', support_unsafe: '掘れない',
   roof_incomplete: '置けない', roof_failed: '置けない', no_site: '置けない', moved: '歩いて進めない',
-  occupied: '置けない', body_in_cell: '置けない', creature_in_cell: '置けない', nothing_to_set_against: '置けない', not_placed: '置けない',
+  occupied: '置けない', body_in_cell: '置けない', creature_in_cell: '置けない', nothing_to_set_against: '置けない', not_placed: '置けない', no_bed_there: '置けない',
   not_set: '置けない', already_filled: '置けない', not_poured: '置けない', not_lit: '置けない', not_filled: '置けない', no_floor: '足場が無い',
   // 1127b: a heap thrown that the body could not walk away from (it takes it back): the walk away did not happen.
   pickup_again: '歩いて進めない',

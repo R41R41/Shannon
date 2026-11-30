@@ -455,29 +455,34 @@ export async function use(ctx: StepContext, args: UseArgs): Promise<StepOutcome>
     await wait(ctx, 250);
     return { ok: true, text: `${cellText(cell)} の ${block.name} を使った（${before}→${open()}）`, at: cell };
   }
-  // A bed item at a cell that holds no bed (the place before it did not lay one, 11/30 stage 10: the click on air changed nothing and the line said it was used, so the
-  // head took the respawn point for made). The line says what is there and that no respawn point was set; nothing is clicked.
-  if (name && BEDS.test(name) && isAirLike(block)) {
-    return stopped(bot, 'no_bed_there', `${placeText(bot, cell)} にベッドは無い（今 ${cellNow(bot, cell)}）。この use では復活地点は決まらなかった。ベッドは先に place で置いてから use する（${name} は持ち物に ${inventoryCount(bot, name)} 個）`, cell);
-  }
   // Anything else on the block (seeds on farmland, bone meal on a crop, an item on a block that takes it).
   const count = name ? inventoryCount(bot, name) : 0;
   const before = block.name;
   const grownBefore = growthOf(bot, block), levelBefore = composterLevel(block);
+  // A bed item at a cell that holds no bed (the place before it did not lay one, 11/30 stage 10: the line said it was used, so the head could take the respawn
+  // point for made). The click is made as before, as it may lay the bed; what the cell holds after it decides the line.
+  const bedInAir = !!name && BEDS.test(name) && isAirLike(block);
+  const bedHere = () => BEDS.test(blockAt(bot, cell)?.name ?? '');
   await guard(ctx, Promise.resolve(bot.activateBlock(block, new Vec3(0, 1, 0))), 3000);
   // The answer comes as a block update and a pack update, a moment after the click: a crop's stage or a composter's level moving, or the item
   // count falling, is waited for (at most 2 s) so the line says what the click did. A full grown crop and a full composter hold still.
   const moved = () => (grownBefore !== null && growthOf(bot, blockAt(bot, cell))?.age !== grownBefore.age)
     || (levelBefore !== null && composterLevel(blockAt(bot, cell)) !== levelBefore)
     || (!!name && inventoryCount(bot, name) !== count);
-  // Waited only when there is something to read (a crop, a composter, bone meal): a hoe or the like changes nothing and must not cost the wait.
-  if (grownBefore !== null || levelBefore !== null || name === 'bone_meal') await waitUntil(ctx, moved, 2000);
+  // Waited only when there is something to read (a bed that may come, a crop, a composter, bone meal): a hoe or the like changes nothing and must not cost the wait.
+  if (bedInAir) await waitUntil(ctx, bedHere, 2000);
+  else if (grownBefore !== null || levelBefore !== null || name === 'bone_meal') await waitUntil(ctx, moved, 2000);
   await wait(ctx, 300);
+  if (name && bedInAir && !bedHere()) {
+    return stopped(bot, 'no_bed_there', `${placeText(bot, cell)} にベッドは無い（今 ${cellNow(bot, cell)}）。使っても置けず、復活地点は決まらなかった。ベッドは先に place で置いてから use する（${name} は持ち物に ${inventoryCount(bot, name)} 個）`, cell);
+  }
   const nowBlock = blockAt(bot, cell);
   const above = blockAt(bot, { x: cell.x, y: cell.y + 1, z: cell.z });
   const stock = name ? `、${name} 残り${inventoryCount(bot, name)}（前は${count}）` : '';
   let said = '';
-  if (grownBefore) {
+  if (bedInAir) {
+    said = '。ベッドを置いただけで、この use では復活地点は決まっていない';
+  } else if (grownBefore) {
     const spent = name === 'bone_meal' ? (count > inventoryCount(bot, name) ? '骨粉を使った: ' : '骨粉は減らなかった: ') : '';
     said = `。${spent}${before} の${growthText(grownBefore, growthOf(bot, nowBlock))}`;
   } else if (levelBefore !== null) {
