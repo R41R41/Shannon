@@ -1,8 +1,10 @@
 import { Vec3 } from 'vec3';
 import { activateItemFacing } from '../activateItemFacing.js';
+import { actionSignal } from '../../execution/ActionExecution.js';
 import { bedHalves, isBedName, leaveBed } from '../bedRules.js';
 import { equipToHandVerified } from '../equipVerified.js';
 import { feetCell, type Cell } from '../localMap.js';
+import { SLEEP_MOST_MS, sleepUntilMorning } from '../morning.js';
 import { noteSpawnBed } from '../ownedBlocks.js';
 import { blockAt, cellNow, cellText, DIRECTION_JA, DIRECTIONS, eyeDistance, findItem, guard, inventoryCount, isAirLike, letGo, placeText, stopped,
   StepStopped, USE_REACH, wait, waitUntil, type StepContext, type StepOutcome } from './common.js';
@@ -17,7 +19,7 @@ import { compassOf, eyeReportOf, EYE_FATE_MS, EYE_WATCH_MS, watchEyeFlight } fro
 import { barterMany, barterWithPiglin } from '../huntBarter.js';
 import { blastAt } from '../crystalBlast.js';
 import { entityHealth } from '../mapMarks.js';
-import { BodyMap } from '../../execution/motorHosts.js';
+import { BodyMap, nativeActionHost } from '../../execution/motorHosts.js';
 import { boxDistance, partBox } from '../dragonParts.js';
 import { endDragonOf } from '../dragonState.js';
 
@@ -199,9 +201,15 @@ async function sleepInBed(ctx: StepContext, cell: Cell, asked: any): Promise<Ste
     return stopped(bot, 'not_slept', `${placeText(bot, cell)} のベッドで寝られなかった: ${enemy ? '敵が近い' : said}（${where}）。右クリックは届いた: ${point}`, cell);
   }
   try { noteSpawnBed(bot, halves ? [halves.foot, halves.head] : [cell], String(asked.name)); } catch { /* the ledger is a help */ }
-  const woke = await waitUntil(ctx, () => !bot.isSleeping, 15_000, 200);
-  if (!woke) { try { await leaveBed(bot as never); } catch { /* up */ } }
-  return { ok: true, text: `${cellText(cell)} のベッドで寝た${woke ? '（朝になって起きた）' : '（15秒で起きた。夜はまだ）'}。リスポーン地点はこのベッド${late >= 20 ? `（頭のブロックが来るまで ${late}ms 待った）` : ''}`, at: cell };
+  // Until the morning, as the sleep hand does (12/1: fifteen seconds got her up before the others on the server had lain down).
+  const end = await sleepUntilMorning(bot, { stopped: () => ctx.stop.aborted || !!actionSignal(bot)?.aborted,
+    waiting: left => ctx.progress?.(`ベッドで寝て、${left === null ? '雷雨がやむの' : '朝'}を待っている`) });
+  // By the native body: a stop has closed the act's port, and the body must not be left lying in the bed.
+  if (bot.isSleeping) { try { await leaveBed(nativeActionHost(bot) as never); } catch { /* up */ } }
+  if (end === 'stopped') throw new StepStopped(String(ctx.stop.reason ?? 'stopped'));
+  const how = { morning: '朝になって起きた', woken: '朝になる前に起こされた。夜はまだ', hour_stopped: 'ゲームの時刻が進まないので起きた。夜はまだ',
+    out_of_time: `${SLEEP_MOST_MS / 60_000} 分待っても朝にならず、起きた` }[end];
+  return { ok: true, text: `${cellText(cell)} のベッドで寝た（${how}）。リスポーン地点はこのベッド${late >= 20 ? `（頭のブロックが来るまで ${late}ms 待った）` : ''}`, at: cell };
 }
 
 /** A bed's blast: power 5 at the bed's middle. */

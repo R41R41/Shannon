@@ -56,6 +56,7 @@ import { installHitRecord, recentHitsOf } from '../../utils/hitRecord.js';
 import { installKillRecord, ownKillsOf } from '../../utils/killRecord.js';
 import { harmCause } from '../../utils/harm.js';
 import { endObservation } from '../../utils/dragonState.js';
+import { liesInBed, sleptMs } from '../../utils/bedClock.js';
 
 /** The body process's start-up id: a new one at each start. A command made for another start is not run (continue contracts, 2). */
 const BODY_BOOT = `bb-${randomUUID().slice(0, 8)}`;
@@ -302,6 +303,8 @@ export class NativeCommonFcaBody implements CommonFcaActuator {
       box: incident ? incident.box : null, scene: incident ? incident.scene : null, ...(taken.again ? { again: true } : {}) };
   }
   /** Task queue: how far the running act is, or null when none has begun a hand. */
+  /** All the time lain in a bed waiting for the morning (the loop's clocks leave it out). */
+  sleptMs(): number { return sleptMs(this.bot); }
   progress(): Omit<MinecraftQueueProgress, 'id'> | null { return this.running > 0 ? this.stepProgress : null; }
   private now() { return (this.options.now ?? Date.now)(); }
   observe(): BodyObservation {
@@ -343,6 +346,8 @@ export class NativeCommonFcaBody implements CommonFcaActuator {
       // Continue contracts (5): the life number the commands are made for.
       life: this.life.number,
     };
+    // 12/1: only while she lies in a bed waiting for the morning. The head's own clocks stop by it, as the body's do (utils/bedClock).
+    if (liesInBed(this.bot)) facts.sleepingInBed = true;
     this.lastObservedAt = now;
     const primitives = primitiveState(this.bot); Object.assign(facts, primitives.facts);
     return { schemaVersion: 1, bodyId: `minecraft:${this.options.serverId}`, sequence: ++this.sequence,
@@ -417,8 +422,11 @@ export class NativeCommonFcaBody implements CommonFcaActuator {
     // (the API sets that deadline from the catalog's maxDurationMs; until it does, its two minutes still bound every skill).
     const limit = command.kind === 'skill' ? this.runnable.find(skill => skill.name === command.skill)?.maxDurationMs ?? 120_000 : 120_000;
     // A queue item's time is its own, from its start (it may have waited); any other command's is the deadline the API set.
-    const deadline = command.queue ? this.now() + Number(command.queue.maxMs) : Date.parse(command.deadlineAt);
-    const milliseconds = Math.min(limit, deadline - this.now());
+    const givenUntil = command.queue ? this.now() + Number(command.queue.maxMs) : Date.parse(command.deadlineAt);
+    // The time lain in a bed waiting for the morning is not the command's (utils/bedClock).
+    const sleptBefore = sleptMs(this.bot);
+    const dueBy = (): number => givenUntil + sleptMs(this.bot) - sleptBefore;
+    const milliseconds = Math.min(limit, dueBy() - this.now());
     if (!Number.isFinite(milliseconds) || milliseconds <= 0) throw Error('BODY_DEADLINE');
     // r10: a read-only command that runs beside another (a probe beside an act) is no part of the goal's evidence: its start would stamp
     // the evidence with its id, and its cancel would clear the attacks the act made.
@@ -522,7 +530,7 @@ export class NativeCommonFcaBody implements CommonFcaActuator {
         let held: { by: string; ms: number; outcome: 'free' | 'late' | 'aborted' } | null;
         try {
           if (!handoverPlan) this.waits.set(command.id, { since: this.now(), behind: reflexHeld(this.bot) ?? '-' });
-          held = await this.afterReflex(signal, deadline);
+          held = await this.afterReflex(signal, dueBy());
         } finally { yieldMelee?.(); this.waits.delete(command.id); }
         if (held) {
           timing.reflexWaitMs = (timing.reflexWaitMs ?? 0) + held.ms;
@@ -536,7 +544,7 @@ export class NativeCommonFcaBody implements CommonFcaActuator {
               undefined, { failureType: 'interrupted_by_reflex', recoverable: true });
           }
           lead = `${who}の最中のため、放された後に始めた（待ち ${waited}）`;
-          runMs = Math.min(limit, deadline - this.now());
+          runMs = Math.min(limit, dueBy() - this.now());
         }
       }
       // 2026-10-28: a task held on a heavy failure runs no act until the resume that names the hold (utils/incidents).
@@ -582,10 +590,10 @@ export class NativeCommonFcaBody implements CommonFcaActuator {
         while (!result.success && !signal.aborted && bedWaits < BED_RESUME_MAX) {
           const left = suspendedBedReserve(this.bot);
           if (!left) { bedNotResumed = bedReserveNotResumedWhy(this.bot) ?? ''; break; }
-          const waited = await this.afterReflex(signal, deadline);
+          const waited = await this.afterReflex(signal, dueBy());
           if (waited && waited.outcome !== 'free') { bedNotResumed = waited.outcome === 'late' ? '反射が放されるのを待ったが、命令の残り時間に間に合わなかったため' : '命令が取り消されたため'; break; }
           if (waited) bedWaitedMs += waited.ms;
-          const remaining = Math.min(limit, deadline - this.now());
+          const remaining = Math.min(limit, dueBy() - this.now());
           if (signal.aborted) { bedNotResumed = '命令が取り消されたため'; break; }
           if (remaining < 5_000) { bedNotResumed = '命令の残り時間が 5 秒に満たないため'; break; }
           if (!suspendedBedReserve(this.bot) || !resumeBedReserve(this.bot)) { bedNotResumed = bedReserveNotResumedWhy(this.bot) ?? '予約がもう残っていなかったため'; break; }
@@ -615,10 +623,10 @@ export class NativeCommonFcaBody implements CommonFcaActuator {
           kinds.push(reflexKindOf(report.stoppedWhy));
           if (resumes >= GO_RESUME_MAX) { handedBack = `続けた回数が上限の ${GO_RESUME_MAX} 回に達したため`; break; }
           const goBegan = handStarts.get(cut.index + 1) ?? actStartedAt;
-          const waited = await this.afterReflex(signal, deadline);
+          const waited = await this.afterReflex(signal, dueBy());
           if (waited && waited.outcome !== 'free') { handedBack = waited.outcome === 'late' ? '反射が放されるのを命令の残り時間内に待てなかったため' : '命令が取り消されたため'; break; }
           if (waited) waitedMs += waited.ms;
-          const remaining = Math.min(limit, deadline - this.now());
+          const remaining = Math.min(limit, dueBy() - this.now());
           // The kind's hunt (a fight hand at enderman): told in its own words; its `pearls` is a total carried, so what is carried now says whether it is done.
           const hunting = huntHand(hands[cut.index] as never);
           resumedWhat = hunting ? 'エンダーマン狩り' : 'go';
@@ -639,7 +647,7 @@ export class NativeCommonFcaBody implements CommonFcaActuator {
       if (trace?.firstMotorAt) timing.firstMotorAt = new Date(trace.firstMotorAt).toISOString();
       if (typeof trace?.motorOps === 'number') timing.motorOps = trace.motorOps;
       let outcome: Receipt['outcome'] = signal.aborted ? 'cancelled' : result.success ? 'completed' : 'failed';
-      const released = readOnly || await this.release(AbortSignal.timeout(300), deadline - RECEIPT_MARGIN_MS);
+      const released = readOnly || await this.release(AbortSignal.timeout(300), dueBy() - RECEIPT_MARGIN_MS);
       let failure = outcome === 'failed' ? failureOf(result) : undefined;
       let text = result.result;
       // A body reflex that took the body (a meal, a step back from a creeper) is not the model's failure: say so, and let it

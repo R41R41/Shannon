@@ -61,6 +61,7 @@ import { ACT_CONDITION, conditionHolds, conditionMetText, type ActCondition } fr
 import { noteHand } from '../utils/handHistory.js';
 import { DEN_DIRECTIONS, endermanDenProblem } from '../utils/huntEndermanDen.js';
 import { routeActMs } from '../utils/longRouteGo.js';
+import { sleptMs } from '../utils/bedClock.js';
 
 export { stepLabel };
 
@@ -221,7 +222,7 @@ const DESCRIPTION = '体に小さな手を最大12個まとめて頼む。体は
   + 'make(item, count) は途中の物（板・棒など）を持ち物から順に作る（足りなければ何も作らず足りない物の一覧を返す。3x3 は近くの作業台、無ければ持っている物を置く）。'
   + 'smelt(items: [{item,count}], fuel, fuelCount, furnaces: 何基に分けるか, at: かまど, seconds) はかまどに分けて入れて燃料を足すまで（焼き上がりは待たず、取り出しは furnace op=take）。'
   + 'tidy(items: 捨てる物, keep: 残す量, room: 空けたい枠数, smelt:false) は持ち物に隙間を作る（要らない物を穴へ捨て・hay_block をパンに・原石を炉で焼く）。物を省くと体が選ぶ。結果に「空き A→B」が出る。'
-  + 'sleep(item: ベッド id, seconds 10〜60) は近くのベッドか持っているベッドを足もとの周りに置いて寝て、朝になれば起きて拾い直す（寝る時と所は頭が決める。寝場所を掘って作らない）。on=false は今夜は寝ない（体が持っている寝る予約を消すだけ。期限と朝に戻すのは頭。seconds 60〜300 は頭が覚える）、on=true は寝ないを解く（体は何もしない）。'
+  + 'sleep(item: ベッド id) は近くのベッドか持っているベッドを足もとの周りに置いて寝て、朝になるまで起きずに待ち（ほかの人が寝るのが遅くても待つ。待つ時間は act の時間に数えない）、朝に起きて拾い直す（寝る時と所は頭が決める。寝場所を掘って作らない）。on=false は今夜は寝ない（体が持っている寝る予約を消すだけ。期限と朝に戻すのは頭。seconds 60〜300 は頭が覚える）、on=true は寝ないを解く（体は何もしない）。'
   + '寝られない時は「sleep 止まった <code>」: enemy_near（8m 内の敵の種類・数・最も近い距離）・not_night（夜まで何秒）・no_bed・no_bed_spot（掘れば作れる時はその手 dig/place を添える）・bed_explodes・night_went_on。'
   + '座標は {x,y,z}（rel:true で足からの差）か {front,right,up}（facing の向き）。stopIf: hostileWithin・hpBelow・hungerBelow・blockChanged。'
   + SHIELD_RUSH_DESCRIPTION
@@ -584,7 +585,10 @@ export async function runAct(bot: any, hands: ActHand[], stopIf?: ActStopIf, fac
   const fightSeconds = hands.filter(hand => hand.do === 'fight' && typeof hand.seconds === 'number' && hand.seconds <= fightSecondsMax({ target: String(hand.target ?? '') }))
     .reduce((sum, hand) => sum + (hand.seconds as number), 0);
   // 11/30: an act with a far go in it (one place 150 m or more off, the overworld) may run 300 s: the long route's own clock ends it with a line that says where it stopped.
-  const deadline = startedAt + Math.max(options.maxMs ?? Math.max(180_000, obsidianSeconds * 1000 + OBSIDIAN_RECOVERY_MS, fightSeconds > 180 ? fightSeconds * 1000 + FIGHT_RECOVERY_MS : 0), routeActMs(hands, bot));
+  const allowedMs = Math.max(options.maxMs ?? Math.max(180_000, obsidianSeconds * 1000 + OBSIDIAN_RECOVERY_MS, fightSeconds > 180 ? fightSeconds * 1000 + FIGHT_RECOVERY_MS : 0), routeActMs(hands, bot));
+  // 12/1: the time she lies in a bed waiting for the morning is not the act's (utils/bedClock), so what follows the sleep has its whole time.
+  const sleptBefore = sleptMs(bot);
+  const dueBy = (): number => startedAt + allowedMs + sleptMs(bot) - sleptBefore;
   const facing: Facing = (['north', 'east', 'south', 'west'] as const).find(name => name === facingName) ?? facingOfYaw(Number(bot.entity?.yaw ?? 0));
   // Task queue: the hand list may be run up to `repeat` times, and `done` ends the act ok where it holds (the head's contract; both optional).
   const passes = Math.max(1, Math.min(8, Math.floor(options.repeat ?? 1)));
@@ -798,7 +802,7 @@ export async function runAct(bot: any, hands: ActHand[], stopIf?: ActStopIf, fac
       // The lapses (2, 5): a new life, a changed connection or lease, a dimension changed: checked before each hand moves the body.
       const lapse = actContext?.lapse?.(index === 0 && pass === 1);
       if (lapse) { stopWith(lapse.why, lapse.code); skip(index); return false; }
-      if (Date.now() >= deadline) { stopWith('act の時間が尽きた', 'timeout'); skip(index); return false; }
+      if (Date.now() >= dueBy()) { stopWith('act の時間が尽きた', 'timeout'); skip(index); return false; }
       // A hand failed by itself and stopped the act: only a hand that names what it depends on may still go (and only if that holds).
       if (actFailed && !Array.isArray(hand.dependsOn)) { skipOne(index); continue; }
       if (Array.isArray(hand.dependsOn)) {
@@ -810,7 +814,7 @@ export async function runAct(bot: any, hands: ActHand[], stopIf?: ActStopIf, fac
       if ((bot as { sleepDue?: unknown }).sleepDue) {
         const at = feetCell(bot);
         if (at) {
-          try { sleptLine = await fireSleepDue({ bot, stop: control.signal, deadline, facing, base: at }, hand.do, index) ?? ''; }
+          try { sleptLine = await fireSleepDue({ bot, stop: control.signal, get deadline() { return dueBy(); }, facing, base: at }, hand.do, index) ?? ''; }
           catch (error) {
             if (control.signal.aborted || error instanceof StepStopped) { skip(index, doneMet ? '済む条件を満たした' : ''); return false; }
             sleptLine = '';
@@ -820,7 +824,7 @@ export async function runAct(bot: any, hands: ActHand[], stopIf?: ActStopIf, fac
       const base = feetCell(bot);
       if (!base) { stopWith('体が無い（接続が切れた）', 'disconnected'); skip(index); return false; }
       const made: Array<Omit<InventoryEvent, 'id' | 'obsSeq' | 'deliverySeq'>> = [];
-      const ctx: StepContext = { bot, stop: control.signal, deadline, facing, base, progress: detail => emit(index, 'in_progress', detail), record: event => { made.push(event); } };
+      const ctx: StepContext = { bot, stop: control.signal, get deadline() { return dueBy(); }, facing, base, progress: detail => emit(index, 'in_progress', detail), record: event => { made.push(event); } };
       emit(index, 'in_progress');
       try { actContext?.onHandStart?.({ hand: index + 1, pass }); } catch { /* the record never stops a hand */ }
       const began = Date.now();
@@ -886,7 +890,7 @@ export async function runAct(bot: any, hands: ActHand[], stopIf?: ActStopIf, fac
           // S5 rig (c1, 2026-11-05): the walk onto the End portal was cut by the lava reflex 0.1 s before the server moved the body to the End (it had slipped past the sheet into
           // the lava under it, touching the sheet); the act said "stopped: reflex", the head had no receipt it could read and the task paused (fca_recovery_unknown) in the End. A
           // walk or portal hand cut by a reflex while the body still touches a portal's cells is given the moment the crossing takes (the sheet at once, a nether portal's four seconds).
-          const crossingDeadline = Math.min(deadline, Date.now() + PORTAL_CROSS_WAIT_MS);
+          const crossingDeadline = Math.min(dueBy(), Date.now() + PORTAL_CROSS_WAIT_MS);
           if ((hand.do === 'walk' || hand.do === 'portal') && report.stoppedBy === 'reflex' && sameCrossingLife() && dimensionOf(bot) === dimension0 && touchingPortal(bot)) {
             for (; Date.now() < crossingDeadline && sameCrossingLife() && dimensionOf(bot) === dimension0 && touchingPortal(bot);)
               await new Promise(resolve => setTimeout(resolve, Math.min(100, Math.max(0, crossingDeadline - Date.now()))));

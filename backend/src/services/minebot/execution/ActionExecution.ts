@@ -7,6 +7,7 @@ import { logger } from '../../../utils/logger.js';
 import type { Handover, HandoverReservation } from '../integration/commonFca/continueContract.js';
 import { motorHosts, nativeActionHost, BodyMap, BodySet } from './motorHosts.js';
 import { shieldActivation } from './shieldActivation.js';
+import { awakeTimeout, sleptMs } from '../utils/bedClock.js';
 import { bedBurstPackets, type BedBurstSend } from '../utils/bedBurst.js';
 
 interface ActionHost {
@@ -539,6 +540,9 @@ function syncTrace(context: Context): void {
   context.trace.holderSeq = context.seq;
 }
 
+/** The time an action's own timeout leaves out: the time lain in a bed waiting for the morning (utils/bedClock). A reader runs beside the sleep, so its timeout counts everything. */
+const sleptFor = (bot: object, capability: string): (() => number) => skillCategory(capability) === 'query' ? () => 0 : () => sleptMs(bot);
+
 export async function executeAction(
   bot: ActionHost, capability: string, timeoutMs: number, work: () => Promise<SkillResult>, options: { legacyExecutingSkill?: boolean; priority?: number; waitForQuiescence?: boolean; safetyLease?: boolean;
     /** Internal only: the floor selected a shield step/full barrier. No skill/schema parameter exposes this. */
@@ -571,7 +575,7 @@ export async function executeAction(
       }
     };
     controller.signal.addEventListener('abort', stop, { once: true });
-    const timer = timeoutMs > 0 ? setTimeout(() => controller.abort('timeout'), timeoutMs) : undefined;
+    const clearTimer = timeoutMs > 0 ? awakeTimeout(sleptFor(bot, capability), timeoutMs, () => controller.abort('timeout')) : undefined;
     try {
       return await contextStorage.run(child, async () => {
         try {
@@ -587,7 +591,7 @@ export async function executeAction(
       });
     } finally {
       child.settled = true;
-      if (timer) clearTimeout(timer);
+      clearTimer?.();
       parent.controller.signal.removeEventListener('abort', abort);
       controller.signal.removeEventListener('abort', stop);
     }
@@ -662,7 +666,7 @@ export async function executeAction(
     bot.interruptExecution = false;
     if (context.legacyExecutingSkill) bot.executingSkill = true;
   }
-  let timeout: ReturnType<typeof setTimeout> | undefined;
+  let clearLimit: (() => void) | undefined;
   let containmentWarning: ReturnType<typeof setTimeout> | undefined;
   // The legacy flag is raised whenever any physical action is cancelled. A
   // survival skill on its own safety lease must not fall with the task it
@@ -670,7 +674,7 @@ export async function executeAction(
   const interruptPoll = physical && !context.safetyLease ? setInterval(() => {
     if (bot.interruptExecution) controller.abort('interrupted');
   }, 50) : undefined;
-  if (timeoutMs > 0) timeout = setTimeout(() => controller.abort('timeout'), timeoutMs);
+  if (timeoutMs > 0) clearLimit = awakeTimeout(sleptFor(bot, capability), timeoutMs, () => controller.abort('timeout'));
   let leaseReclaim: ReturnType<typeof setTimeout> | undefined;
   const guardLifeHost = bot as ActionHost & { on?(event: string, listener: () => void): unknown; removeListener?(event: string, listener: () => void): unknown };
   const guardLifeEvents = context.idleShield ? ['death', 'respawn', 'spawn', 'game', 'end'] : [];
@@ -678,7 +682,7 @@ export async function executeAction(
   /** Once only: when runImpl settles, or when a cancelled action that never does has its lease reclaimed. */
   const settle = () => {
     if (context.settled) return;
-    if (timeout) clearTimeout(timeout);
+    clearLimit?.();
     if (containmentWarning) clearTimeout(containmentWarning);
     if (leaseReclaim) clearTimeout(leaseReclaim);
     if (interruptPoll) clearInterval(interruptPoll);
