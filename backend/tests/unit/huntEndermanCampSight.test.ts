@@ -205,7 +205,9 @@ describe('EndermanCamp.collectDrops: the pearl picked up right after the kill', 
     angryNear(f);
     const out = await camp.collectDrops(new Set());
     expect(out.pearls).toBe(0);
-    expect(out.words).toMatch(/^パールは拾えなかった（パールが屋根の外 \(2,0,3\)（[\d.]+m）にあり、6m 内に別の敵 enderman #301 がいる）・屋根の下へ戻った$/u);
+    // all2: the pickup rule of execution/dropDanger (an angry enderman near, a fight that cannot be won) now cuts the walk before the hunt's own "another foe within 6 m" skip;
+    // the pearl stays either way, and the line names it with its place.
+    expect(out.words).toMatch(/^パールは拾えなかった（落とし物へ歩く途中で止めた（.*）。拾わずに残した物と場所: ender_pearl \(2,0,3\)。覚えておいた）・屋根の下へ戻った$/u);
     expect(f.bot.entity.position.x).toBeCloseTo(0.5);
   });
 
