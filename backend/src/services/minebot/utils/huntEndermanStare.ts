@@ -3,7 +3,7 @@ import { ENDERMAN_EYE, endermanLine, looksAtEyes, roofInteriorStep, type Cell3 }
 import type { BlockReader } from './localMap.js';
 
 /**
- * The stare and the pick of the enderman hunt (hunt, 11/30; the reasons are in review-20261129/findings/enderman.md and verify2.md).
+ * The stare and the pick of the enderman hunt (hunt, 11/30, from the records of the 11/29 shoot).
  * Pure: the camp (huntEndermanCamp) and the fight hand ask these; nothing here moves the body.
  *
  * 11/29: the camp judged a stare by a 500 ms wall clock and never looked at the anger. The game wants the look inside the cone, an unbroken line both
