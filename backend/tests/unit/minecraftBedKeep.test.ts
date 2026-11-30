@@ -8,6 +8,12 @@ vi.mock('../../src/services/minebot/execution/observedWait.js', async (original)
   ...(await original() as object), actionDelay: vi.fn(async () => {}),
 }));
 vi.mock('../../src/services/minebot/utils/digBlockVerified.js', () => ({ digBlockVerified: vi.fn(async () => undefined) }));
+// The gate and the frames are looked for by the chunks' palettes (never by a findBlock of 64 m): the fake body says what it has loaded.
+vi.mock('../../src/services/minebot/utils/loadedBlockScan.js', async (original) => ({
+  ...(await original() as object),
+  scanLoadedBlocks: vi.fn((bot: { seenBlocks?: Record<string, { x: number; y: number; z: number } | null | undefined> }, names: Iterable<string>) => ({
+    hits: [...names].flatMap(name => (bot.seenBlocks?.[name] ? [{ name, position: bot.seenBlocks[name], distance: 1 }] : [])), columns: 1, reachMetres: 64, sectionsScanned: 1 })),
+}));
 vi.mock('../../src/services/minebot/utils/toolChoice.js', () => ({ chooseTool: () => null }));
 vi.mock('../../src/services/minebot/utils/setMovements.js', () => ({ buildMovements: (_bot: unknown, ...profile: unknown[]) => ({ profile }) }));
 
@@ -17,8 +23,6 @@ const { anchorNear, bedsInPack, decideBedKeep, ANCHOR_M } = await import('../../
 type Item = { name: string; count: number; type: number };
 const solid = { name: 'stone', boundingBox: 'block', diggable: true, shapes: [[0, 0, 0, 1, 1, 1]] };
 const air = { name: 'air', boundingBox: 'empty', shapes: [] };
-const PORTAL_ID = 77;
-
 /** A body that sets a bed down on flat ground and sleeps; `portalAt` puts a lit nether portal there (a block it can see); `pack` is what it holds besides the bed. */
 function sleeper(options: { dimension?: string; portalAt?: Vec3 | null; framesAt?: Vec3 | null; pack?: Item[]; zombieAt?: Vec3 | null; remembered?: Array<{ kind: string; at: Vec3 }> } = {}) {
   const inventory: Item[] = [{ name: 'red_bed', count: 1, type: 900 }, ...(options.pack ?? [])];
@@ -29,16 +33,13 @@ function sleeper(options: { dimension?: string; portalAt?: Vec3 | null; framesAt
     entity: { position: new Vec3(0.5, 64, 0.5), yaw: 0 }, entities: options.zombieAt ? { 9: { name: 'zombie', position: options.zombieAt } } : {},
     time: { timeOfDay: 14000 }, game: { dimension: options.dimension ?? 'overworld' },
     isSleeping: false, isABed: (block: any) => block?.name?.endsWith('_bed'),
-    registry: { blocksByName: { nether_portal: { id: PORTAL_ID }, end_portal_frame: { id: PORTAL_ID + 1 } }, entitiesByName: { zombie: { type: 'hostile' } } },
+    registry: { blocksByName: {}, entitiesByName: { zombie: { type: 'hostile' } } },
+    seenBlocks: { nether_portal: options.portalAt, end_portal_frame: options.framesAt },
     inventory: { items: () => inventory },
     placeMemory: { noteBedLeft, recall: (kind?: string) => (options.remembered ?? []).filter(place => place.kind === kind).map(place => ({ position: place.at })) },
     blockAt: (pos: Vec3) => { const p = pos.floored(); if (bedPlaced && p.equals(bedAt)) return { name: 'red_bed', boundingBox: 'block', position: p };
       return { ...(p.y < 64 ? solid : air), position: p }; },
-    findBlock: vi.fn((query: { matching: unknown }) => {
-      if (query.matching === PORTAL_ID) return options.portalAt ? { name: 'nether_portal', position: options.portalAt } : null;
-      if (query.matching === PORTAL_ID + 1) return options.framesAt ? { name: 'end_portal_frame', position: options.framesAt } : null;
-      return bedPlaced ? { name: 'red_bed', position: bedAt } : null;
-    }),
+    findBlock: vi.fn(() => (bedPlaced ? { name: 'red_bed', position: bedAt } : null)),
     equip: vi.fn(async () => {}), lookAt: vi.fn(async () => {}), pathfinder: { stop: () => {} },
     placeBlock: vi.fn(async (reference: any, face: Vec3) => { bedAt = reference.position.plus(face); bedPlaced = true; const index = inventory.findIndex(item => item.name === 'red_bed'); inventory.splice(index, 1); }),
     sleep: vi.fn(async () => {}),
@@ -143,7 +144,7 @@ describe('bedKeep: the rule on its own', () => {
   it('never in the Nether or the End, whatever stands by', () => {
     for (const dimension of ['the_nether', 'the_end']) {
       const bot = { ...bare(), game: { dimension }, inventory: { items: () => [{ name: 'white_bed', count: 5, type: 1 }] },
-        registry: { blocksByName: { nether_portal: { id: 1 } } }, findBlock: () => ({ position: { x: 2, y: 64, z: 2 } }) };
+        seenBlocks: { nether_portal: { x: 2, y: 64, z: 2 } } };
       expect(decideBedKeep(bot as never, at)).toEqual({ keep: false, why: null, text: '' });
     }
   });
@@ -170,8 +171,10 @@ describe('bedKeep: the rule on its own', () => {
   });
 
   it('finds the gate by sight or by memory and the portal room by frames or the stronghold, within the ranges', () => {
-    const seeing = (name: string, position: { x: number; y: number; z: number } | null) => ({ ...bare(), registry: { blocksByName: { [name]: { id: 5 } } }, findBlock: () => (position ? { position } : null) });
-    expect(anchorNear(seeing('nether_portal', { x: ANCHOR_M - 4, y: 64, z: 0 }) as never, at)).toBe('gate');
+    const seeing = (name: string, position: { x: number; y: number; z: number } | null) => ({ ...bare(), seenBlocks: { [name]: position }, findBlock: vi.fn(() => null) });
+    const gate = seeing('nether_portal', { x: ANCHOR_M - 4, y: 64, z: 0 });
+    expect(anchorNear(gate as never, at)).toBe('gate');
+    expect(gate.findBlock).not.toHaveBeenCalled();
     expect(anchorNear(seeing('nether_portal', { x: ANCHOR_M + 6, y: 64, z: 0 }) as never, at)).toBeNull();
     expect(anchorNear(seeing('end_portal_frame', { x: 35, y: 30, z: 0 }) as never, at)).toBe('stronghold');
     expect(anchorNear({ ...bare(), placeMemory: { recall: (kind?: string) => (kind === 'stronghold' ? [{ position: { x: 30, y: 30, z: 20 } }] : []) } } as never, at)).toBe('stronghold');

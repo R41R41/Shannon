@@ -5,7 +5,7 @@ import { armourWorn, closeInAdvised, headFightsKind, isHeadCombatActive, isHeadC
 import { creeperLit } from './creeperFuse.js';
 import { dynamicFleeHealth } from './healthTrail.js';
 import { fightOdds } from '../combat/fightOdds.js';
-import { BREAK_WALK_MS, breakWanted, inOverworld, otherEnemyBreaking, silverfishSpawnerNear } from './spawnerBreak.js';
+import { BREAK_WALK_MS, breakWanted, inOverworld, otherEnemyBreaking, pushedToLava, silverfishSpawnerNear } from './spawnerBreak.js';
 import { FALLBACK_FOOD_POINTS, RAW_FOOD } from '../constantSkills/autoEat.js';
 import { edgeRisk, fallIsDangerous } from './edgeGuard.js';
 import { escapeHeading } from './escapeHeading.js';
@@ -1636,7 +1636,7 @@ export const LAYING_HANDS = new Set(['place', 'pillarUp', 'vertical-place']);
  * 11/30: the hands that break a silverfish spawner (the hand `break_spawner` and the body's own start of it: `break-spawner`; a `dig` whose cell is a spawner: `dig-spawner`). The melee hands start
  * no new hand while one runs (a blow back, a block laid, a step: the 11/29 run laid a cobblestone over the spawner and cut the dig six times in 0.2 s each), for at most SPAWNER_HOLD_MS, and not
  * at or under the flee's own line (F2: `fleeHealthLimit`, which rises to 12 with a fall of health; the hold used to end at 8, below it, and the body stood and dug while the flee waited), when another kind of enemy
- * is near or has struck (the reflexes against it first), in lava, in smoke or burning: then the reflexes have the body as ever.
+ * is near or has struck (the reflexes against it first), in lava or pushed beside it, in smoke or burning: then the reflexes have the body as ever.
  */
 export const SPAWNER_HANDS = new Set(['break-spawner', 'dig-spawner', 'break_spawner']);
 export const SPAWNER_HOLD_MS = 6000;
@@ -1648,6 +1648,7 @@ export function layingNow(bot: object, now = Date.now()): boolean {
   if (!SPAWNER_HANDS.has(hand)) return false;
   if (Number(body.health ?? 20) < SPAWNER_HOLD_HEALTH || Number(body.health ?? 20) <= fleeHealthLimit(bot as FloorBody) || body.entity?.isInLava || body.lavaReflex?.engaged === true || body.breathingReflex?.engaged === true) return false;
   try { if (isBurning(bot as never)) return false; } catch { /* unknown: not burning */ }
+  if (pushedToLava(bot as never)) return false;
   try { if (otherEnemyBreaking(bot as never, now)) return false; } catch { /* unknown: the room's own */ }
   const since = body.spawnerHandAt;
   return !(typeof since === 'number' && now - since > SPAWNER_HOLD_MS);
@@ -4398,7 +4399,7 @@ export function installFloorReflexes(bot: FloorBody, config: FloorConfig = floor
   /** 11/30: the body's break of a silverfish spawner (below) holds: it runs, within its seconds, with health and air as the hold needs (the same rule as `layingNow`). */
   const spawnerHolds = (t: number): boolean => {
     const mem = state.spawner;
-    return !!mem?.running && t - mem.since <= BREAK_WALK_MS + SPAWNER_HOLD_MS + 1000 && (bot.health ?? 20) >= SPAWNER_HOLD_HEALTH && (bot.health ?? 20) > fleeHealthLimit(bot) && !bot.entity?.isInLava && !otherEnemyBreaking(bot as never, t);
+    return !!mem?.running && t - mem.since <= BREAK_WALK_MS + SPAWNER_HOLD_MS + 1000 && (bot.health ?? 20) >= SPAWNER_HOLD_HEALTH && (bot.health ?? 20) > fleeHealthLimit(bot) && !bot.entity?.isInLava && !pushedToLava(bot as never) && !otherEnemyBreaking(bot as never, t);
   };
   /**
    * 11/30, the silverfish spawner of the portal room (the 11/29 End run: the head's hand never reached its block in six tries, and it was minutes after the room was entered): in the overworld, a portal frame
@@ -4427,9 +4428,9 @@ export function installFloorReflexes(bot: FloorBody, config: FloorConfig = floor
     const relay = () => control.abort(signal?.reason);
     signal?.addEventListener('abort', relay, { once: true });
     const limitMs = BREAK_WALK_MS + SPAWNER_HOLD_MS + 500;
-    // F2: the flee's line rose, or another kind of enemy came: the break gives way (it is not counted as given up).
+    // F2: the flee's line rose, the body was pushed beside lava, or another kind of enemy came: the break gives way (it is not counted as given up).
     const guard = setInterval(() => {
-      if ((bot.health ?? 20) < SPAWNER_HOLD_HEALTH || (bot.health ?? 20) <= fleeHealthLimit(bot) || otherEnemyBreaking(bot as never, now())) { mem.yielded = true; control.abort('yield'); }
+      if ((bot.health ?? 20) < SPAWNER_HOLD_HEALTH || (bot.health ?? 20) <= fleeHealthLimit(bot) || pushedToLava(bot as never) || otherEnemyBreaking(bot as never, now())) { mem.yielded = true; control.abort('yield'); }
       else if (now() - mem.since > limitMs) control.abort('limit');
     }, 100);
     mem.yielded = false;

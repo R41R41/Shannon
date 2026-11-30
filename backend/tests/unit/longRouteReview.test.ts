@@ -9,6 +9,7 @@ import { carryOf, FAR_ACT_MS, goByLongRoute, routeActMs, type LegWalk } from '..
 import { boatPaceOf, noteBoatTrip } from '../../src/services/minebot/utils/boatPlan.js';
 import { boatModMayBePresent, noteBoatModMissing } from '../../src/services/minebot/utils/boatCrossing.js';
 import { createMotorPort } from '../../src/services/minebot/execution/ActionExecution.js';
+import { installLife } from '../../src/services/minebot/utils/life.js';
 import { StepStopped, type StepContext } from '../../src/services/minebot/utils/primitives/common.js';
 import { at, LAND, paint, SEA } from './coarseTerrain.helper.js';
 
@@ -141,6 +142,30 @@ describe('what a trip says and does (M2, M3, L3, L4, L5, L6, L11)', () => {
     const result = await goByLongRoute(ctxOf(bot), { x: 404, z: 4 }, mover(bot), { emit: () => {} });
     expect(result?.summary).toMatchObject({ resumed: true, end: 'arrived' });
     expect(carryOf(bot)).toBeUndefined();
+  });
+
+  it('a death or a portal between two goes makes the second another trip: its clock and its failed legs were of another way', async () => {
+    for (const between of ['death', 'portal'] as const) {
+      const { bot, ctxOf } = fakeWorld();
+      const heard = new Map<string, Array<(...args: unknown[]) => void>>();
+      bot.on = (event: string, listener: () => void) => { heard.set(event, [...(heard.get(event) ?? []), listener]); };
+      let t = 1_000_000;
+      const keeper = installLife(bot, { file: path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'long-route-life-')), 'life.json'), now: () => t });
+      let calls = 0;
+      const cutting: LegWalk = async (cell, s) => { if (++calls === 3) throw new StepStopped('reflex'); return mover(bot)(cell, s); };
+      await expect(goByLongRoute(ctxOf(bot), { x: 404, z: 4 }, cutting, { emit: () => {} })).rejects.toBeInstanceOf(StepStopped);
+      expect(carryOf(bot)).toBeDefined();
+      t += 5_000;
+      if (between === 'death') for (const listener of heard.get('death') ?? []) listener();
+      else { bot.game.dimension = 'the_nether'; keeper.view(); t += 5_000; bot.game.dimension = 'overworld'; keeper.view(); }
+      expect(carryOf(bot)).toBeUndefined();
+      bot.entity.position.x = 304;
+      expect(routeActMs([{ do: 'go', to: { x: 404, z: 4 } }], bot)).toBe(0);
+      bot.entity.position.x = 4;
+      const result = await goByLongRoute(ctxOf(bot), { x: 404, z: 4 }, mover(bot), { emit: () => {} });
+      expect(result?.summary).toMatchObject({ resumed: false, end: 'arrived', fails: 0 });
+      keeper.dispose();
+    }
   });
 
   it('an act with one far absolute go in it is given 300 s; a near one, a relative one and two places are not', () => {

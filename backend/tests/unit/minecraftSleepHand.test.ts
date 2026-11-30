@@ -154,6 +154,17 @@ describe('sleep: the booking the body keeps and fires at a break between hands',
     expect(await fireSleepDue(ctxOf(bot), 'mine', 1)).toContain('寝る予約: 夜になったので手 2 の前で寝た');
     expect(bot.sleepDue).toBeNull();
   });
+  it('lies down in a bed the body left standing within its walk, with none carried and none beside it (11/30)', async () => {
+    const { bot, skill } = await booked();
+    bot.time.timeOfDay = NIGHT;
+    bot.inventory = { items: () => [] as any[] };
+    bot.placeMemory = { recall: (kind?: string) => (kind === 'bed' ? [{ position: { x: 60, y: 64, z: 0 }, keep: 'respawn' }] : []) };
+    expect(await fireSleepDue(ctxOf(bot), 'mine', 0)).toBeNull();
+    expect(bot.sleepDue).toBeTruthy();
+    bot.placeMemory = { recall: (kind?: string) => (kind === 'bed' ? [{ position: { x: 25, y: 64, z: 0 }, keep: 'respawn' }] : []) };
+    expect(await fireSleepDue(ctxOf(bot), 'mine', 0)).toContain('夜になったので手 1 の前で寝た');
+    expect(skill.runImpl).toHaveBeenCalledTimes(1);
+  });
   it('is dropped in another dimension and after the night went by; kept with no bed to hand', async () => {
     const a = await booked();
     a.bot.game = { dimension: 'minecraft:the_nether' };

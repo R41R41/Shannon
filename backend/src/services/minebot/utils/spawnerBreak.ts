@@ -136,8 +136,11 @@ export function breakWanted(bot: Body, above = BREAK_HEALTH - 1e-6): { spawner: 
   // F2: above the flee's line (`above`), not just 8; with another kind of enemy near the reflexes against it go first.
   if (!body?.position || !inOverworld(bot) || (bot.health ?? 20) < BREAK_HEALTH || (bot.health ?? 20) <= above || body.isInWater || body.isInLava || body.onGround !== true) return null;
   if (otherEnemyBreaking(bot)) return null;
+  // Beside lava the hands at a rim come first; the body starts when its feet are away from it.
+  if (pushedToLava(bot)) return null;
   const frames = framesWithin(bot);
-  if (!frames.length) return null;
+  // With the portal lit the way on is through it: a hand that goes there is not cut for the spawner.
+  if (!frames.length || portalLit(bot)) return null;
   const spawner = silverfishSpawnerNear(bot);
   if (!spawner) return null;
   // L1: bare hands (about 7.5 s) cannot finish in the hold: the body does not start by itself then (the head's own hand may, with more seconds).
@@ -156,6 +159,20 @@ function unsafeRun(read: BlockReader, x: number, y: number, z: number): boolean 
     for (let dy = -1; dy <= 1; dy++) if (isLava(read(x + dx, y + dy, z + dz))) return true;
   }
   return HURTING.has(nameOf(read, x, y, z)) || HURTING.has(nameOf(read, x, y + 1, z)) || HURTING.has(nameOf(read, x, y - 1, z));
+}
+/**
+ * The feet are beside lava (or on a hurting block). The stand and the way to it never are, so while the spawner is broken this says the bites have pushed the body there (about half a block each; the
+ * 11/29 death: six bites in 5.6 s, all east, into the lava): the break gives way to the hands at a rim.
+ */
+export function pushedToLava(bot: Body): boolean {
+  try {
+    const feet = feetCell(bot as never);
+    return !!feet && unsafeRun(bodyReader(bot as never), feet.x, feet.y, feet.z);
+  } catch { return false; }
+}
+/** The end portal is lit: its blocks are loaded within BREAK_FRAME_M. */
+export function portalLit(bot: Body): boolean {
+  try { return scanLoadedBlocks(bot as never, ['end_portal'], { maxHits: 1, maxDistance: BREAK_FRAME_M }).hits.length > 0; } catch { return false; }
 }
 const onRing = (read: BlockReader, x: number, y: number, z: number) => /^end_portal/u.test(nameOf(read, x, y - 1, z)) || /^end_portal/u.test(nameOf(read, x, y, z));
 /** The stricter rule for the cell the body digs from: nothing hurting in the 3×3 round it from one under to two over, nothing over the head that falls, water or lava on neither the feet nor the head. */

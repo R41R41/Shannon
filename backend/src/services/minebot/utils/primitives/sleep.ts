@@ -231,7 +231,8 @@ export async function fireSleepDue(ctx: StepContext, hand: string, index: number
   const carried = (bot.inventory?.items?.() ?? []).some(item => isBedName(item.name));
   let beside: unknown = null;
   try { beside = bot.findBlock?.({ matching: bot.isABed, maxDistance: 5 }) ?? null; } catch { beside = null; }
-  if (!carried && !beside) return null;
+  // A bed the body left standing within its walk counts, as it does for the sleep hand itself.
+  if (!carried && !beside && !keptBedNear(bot)) return null;
   const began = Date.now();
   // `sleep` clears the booking as it starts: if it throws (a reflex or the act's stop aborts it, a zombie wakes the body) the booking is put back, and the throw goes on.
   let out: StepOutcome;

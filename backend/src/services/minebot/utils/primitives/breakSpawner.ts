@@ -80,7 +80,9 @@ export async function breakSpawner(ctx: StepContext, args: BreakSpawnerArgs): Pr
       return { ok: true, text: `スポナーを壊した（${cellText(spawner)}、${took} 秒）。ここから銀魚は増えない。石レンガから出る銀魚は残っている`, at: spawner };
     }
     return fail(dug.reason ?? 'not_broken', `スポナー ${cellText(spawner)} を ${took} 秒掘ったが壊れなかった。${dug.text}`);
-  } finally { host.actHandNow = previousHand; }
+  // Only this hand's own name is taken away, and only the act's `break_spawner` is put back: an act that does not settle loses the body after 15 s, and the name it left was written back here
+  // after it (a `place` written back reads as "laying" to every melee reflex until the next act).
+  } finally { if (host.actHandNow === BREAK_HAND) host.actHandNow = previousHand === 'break_spawner' ? previousHand : undefined; }
 }
 
 /** Whether the spawner this body broke last (within ten minutes) was the one at `cell`. */

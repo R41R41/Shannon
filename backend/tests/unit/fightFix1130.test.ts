@@ -4,12 +4,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 // 11/30: the fixes for the 11/29 End run's three deaths and the portal room's spawner. The scenes are the record's (coordinates moved to small numbers):
 // death 1 (piglins angered by a sword's sweep, a 2.8 s walk for drops), death 2 (two hoglins, a stone sword, 13 health), death 3 (silverfish pushing the body
 // off the ring of lava), and the six tries at the spawner.
-const scan = vi.hoisted(() => ({ spawner: null as null | { x: number; y: number; z: number }, frames: [] as Array<{ x: number; y: number; z: number }> }));
+const scan = vi.hoisted(() => ({ spawner: null as null | { x: number; y: number; z: number }, frames: [] as Array<{ x: number; y: number; z: number }>, lit: false }));
 vi.mock('../../src/services/minebot/utils/loadedBlockScan.js', async importOriginal => {
   const actual = await importOriginal<typeof import('../../src/services/minebot/utils/loadedBlockScan.js')>();
   return { ...actual, scanLoadedBlocks: vi.fn((_bot: unknown, names: Iterable<string>, options: { maxDistance?: number } = {}) => {
     const wanted = new Set(names), hits: Array<{ name: string; position: Vec3; distance: number }> = [];
     if (wanted.has('spawner') && scan.spawner) hits.push({ name: 'spawner', position: new Vec3(scan.spawner.x, scan.spawner.y, scan.spawner.z), distance: 3 });
+    if (wanted.has('end_portal') && scan.lit) hits.push({ name: 'end_portal', position: new Vec3(2, 64, 2), distance: 4 });
     if (wanted.has('end_portal_frame')) for (const frame of scan.frames) hits.push({ name: 'end_portal_frame', position: new Vec3(frame.x, frame.y, frame.z), distance: 5 });
     return { hits: hits.filter(hit => hit.distance <= (options.maxDistance ?? Infinity)), columns: 1, reachMetres: 20, sectionsScanned: 1 };
   }) };
@@ -24,7 +25,7 @@ const { dynamicFleeHealth, fleeLimitFromLoss, FLEE_FLOOR, FLEE_CEILING } = await
 const { fightOdds, blowOf } = await import('../../src/services/minebot/combat/fightOdds.js');
 const { damageAtDifficulty, getMobProfile } = await import('../../src/services/minebot/combat/MobProfiles.js');
 const { dropDangerWhy, leftDropsWords, rememberLeftDrops, leftDropsOf, roofedAt } = await import('../../src/services/minebot/execution/dropDanger.js');
-const { planStand, breakWanted, silverfishSpawnerNear } = await import('../../src/services/minebot/utils/spawnerBreak.js');
+const { planStand, breakWanted, pushedToLava, silverfishSpawnerNear } = await import('../../src/services/minebot/utils/spawnerBreak.js');
 const { breakSpawner } = await import('../../src/services/minebot/utils/primitives/breakSpawner.js');
 const { createMotorPort } = await import('../../src/services/minebot/execution/ActionExecution.js');
 
@@ -278,6 +279,24 @@ describe('E: the portal room spawner', () => {
     expect(silverfishSpawnerNear(blaze)).toBeNull();
   });
 
+  it('breakWanted: not beside lava, not with the portal lit (11/30 review)', () => {
+    scan.frames = frames; scan.spawner = SPAWNER;
+    const told = (at: Vec3, world = room) => {
+      const bot = stateOf({ at, world });
+      bot.blockAt = ((original: any) => (p: Vec3) => { const block = original(p); return block.name === 'spawner' ? { ...block, blockEntity: { SpawnData: { entity: { id: 'minecraft:silverfish' } } } } : block; })(bot.blockAt);
+      return bot;
+    };
+    expect(breakWanted(told(new Vec3(5.5, 64, 2.5)))).not.toBeNull();
+    scan.lit = true;
+    try { expect(breakWanted(told(new Vec3(5.5, 64, 2.5)))).toBeNull(); } finally { scan.lit = false; }
+    // A pool of lava in the floor beside the feet.
+    const pool = (x: number, y: number, z: number) => (x === 6 && y === 63 && z === 2 ? 'lava' : room(x, y, z));
+    const beside = told(new Vec3(5.5, 64, 2.5), pool);
+    expect(pushedToLava(beside)).toBe(true);
+    expect(breakWanted(beside)).toBeNull();
+    expect(pushedToLava(told(new Vec3(5.5, 64, 4.5), pool))).toBe(false);
+  });
+
   it('planStand: within 3.5 m of the spawner, not on the ring, no lava round it, a walk that never touches the ring or the lava, and far from the ring', () => {
     const bot = stateOf();
     const { plan, why } = planStand(bot, SPAWNER, frames);
@@ -315,6 +334,12 @@ describe('E: the portal room spawner', () => {
     expect(outcome.text).toMatch(/スポナーを壊した/u);
     expect(handDuring).toBe('break-spawner');
     expect((bot as any).actHandNow).toBeUndefined();
+    // A name left by an act that lost the body without settling is not written back after the hand; the act's own hand is.
+    for (const [before, after] of [['place', undefined], ['break_spawner', 'break_spawner']] as const) {
+      gone = false; (bot as any).actHandNow = before;
+      await breakSpawner({ ...ctx } as never, { at: SPAWNER });
+      expect((bot as any).actHandNow).toBe(after);
+    }
     const path = walkMock.calls[0]?.path ?? [];
     expect(path.length).toBeGreaterThan(0);
     for (const cell of path) expect(room(cell.x, cell.y - 1, cell.z)).not.toBe('end_portal_frame');

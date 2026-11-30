@@ -288,6 +288,15 @@ describe('F2: the body breaks above the flee\'s line and gives way to other enem
     struck(far.bot, far.handlers, 33, 16);
     expect(floor.layingNow(far.bot)).toBe(false);
   });
+  it('pushed beside lava, the hold ends and the reflexes have the body (11/30 review)', () => {
+    scan.frames = frames; scan.spawner = SPAWNER;
+    const { bot } = room([mob(34, 'silverfish', 2)]);
+    bot.actHandNow = 'break-spawner'; bot.spawnerHandAt = Date.now();
+    expect(floor.layingNow(bot)).toBe(true);
+    const feet = bot.entity.position.floored(), base = bot.blockAt;
+    bot.blockAt = (p: Vec3) => (p.floored().equals(feet.offset(1, -1, 0)) ? { ...base(p), name: 'lava', boundingBox: 'empty', shapes: [] } : base(p));
+    expect(floor.layingNow(bot)).toBe(false);
+  });
   it('L3: a death clears the tries and the waits', async () => {
     scan.frames = frames; scan.spawner = SPAWNER;
     const { bot } = room([]);

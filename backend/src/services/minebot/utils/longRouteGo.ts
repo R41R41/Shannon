@@ -15,6 +15,7 @@ import { coarseMapOf, type CoarseHandle } from './coarseMapBot.js';
 import { boatPaceOf, boatMakeSeconds } from './boatPlan.js';
 import { BOAT_REJOIN_M, boatFromWood, boatHeld, boatModMayBePresent, crossByBoat, floatingBoatNear, type CrossResult } from './boatCrossing.js';
 import { inOverworld } from './farLegs.js';
+import { lifeOf } from './life.js';
 import { carryFits, RouteRun, routeLogLine, routeWords, type Carry, type RouteSummary } from './longRouteRun.js';
 import type { StepContext, StepOutcome } from './primitives/common.js';
 
@@ -37,8 +38,13 @@ export const SAFETY_STOPS: ReadonlySet<string> = new Set(['unsafe', 'lava', 'thr
 const NO_PROGRESS_LEGS = 3, NO_PROGRESS_M = 8;
 
 /** The run of a trip a reflex or the act's time cut, kept for the go that follows it (on the native body: each action has its own motor port). */
-const carried = new WeakMap<object, Carry>();
-export const carryOf = (bot: object): Carry | undefined => carried.get(nativeActionHost(bot));
+const carried = new WeakMap<object, { trip: Carry; stay: string }>();
+/** The life and the stay in this dimension (''; no record). A death or a portal between two goes makes the second another trip: the clock, the failed legs and the marks were those of another way, from another place. */
+const stayOf = (host: object): string => { const view = lifeOf(host)?.view(); return view ? `${view.life}|${view.dimensionSince}` : ''; };
+export const carryOf = (bot: object): Carry | undefined => {
+  const host = nativeActionHost(bot), kept = carried.get(host);
+  return kept && kept.stay === stayOf(host) ? kept.trip : undefined;
+};
 
 export type LegWalk = (cell: { x: number; z: number; floorY: number | null; groundY: number | null }, seconds: number) => Promise<StepOutcome>;
 export type Pose = { x: number; y: number; z: number };
@@ -89,7 +95,7 @@ export async function goByLongRoute(ctx: StepContext, goal: { x: number; y?: num
   const now = deps.now ?? Date.now;
   // A trip that was cut (the act's time, a reflex) goes on from where it is even when what is left is under the distance a trip is begun for: by a go for the same place only. A near go to
   // another place meanwhile (a step aside, a drop) is the ordinary one, and leaves the trip as it is.
-  const kept = carried.get(host);
+  const kept = carryOf(host), stay = stayOf(host);
   if (Math.hypot(goal.x - feet.x, goal.z - feet.z) < LONG_ROUTE_MIN_M && !carryFits(kept, goal, now())) return null;
   const handle = coarseMapOf(bot, deps.now);
   await settleMap(handle);
@@ -125,12 +131,12 @@ export async function goByLongRoute(ctx: StepContext, goal: { x: number; y?: num
     }
   } catch (error) {
     // Cut from outside (a reflex, the command's end): the clock and what was learned wait for the go that follows.
-    carried.set(host, run.carry());
+    carried.set(host, { trip: run.carry(), stay });
     throw error;
   }
   const summary = run.summary(here());
   // The act's time ran out: the next go for the same place goes on from where the body is.
-  if (summary.reason === 'act_time') carried.set(host, run.carry());
+  if (summary.reason === 'act_time') carried.set(host, { trip: run.carry(), stay });
   (deps.emit ?? ((line: string) => log.info(line)))(routeLogLine(summary));
   // A way that got nowhere leaves the go as it was (and the boat part of go with it).
   if (!stopped && summary.end !== 'arrived' && summary.progressM === 0) return null;

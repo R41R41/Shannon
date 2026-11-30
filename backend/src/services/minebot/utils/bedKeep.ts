@@ -1,4 +1,5 @@
 import { bedExplodesHere, isBedName } from './bedRules.js';
+import { scanLoadedBlocks } from './loadedBlockScan.js';
 
 /**
  * 11/30: whether a bed the body set down and slept in is taken back after the wake, or left as the place it comes back to when it dies.
@@ -36,13 +37,9 @@ const flat = (a: { x: number; z: number }, b: { x: number; z: number }) => Math.
 
 /** What the portal (gate) and the portal room near `at` are, as far as the body sees them or remembers them. */
 export function anchorNear(bot: BedKeepBot, at: { x: number; y: number; z: number }): 'gate' | 'stronghold' | null {
+  // By the chunks' palettes: a `findBlock` of 64 m that finds nothing (most nights) stops the body for the better part of a second, just as it wakes.
   const seen = (name: string, maxDistance: number): boolean => {
-    try {
-      const id = bot.registry?.blocksByName?.[name]?.id;
-      if (id === undefined) return false;
-      const found = bot.findBlock?.({ matching: id, maxDistance });
-      return !!found && flat(found.position, at) <= maxDistance;
-    } catch { return false; }
+    try { return scanLoadedBlocks(bot as never, [name], { maxHits: 1, maxDistance }).hits.some(hit => flat(hit.position, at) <= maxDistance); } catch { return false; }
   };
   const remembered = (kind: string, within: number): boolean => {
     try { return (bot.placeMemory?.recall?.(kind, 12) ?? []).some(place => flat(place.position, at) <= within); } catch { return false; }
