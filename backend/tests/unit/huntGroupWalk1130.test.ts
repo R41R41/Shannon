@@ -9,7 +9,7 @@ vi.mock('../../src/services/minebot/utils/huntEndermanCamp.js', async (importOri
   sightStand: (...args: unknown[]) => { seen.ups.push(args[5]); return null; },
 }));
 vi.mock('../../src/services/minebot/utils/primitives/walk.js', () => ({
-  walkMovements: () => ({}),
+  walkMovements: () => ({ canDig: true, maxDropDown: 4 }),
   goWith: async () => {
     const n = script.calls++;
     vi.advanceTimersByTime(5_000);
@@ -137,6 +137,68 @@ describe('a group that failed is not chosen again at once, and is chosen again i
     expect(pick(bot)).toBeNull();
     vi.advanceTimersByTime(21_000);
     expect(pick(bot)?.n).toBe(3);
+  });
+});
+
+describe('the search says there is no way while the body is still getting on (11/30, run 8a, third try)', () => {
+  it('is not the end: the walk goes on and arrives (it ended after two such legs before)', async () => {
+    const { ctx, bot, position } = world();
+    script.leg = () => ({ noPath: true });
+    script.after = () => { position.x += 9; };
+    const out = await moveToGroup(ctx, GROUP);
+    expect(script.calls).toBeGreaterThan(5);
+    expect(out.moved).toBe(true);
+    expect(out.useless).toBe(false);
+    expect(inFailedGroup(bot, { position: { x: 92, z: 0 } })).toBe(false);
+  });
+  it('to and fro with no way found ends after about 15 s, and the group is passed over', async () => {
+    const { ctx, bot, position } = world();
+    script.leg = () => ({ noPath: true });
+    script.after = n => { position.x = n % 2 ? 0.5 : 0.5 - 10; };
+    const began = Date.now();
+    const out = await moveToGroup(ctx, GROUP);
+    expect(Date.now() - began).toBeGreaterThanOrEqual(15_000);
+    expect(Date.now() - began).toBeLessThanOrEqual(20_000);
+    expect(out.words).toContain('行き詰まった');
+    expect(out.useless).toBe(true);
+    expect(inFailedGroup(bot, { position: { x: 92, z: 0 } })).toBe(true);
+  });
+  it('the same to and fro with a way found (a long way round) is not cut at 15 s', async () => {
+    const { ctx, position } = world();
+    script.after = n => { position.x = n % 2 ? 0.5 : 0.5 - 10; };
+    const began = Date.now();
+    await moveToGroup(ctx, GROUP);
+    expect(Date.now() - began).toBeGreaterThan(50_000);
+  });
+  it('12 m nearer and then no way on, still far off: no move, and passed over (it was a move before, and the group stayed open)', async () => {
+    const { ctx, bot, position } = world();
+    script.leg = n => ({ noPath: n > 0 });
+    script.after = n => { if (n === 0) position.x += 12; };
+    const out = await moveToGroup(ctx, GROUP);
+    expect(out.moved).toBe(false);
+    expect(out.useless).toBe(true);
+    expect(out.words).toContain('途中で終わった（90m→78m');
+    expect(out.words).toContain('選び直さない');
+    expect(inFailedGroup(bot, { position: { x: 92, z: 0 } })).toBe(true);
+  });
+  it('no way on within 24 m of the group is still a move', async () => {
+    const { ctx, position } = world();
+    script.leg = n => ({ noPath: n > 0 });
+    script.after = n => { if (n === 0) position.x += 70; };
+    const out = await moveToGroup(ctx, GROUP);
+    expect(out.moved).toBe(true);
+    expect(out.useless).toBe(false);
+  });
+});
+
+describe('the drop the walk to a group may take', () => {
+  it("is the walk's own (three cells), not cut to one, and it still does not dig", async () => {
+    const { ctx, bot, position } = world();
+    const given: any[] = [];
+    bot.pathfinder.setMovements = (m: any) => { given.push({ ...m }); };
+    script.after = () => { position.x = 85; };
+    await moveToGroup(ctx, GROUP);
+    expect(given[0]).toMatchObject({ canDig: false, maxDropDown: 4 });
   });
 });
 

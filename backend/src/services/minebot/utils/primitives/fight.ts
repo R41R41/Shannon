@@ -617,6 +617,8 @@ async function fightWatched(ctx: StepContext, args: FightArgs): Promise<StepOutc
   const skipped = (entity: any) => !!stuckWhere(bot, entity) || huntSkipped(bot, entity.id);
   /** The group the hunt moves to: only when none whose eyes are in sight is left (one behind a hill is no one to stare at), or after failing at three in a row. */
   const groupToMove = () => moveTarget(bot, range, skipped, visible, 1, forceMove);
+  /** One to go for now: not tried yet, or tried and its eyes are in sight. */
+  const nextInSight = (): any => { const pick = pickEnderman(bot); return pick && (!tried.has(pick.id) || eyesClear(bot, pick)) ? pick : null; };
   const danger = (why: string, waitedMs: number): StepOutcome => {
     dropEndedMarks(nativeActionHost(bot));
     const hp = Math.round(Number(bot.health ?? 0) * 10) / 10;
@@ -689,6 +691,9 @@ async function fightWatched(ctx: StepContext, args: FightArgs): Promise<StepOutc
         notes.push(moved.words);
         if (moved.moved) { relocations++; tally.moves++; rounds++; forceMove = false; }
         if (moved.threat) { const down = await standAside(threatWords(moved.threat)); if (down) { out = down; break; } }
+        // No way to that group (or no use of it): none was in sight before the walk either, so on to the next group at once. The watch below is for after the last of them.
+        // 11/30, run 8a, third try: about 3 s of walk, then 8 s of waiting, over and over: 232 s of the first 12 min went on this watch (121 s of 16 min the run before).
+        if (moved.useless && relocations < HUNT_MOVES && moveTries < 2 * HUNT_MOVES && Date.now() < endAt - WATCH_LEFT_MS && !reflexHeld(bot) && !nextInSight() && groupToMove()) { rounds++; continue; }
       } else if (forceMove) { notes.push('続けて 3 体に外れたが、移る先の群れが無い'); forceMove = false; }
     }
     if (!killedOne && !want && !endermanWithin(bot, WATCH_BLIND_NEAR_M)) {
@@ -707,8 +712,8 @@ async function fightWatched(ctx: StepContext, args: FightArgs): Promise<StepOutc
       if (held) { aside = `反射 ${held} が体を握った`; break; }
       const threat = hunt ? huntThreat(bot, threatSince) : null;
       if (threat) { aside = threatWords(threat); break; }
-      const pick = pickEnderman(bot);
-      if (pick && (!tried.has(pick.id) || eyesClear(bot, pick))) { next = pick; break; }
+      next = nextInSight();
+      if (next) break;
       await wait(ctx, WATCH_POLL_MS);
     }
     waitedMs += Date.now() - from;
