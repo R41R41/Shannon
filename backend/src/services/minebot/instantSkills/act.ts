@@ -8,7 +8,7 @@ import { hideoutsFrom } from '../utils/huntCamp.js';
 import { scanLoadedBlocks } from '../utils/loadedBlockScan.js';
 import { beginEngagement } from '../utils/engagement.js';
 import { bodyReader, cellKey, facingOfYaw, feetCell, noteMapStop, type Cell, type Facing } from '../utils/localMap.js';
-import { aroundText, clip, closedWord, keepActReport, renderActReport, stoppedLine, type ActReport, type HandLine, type HandStatus, type StoppedBy } from '../utils/actReport.js';
+import { aroundText, clip, closedWord, dangerReason, keepActReport, renderActReport, stoppedLine, type ActReport, type HandLine, type HandStatus, type StoppedBy } from '../utils/actReport.js';
 import { aggregateGoal, isReliable, type GoalOutcome, type InventoryEvent, type Progress } from '../integration/commonFca/continueContract.js';
 import { actContextOf } from '../utils/actContext.js';
 import { toolsLeftWords } from '../utils/toolWear.js';
@@ -967,7 +967,7 @@ export async function runAct(bot: any, hands: ActHand[], stopIf?: ActStopIf, fac
       }
       // The body counts where its hands stop (the observation's recentStops); whether to give up is the planner's.
       // The closed word: fight's not_visible (eyes out of the line) reads 届かない, not dig's 掘れない (end1109p05, actReport CLOSED).
-      const wordReason = hand.do === 'fight' && outcome.reason === 'not_visible' ? 'eyes_not_visible' : outcome.reason;
+      const wordReason = hand.do === 'fight' && outcome.reason === 'not_visible' ? 'eyes_not_visible' : dangerReason(hand.do, outcome.reason, outcome.text);
       let again = '';
       try {
         const at = outcome.at ?? feetCell(bot);
