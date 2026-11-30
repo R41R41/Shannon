@@ -77,7 +77,7 @@ const MOVE_BLOCKED_LEGS = 2;
 const MOVE_LOITER_M = 6, MOVE_LOITER_MS = 15_000;
 const MOVE_EDGE_MS = 30_000, MOVE_EDGE_STOPS = 8, MOVE_EDGE_GAIN_M = 4;
 type WalkEnd = 'arrived' | 'time' | 'blocked' | 'loiter' | 'edge' | 'threat' | 'cut';
-const endWords: Record<WalkEnd, string> = { arrived: '着いた', time: '上限の時間まで歩いた', blocked: '道が無いか行き詰まった', loiter: '同じ所から動けなかった', edge: '崖際で止められ続けた', threat: '危険で止めた', cut: '歩きが途中で切れた' };
+const endWords: Record<WalkEnd, string> = { arrived: '着いた', time: '歩く時間が終わった', blocked: '道が無いか行き詰まった', loiter: '同じ所から動けなかった', edge: '崖際で止められ続けた', threat: '危険で止めた', cut: '歩きが途中で切れた' };
 const noWayOf = (out: GoOutcome): boolean => out.search?.status === 'noPath' || /NoPath/iu.test(String((out.error as Error | null)?.message ?? out.error ?? ''));
 /** The edge guard's count of the stops it made (a body without it has none). */
 const edgeStops = (bot: any): number => Number(bot.edgeGuard?.stops ?? 0);
@@ -85,7 +85,7 @@ const edgeStops = (bot: any): number => Number(bot.edgeGuard?.stops ?? 0);
  * Walks toward `group` (stops 8 m short of its middle, on foot: no dig, no block laid, a drop of two at most), in legs of MOVE_LEG_MS, at most until `endAt` (the hand's own
  * end: it was the act's deadline before, so a walk could outlast the seconds the hand was given) and MOVE_WALK_MS, and not past the signs above. `watch` is asked between legs: a threat (huntDanger) ends
  * the walk at once and is told back (the group is not marked failed then). Says what happened, in plain words. `moved` is true when the body ended at least 8 m nearer and at a height the hunt can use
- * (within PICK_DY_MAX of the group: a plateau above it that the walk could not leave is no arrival). A group that gave no use is marked (markGroupFailed).
+ * (within PICK_DY_MAX of the group: a plateau above it that the walk could not leave is no arrival). A group the walk showed to be no use is marked (markGroupFailed, below).
  * Already within 9 m with no enderman's eyes in sight (the hunt waited 8 s there, again and again: 8 such "walks" of 0 s on 11/30): steps to the nearest stand that sees one (moveToSightOf).
  */
 export async function moveToGroup(ctx: StepContext, group: { x: number; y: number; z: number; n: number; d: number }, options: { endAt?: number; watch?: () => HuntThreat | null } = {}): Promise<{ moved: boolean; words: string; threat?: HuntThreat }> {
@@ -137,21 +137,31 @@ export async function moveToGroup(ctx: StepContext, group: { x: number; y: numbe
   const heightOff = Math.abs(bot.entity.position.y - group.y);
   const level = heightOff <= PICK_DY_MAX;
   const moved = before - after >= 8 && level;
-  if (!moved) markGroupFailed(bot, group);
-  const later = 'この群れは 2 分ほど選び直さない';
-  return { moved, words: moved ? `エンダーマン ${group.n} 体の群れ（${Math.round(group.d)}m 先）の近く ${where} へ歩いた（${Math.round(before)}m→${Math.round(after)}m）`
-    : before - after >= 8 ? `群れの近くまで歩いたが、高さが合わず（${Math.round(heightOff)} 差）狙える所ではなかった。${later}`
-      : `群れへ歩いたが近づけなかった（${Math.round(before)}m→${Math.round(after)}m）。訳: ${endWords[ended]}（${Math.round(seconds)} 秒）。${later}` };
+  // The group is left out only when the walk showed it is no use: no way to it (blocked, loiter, edge), a height the stare cannot use where the body came to it, or a
+  // whole minute that brought it no nearer. A walk cut by the hand's own end or by an error, or still getting on when its time ran out, says nothing of the group.
+  const wholeMinute = walkEnd - began >= MOVE_WALK_MS - 1_000;
+  const useless = !moved && (ended === 'blocked' || ended === 'loiter' || ended === 'edge' || (ended === 'arrived' && !level)
+    || (ended === 'time' && wholeMinute && before - after < 8));
+  if (useless) markGroupFailed(bot, group);
+  const metres = `${Math.round(before)}m→${Math.round(after)}m`, why = `理由: ${endWords[ended]}（${Math.round(seconds)} 秒）`;
+  const later = useless ? '。この群れは 2 分ほど選び直さない' : '';
+  const words = moved ? `エンダーマン ${group.n} 体の群れ（${Math.round(group.d)}m 先）の近く ${where} へ歩いた（${metres}）`
+    : ended === 'arrived' && level ? `群れの近く（${Math.round(after)}m）まで来た（${metres}）`
+    : ended === 'arrived' ? `群れの近くまで歩いたが、高さが合わず（${Math.round(heightOff)} 差）狙える所ではなかった${later}`
+    : before - after >= 8 ? `群れへ歩く途中で終わった（${metres}、高さの差 ${Math.round(heightOff)}）。${why}${later}`
+    : `群れへ歩いたが近づけなかった（${metres}）。${why}${later}`;
+  return { moved, words };
 }
 
-/** The group is within 9 m already: nothing to walk. With no enderman's eyes in sight, steps to a stand that sees the nearest one; with no such stand, the group is marked. */
+/** The group is within 9 m already: nothing to walk. With no enderman's eyes in sight, steps to a stand that sees the nearest one; with no such stand, the group is marked.
+ * The stand must see its eyes (ENDERMAN_EYE): moveToSightOf's own height is the middle of a blaze. */
 async function standNear(ctx: StepContext, group: { x: number; y: number; z: number; n: number; d: number }, before: number): Promise<{ moved: boolean; words: string }> {
   const bot = ctx.bot, me = bot.entity.position, began = Date.now();
   const about = endermenKnown(bot).filter(e => Math.hypot(e.position.x - group.x, e.position.z - group.z) <= GROUP_NEAR_M).sort((a, b) => a.position.distanceTo(me) - b.position.distanceTo(me));
   const clear = (e: any) => { try { return endermanLine(bodyReader(bot), me, e.position, ENDERMAN_EYE).clear; } catch { return false; } };
   const done = (reason: string, words: string) => { huntWalkEnd(reason, (Date.now() - began) / 1000, Math.round(before), Math.round(bot.entity.position.distanceTo({ x: group.x, y: bot.entity.position.y, z: group.z } as any))); return { moved: false, words }; };
   if (!about.length || about.some(clear)) return done('もう群れの近くで、目も見える', `群れは ${Math.round(before)}m 先で、もう近い`);
-  const stand = await moveToSightOf(ctx, about[0].position);
+  const stand = await moveToSightOf(ctx, about[0].position, ENDERMAN_EYE);
   if (stand) return done('目の見える所へ歩いた', `群れのすぐ近く（${Math.round(before)}m）で目が見えなかったので、見える所 ${stand} へ歩いた`);
   markGroupFailed(bot, group);
   return done('近くに目の見える所が無い', `群れのすぐ近く（${Math.round(before)}m）だが、目の見える所が近くに無かった。この群れは 2 分ほど選び直さない`);

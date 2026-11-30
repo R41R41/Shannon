@@ -3,6 +3,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 // The legs of the walk are scripted: each call to goWith takes 5 s of the (fake) clock, lets the script move the body, and says how the leg ended.
 const script = vi.hoisted(() => ({ leg: (_n: number): { stuck?: boolean; noPath?: boolean } => ({}), calls: 0, after: (_n: number): void => {} }));
+const seen = vi.hoisted(() => ({ ups: [] as unknown[] }));
+vi.mock('../../src/services/minebot/utils/huntEndermanCamp.js', async (importOriginal: any) => ({
+  ...(await importOriginal()),
+  sightStand: (...args: unknown[]) => { seen.ups.push(args[5]); return null; },
+}));
 vi.mock('../../src/services/minebot/utils/primitives/walk.js', () => ({
   walkMovements: () => ({}),
   goWith: async () => {
@@ -16,6 +21,7 @@ vi.mock('../../src/services/minebot/utils/primitives/walk.js', () => ({
 
 import { GROUP_FORGET_MS, inFailedGroup, moveTarget, moveToGroup } from '../../src/services/minebot/utils/huntEndermanMove.js';
 import { huntWalkEnd } from '../../src/services/minebot/utils/huntStageLog.js';
+import { ENDERMAN_EYE } from '../../src/services/minebot/utils/huntEnderman.js';
 
 // Made-up places only: the body at the origin, a group 90 m east of it.
 const GROUP = { x: 90.5, y: 64, z: 0.5, n: 3, d: 90 };
@@ -131,6 +137,41 @@ describe('a group that failed is not chosen again at once, and is chosen again i
     expect(pick(bot)).toBeNull();
     vi.advanceTimersByTime(21_000);
     expect(pick(bot)?.n).toBe(3);
+  });
+});
+
+describe('a walk that says nothing of the group leaves it open', () => {
+  it('cut by the hand running out of time: not marked, and the words do not say it is passed over', async () => {
+    const { ctx, bot, position } = world();
+    script.after = () => { position.x += 2; };
+    ctx.deadline = Date.now() + 12_000;
+    const out = await moveToGroup(ctx, GROUP);
+    expect(out.moved).toBe(false);
+    expect(out.words).not.toContain('選び直さない');
+    expect(inFailedGroup(bot, { position: { x: 92, z: 0 } })).toBe(false);
+  });
+  it('still getting on when its minute ran out (at another height on the way): told as not finished, and not marked', async () => {
+    const { ctx, bot, position } = world();
+    script.after = () => { position.x += 5; position.y = 84; };
+    const out = await moveToGroup(ctx, GROUP);
+    expect(out.moved).toBe(false);
+    expect(out.words).toContain('途中で終わった');
+    expect(out.words).not.toContain('選び直さない');
+    expect(inFailedGroup(bot, { position: { x: 92, z: 0 } })).toBe(false);
+  });
+});
+
+describe('a group within 9 m with no eyes in sight', () => {
+  it("looks for a stand that sees the enderman's eyes (not the blade height), and passes the group over when there is none", async () => {
+    const { ctx, bot } = world();
+    seen.ups.length = 0;
+    bot.blockAt = () => null;
+    bot.entities = { 10: { id: 10, name: 'enderman', position: new Vec3(7.5, 64, 0.5), isValid: true } };
+    const out = await moveToGroup(ctx, { x: 7.5, y: 64, z: 0.5, n: 2, d: 7 });
+    expect(out.moved).toBe(false);
+    expect(script.calls).toBe(0);
+    expect(seen.ups).toEqual([ENDERMAN_EYE]);
+    expect(inFailedGroup(bot, { position: { x: 7.5, z: 0.5 } })).toBe(true);
   });
 });
 
