@@ -1,5 +1,5 @@
 import { createLogger } from '../../../utils/logger.js';
-import { nativeActionHost } from '../execution/ActionExecution.js';
+import { BodyMap } from '../execution/motorHosts.js';
 
 /**
  * The hunt's stages in the body's own log (11/30, run 8a: one fight hand ran 294 s and ended roof_failed, and the log said nothing of the 280 s in between).
@@ -9,7 +9,7 @@ import { nativeActionHost } from '../execution/ActionExecution.js';
 const log = createLogger('Minebot:Hunt');
 
 interface Last { stage: string; at: number }
-const lastStage = new WeakMap<object, Last>();
+const lastStage = new BodyMap<Last>();
 
 /** A line sink for tests; the default is the body's log. */
 export type StageSink = (line: string) => void;
@@ -19,10 +19,9 @@ export type StageSink = (line: string) => void;
  * `detail` is plain words (who, how far, why), never coordinates.
  */
 export function huntStage(bot: object, stage: string, detail = '', sink: StageSink = line => log.info(line), now = Date.now()): string | null {
-  const host = nativeActionHost(bot);
-  const last = lastStage.get(host);
+  const last = lastStage.get(bot);
   if (last && last.stage === stage) return null;
-  lastStage.set(host, { stage, at: now });
+  lastStage.set(bot, { stage, at: now });
   const took = last ? `（前の「${last.stage}」は ${((now - last.at) / 1000).toFixed(1)} 秒）` : '';
   const line = `🎯 狩りの段階: ${stage}${detail ? `・${detail}` : ''}${took}`;
   sink(line);
@@ -30,7 +29,7 @@ export function huntStage(bot: object, stage: string, detail = '', sink: StageSi
 }
 
 /** A hand's start or end: the next stage is told again even when it equals the last one of the hand before. */
-export function resetHuntStage(bot: object): void { lastStage.delete(nativeActionHost(bot)); }
+export function resetHuntStage(bot: object): void { lastStage.delete(bot); }
 
 /**
  * The end of a walk to a group, one line of its own (not a stage: the stage lines keep their form for the tools that read them): why it ended, how long it took,

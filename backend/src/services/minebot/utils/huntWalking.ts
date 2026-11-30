@@ -1,4 +1,4 @@
-import { nativeActionHost } from '../execution/ActionExecution.js';
+import { BodySet } from '../execution/motorHosts.js';
 
 /**
  * The bodies the hunt is walking to a group (moveToGroup). No hand of the hunt fights on that walk, so an angry enderman that comes near is not "fought by choice" there, and
@@ -6,9 +6,8 @@ import { nativeActionHost } from '../execution/ActionExecution.js';
  * body on its walk along the rim of a shaft with lava under it, and the body went over within a second: most likely one blow (20 to 17.795 is an easy enderman's blow at 15
  * armour, to the digit). The engagement rule had left it to the rim's hands, and those had left it to the hunt, as its kind.
  */
-const walking = new WeakSet<object>();
+const walking = new BodySet();
 export function setHuntWalking(bot: object, on: boolean): void {
-  const host = nativeActionHost(bot);
-  if (on) walking.add(host); else walking.delete(host);
+  if (on) walking.add(bot); else walking.delete(bot);
 }
-export function isHuntWalking(bot: object): boolean { return walking.has(nativeActionHost(bot)); }
+export function isHuntWalking(bot: object): boolean { return walking.has(bot); }

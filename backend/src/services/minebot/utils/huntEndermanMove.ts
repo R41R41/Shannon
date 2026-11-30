@@ -3,7 +3,7 @@ import { bodyReader, feetCell } from './localMap.js';
 import { sightStand } from './huntEndermanCamp.js';
 import { ENDERMAN_EYE, endermanLine } from './huntEnderman.js';
 import { huntWalkEnd, walkDetail } from './huntStageLog.js';
-import { nativeActionHost } from '../execution/ActionExecution.js';
+import { BodyMap } from '../execution/motorHosts.js';
 import { densestGroup, HuntTally, MOVE_BELOW, MOVE_MAX_M, PICK_DY_MAX, pickable, STARE_RANGE_MAX } from './huntEndermanStare.js';
 import type { HuntThreat } from './huntDanger.js';
 import { setHuntWalking } from './huntWalking.js';
@@ -55,17 +55,16 @@ export function moveTarget(bot: any, range: number, skip: (e: any) => boolean = 
  * No coordinates are told anywhere: the mark is a place and a time only.
  */
 export const GROUP_FORGET_MS = 120_000, GROUP_NEAR_M = 24;
-const failedGroups = new WeakMap<object, Array<{ x: number; z: number; until: number; dimension: string }>>();
+const failedGroups = new BodyMap<Array<{ x: number; z: number; until: number; dimension: string }>>();
 const dimensionOf = (bot: any): string => String(bot?.game?.dimension ?? '');
 export function markGroupFailed(bot: any, group: { x: number; z: number }, now = Date.now()): void {
-  const host = nativeActionHost(bot);
-  const marks = (failedGroups.get(host) ?? []).filter(m => m.until > now);
+  const marks = (failedGroups.get(bot) ?? []).filter(m => m.until > now);
   marks.push({ x: group.x, z: group.z, until: now + GROUP_FORGET_MS, dimension: dimensionOf(bot) });
-  failedGroups.set(host, marks);
+  failedGroups.set(bot, marks);
 }
 /** Whether an enderman stands within GROUP_NEAR_M of a group that failed and has not been forgotten yet. */
 export function inFailedGroup(bot: any, entity: { position: { x: number; z: number } }, now = Date.now()): boolean {
-  const marks = failedGroups.get(nativeActionHost(bot));
+  const marks = failedGroups.get(bot);
   return !!marks?.some(m => m.until > now && m.dimension === dimensionOf(bot) && Math.hypot(entity.position.x - m.x, entity.position.z - m.z) <= GROUP_NEAR_M);
 }
 
