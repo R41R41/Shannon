@@ -1248,6 +1248,8 @@ async function fightOnce(ctx: StepContext, args: FightArgs): Promise<StepOutcome
     if (!turned || reflexHeld(bot) || !bot.entities?.[other.id] || !endermanStrikePoint(bodyReader(bot), bot.entity.position, other.position, ENDERMAN_ANGRY_STRIKE_HEIGHTS)) return false;
     blows++; swings.push(Date.now()); backBlows++; backLast = other.id;
     backNote = `手の相手ではない #${backLast} に打たれたので打ち返した ${backBlows} 回`;
+    // In the body's log as well: a hunt's line carries the counts of its last hand only, so the blows back of an earlier hand would not be told.
+    log.info(`⚔️ fight: 手の相手ではない #${other.id} に打たれたので打ち返した（${backBlows} 回目・${r1(other.position.distanceTo(bot.entity.position))}m・体力 ${r1(Number(bot.health ?? 20))}）`);
     // B3: told before the swing (the death can come within the 60 ms of a sprinting blow), so that the pearls of this kill are remembered as those of a reflex's kill are.
     await sweepWithout(bot as never, roofBlowNeedsNoSweep(other), () => { noteBodyStruck(bot, other); bot.attack(other); });
     return true;

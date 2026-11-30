@@ -167,12 +167,12 @@ describe('A1 (last part): a hand that gave up on its enderman as "did not arrive
   // enderman's 40 hp is the odds' business of the reflexes only (the hand's blow asks no odds). Before the fix nothing struck it: the running hand holds meleeTick (floorReflexes 4713, 4750) and
   // engageTick (3989) off, and the hand's own blows go only at its target (fight.ts: `strikePoint(live)` of the target).
   const other = (bot: any, id: number, at: Vec3, name = 'enderman') => { bot.entities[id] = { id, name, position: at, isValid: true, height: name === 'enderman' ? 2.9 : 1.95, width: 0.6, metadata: [0, null, true, false] }; };
-  const inHand = async (bot: any, act: () => void, afterMs = 2_000) => {
+  const inHand = async (bot: any, act: () => void, afterMs = 1_500, beforeMs = 3_000, seconds = 40) => {
     const attacks: number[] = [];
     bot.attack = (e: any) => { attacks.push(e.id); };
-    const running = fight(ctx(bot) as any, { target: 'enderman', seconds: 40, pearls: 2 } as any);
-    // 3 s: the hand is still on #7. At 8 s (ANGRY_STUCK_MS) it ends as "did not come" and the hunt may take #8 as its own, whose blows cannot be told from the blow back.
-    await vi.advanceTimersByTimeAsync(3_000);
+    const running = fight(ctx(bot) as any, { target: 'enderman', seconds, pearls: 2 } as any);
+    // All of it before 5 s: then the hand gives #7 up (its legs cannot be struck from here, BLIND_MS) and the hunt takes #8 as its own, whose blows cannot be told from the blows back.
+    await vi.advanceTimersByTimeAsync(beforeMs);
     attacks.length = 0;
     act();
     await vi.advanceTimersByTimeAsync(afterMs);
@@ -183,8 +183,13 @@ describe('A1 (last part): a hand that gave up on its enderman as "did not arrive
   };
   it('E1: another enderman 2.5 m off struck the body: the hand strikes it within 2 s (before the fix: no blow at it at all)', async () => {
     const { bot, hit } = pit(64);
-    const { seen, out } = await inHand(bot, () => { other(bot, 8, new Vec3(0.5, 64, 3.0)); hit(8); });
+    const { seen } = await inHand(bot, () => { other(bot, 8, new Vec3(0.5, 64, 3.0)); hit(8); });
     expect(seen).toContain(8);
+  });
+  it('E1b: a hand that ends on its own enderman (4 s) tells its blows back in its line', async () => {
+    const { bot, hit } = pit(64);
+    const { seen, out } = await inHand(bot, () => { other(bot, 8, new Vec3(0.5, 64, 3.0)); hit(8); }, 1_500, 2_000, 4);
+    expect(seen, out.text).toContain(8);
     expect(out.text, out.text).toMatch(/#8 に打たれたので打ち返した \d+ 回/u);
   });
   it('E3: the hand\'s own target struck the body: the hand strikes as before and the line has no word of another', async () => {
@@ -201,11 +206,11 @@ describe('A1 (last part): a hand that gave up on its enderman as "did not arrive
   });
   it('E4b: its blow is more than 3 s old when it comes within a blow (not "lately"): not struck', async () => {
     const { bot, hit } = pit(64);
-    // It strikes from 10 m off (no blow of the hand reaches it there) and stands 2.5 m off 3.5 s later, before the hand on #7 ends (8 s).
+    // At 0.5 s it strikes from 10 m off (no blow of the hand reaches it there); 3.2 s later it stands 2.5 m off; looked at until 4.7 s, before the hand gives #7 up (5 s).
     const { seen } = await inHand(bot, () => {
       other(bot, 8, new Vec3(0.5, 64, 10)); hit(8);
-      setTimeout(() => { if (bot.entities[8]) bot.entities[8].position = new Vec3(0.5, 64, 3.0); }, 3_500);
-    }, 4_500);
+      setTimeout(() => { if (bot.entities[8]) bot.entities[8].position = new Vec3(0.5, 64, 3.0); }, 3_200);
+    }, 4_200, 500);
     expect(seen).not.toContain(8);
   });
   it('E6: a creature of another kind struck the body: the hand does not strike it (the old break-in rule is the floor\'s)', async () => {
@@ -226,7 +231,7 @@ describe('A1 (last part): a hand that gave up on its enderman as "did not arrive
     const running = fight(ctx(bot) as any, { target: 'enderman', seconds: 40, pearls: 2 } as any);
     await vi.advanceTimersByTimeAsync(3_000);
     other(bot, 8, new Vec3(0.5, 64, 3.0)); hit(8);
-    await vi.advanceTimersByTimeAsync(2_000);
+    await vi.advanceTimersByTimeAsync(1_500);
     expect(attacks).toContain(8);
     const dead = bot.entities[8];
     delete bot.entities[8];
