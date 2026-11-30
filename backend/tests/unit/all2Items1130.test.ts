@@ -145,6 +145,7 @@ describe('item 3: already_mined says when the pack holds less than was asked', (
     const g = scene();
     const first = await mine(stepContext(g.bot), { block: 'oak_log', at: [cell(20, 64, 20)], count: 1, collect: false });
     expect(first.ok, first.text).toBe(true);
+    g.take('oak_log', 99);   // the practice ground puts a dug block's drop in the pack: the case is a drop that was lost (burnt, in the void)
     const short = await mine(stepContext(g.bot), { block: 'oak_log', at: [cell(20, 64, 20)], count: 1 });
     expect(short).toMatchObject({ ok: true, goal: 'partial', code: 'already_mined_short', progress: { unit: 'item', done: 0, left: 1 } });
     expect(short.text).toContain('1 個足りない');
@@ -219,7 +220,7 @@ describe('item 8: a blow through a wall is said, nothing is refused', () => {
     const bot = body(true);
     const out = await run(bot, 3);
     expect(bot.attack).toHaveBeenCalled();
-    expect(out.reason).toBe('time_up');
+    expect(out.ok).toBe(true);   // a fixed number of seconds: it ends by the clock, with the ordinary line
     expect(out.text).toContain('壁があって届いていない');
     expect(out.text).toMatch(/間に stone \(2,6[45],0\)/u);
     expect(out.text.match(/壁があって届いていない/gu)).toHaveLength(1);

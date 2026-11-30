@@ -138,7 +138,8 @@ describe('mine on the practice ground', () => {
     const full = await mine(stepContext(packed.bot), { block: 'iron_ore', at: [cell(11, 64, 8)], count: 2 });
     expect(full.ok).toBe(false);
     expect(full.reason).toBe('full');
-    expect(packed.dugLog).toHaveLength(0);
+    // all2: the room is tried first (packRoom's own pit is a dig of its own); the ore is still not dug.
+    expect((packed.dugLog as any[]).filter(entry => entry.x === 11 && entry.y === 64 && entry.z === 8)).toHaveLength(0);
   }, 30_000);
 
   it('3a. nothing of the kind within two cells: the same kind within eight starts the hand; a cell an earlier hand dug is already mined; an untouched air cell stays no_block', async () => {
