@@ -37,11 +37,21 @@ describe('run 45, hold 1: a place in the air of a cave', () => {
     expect(floorlessAt(sim.bot, { x: 0, y: 50, z: 0 }, { names: new Set(['stone']) }, true)).toBeNull();
     const nearLedge = floorlessAt(sim.bot, { x: 5, y: 48, z: 0 }, { names: new Set() }, false)!;
     expect(nearLedge).toContain('近くの立てる所 (6,47,0)');
-    const started = Date.now();
+    // 11/30: such a place is moved, before any search, to the nearest cell one stands in within 12 of it (here the ledge), and the line says so.
     const args: GoArgs = { goals: [{ x: 0, y: 50, z: 0 }], canDig: ['stone'], maxDig: 80, seconds: 120 };
     const outcome = await drive(sim, go(ctxOf(sim), args));
+    expect(outcome.ok).toBe(true);
+    expect(outcome.text).toContain('(0,50,0)→(6,47,0)（宙）');
+  });
+
+  it('still says no_floor at once, with nothing dug, when no cell within 12 of a place in the air is one to stand in (11/30)', async () => {
+    // The same cave, its floor 20 further down: 20 under the place, and the surface 24 over it.
+    const deep: Ground = (x, y, z) => (Math.abs(x) <= 6 && Math.abs(z) <= 6 && y >= 20 && y < 60 ? 'air' : cave(x, y, z));
+    const sim = makeSim(deep, { start: [0.5, FLOOR, 0.5], items: [{ name: 'stone_pickaxe', count: 1 }] });
+    const started = Date.now();
+    const outcome = await drive(sim, go(ctxOf(sim), { goals: [{ x: 0, y: 40, z: 0 }], canDig: ['stone'], maxDig: 80, seconds: 120 }));
     expect(outcome.ok).toBe(false);
-    expect(outcome.text).toMatch(/^go 止まった no_floor: 行き先 \(0,50,0\) は宙/u);
+    expect(outcome.text).toMatch(/^go 止まった no_floor: 行き先 \(0,40,0\) は宙/u);
     expect(Date.now() - started).toBeLessThan(1000);
     expect(sim.bot.dugBlocks).toEqual([]);
   });
