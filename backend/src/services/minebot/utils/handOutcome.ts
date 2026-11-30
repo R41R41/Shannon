@@ -13,7 +13,7 @@ export function finishedVerdict(outcome: StepOutcome, motorOps: number): HandVer
   const code = outcome.code ?? outcome.reason;
   const base = { end: 'finished' as const, ...(code ? { code } : {}), ...(outcome.progress ? { progress: outcome.progress } : {}) };
   if (outcome.goal === 'unknown') return { goal: 'unknown', ...base };
-  if (outcome.ok) return { goal: outcome.goal === 'already' ? 'already' : 'done', ...base, };
+  if (outcome.ok) return { goal: outcome.goal === 'already' ? 'already' : outcome.goal === 'partial' ? 'partial' : 'done', ...base, };
   if ((outcome.progress?.done ?? 0) > 0) return { goal: 'partial', ...base };
   return { goal: motorOps > 0 ? 'failed' : 'not_started', ...base };
 }

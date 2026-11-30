@@ -15,7 +15,8 @@ function itemsSince(bot: any, baseline: ReadonlySet<number>, near: Vec3, radius:
 import { nativeActionHost } from '../execution/ActionExecution.js';
 import { reflexHeld } from './floorReflexes.js';
 import { isHostileEntity } from './hostileMobHints.js';
-import { dropDangerWhy } from '../execution/dropDanger.js';
+import { dropDangerWhy, rememberLeftDrops } from '../execution/dropDanger.js';
+import { dropsOf } from './primitives/dropWatch.js';
 import { PLACE_REPLACEABLE, place } from './primitives/place.js';
 import { removeRoofSupport } from './huntEndermanSupport.js';
 import { dig } from './primitives/dig.js';
@@ -193,11 +194,13 @@ export function angryNear(bot: any, exceptId: number | null = null): number {
     && e.position.distanceTo(me) <= PICKUP_THREAT_M
     && ((e.name === 'enderman' && endermanAngry(bot.registry, e)) || (e.name !== 'enderman' && e.type !== 'player' && isHostileEntity(e, bot)))).length;
 }
-/** Whether the walk out for drops must stop now: health under PICKUP_HP, health lost since `hp0`, or two or more angry about. */
+/**
+ * Whether the walk out for drops must stop now: health under the hunt's own line (PICKUP_HP, or the retreatHp the head gave), two or more angry about, or the pickup rule of
+ * execution/dropDanger (health at the flee's line, enemies that cannot be beaten). A point of health lost no longer ends it alone (all2, the owner's rule: a pearl is not let go for that).
+ */
 export function pickupUnsafe(bot: any, hp0: number, exceptId: number | null = null, limit = PICKUP_HP): string | null {
   const hp = Number(bot.health ?? 20);
   if (hp < limit) return `体力 ${hp.toFixed(1)} が ${limit} 未満`;
-  if (hp < hp0 - 0.01) return `打たれた（体力 ${hp0.toFixed(1)}→${hp.toFixed(1)}）`;
   if (angryNear(bot, exceptId) >= 2) return `${PICKUP_THREAT_M}m 内に怒った敵が 2 体以上`;
   // The pickup's own reading of the enemies about (execution/dropDanger: two near, or one near at low health), the one the planner's pickup walk uses too.
   const near = dropDangerWhy(bot, hp0);
@@ -1083,6 +1086,7 @@ export class EndermanCamp {
       && Math.max(Math.abs(Math.floor(p.x) - c.x), Math.abs(Math.floor(p.z) - c.z)) <= 2;
     const clamp = (v: number) => Math.max(-1, Math.min(1, v));
     let skipped = '', hp0 = Number(bot.health ?? 20), cutWhy = '', cutAt: Cell | null = null;
+    const stillLying = () => drops.filter(one => bot.entities?.[one.id]);
     for (const drop of drops.slice(0, 3)) {
       if (!bot.entities?.[drop.id]) continue;
       if (Date.now() + 1_500 >= until) { why = '拾う時間が尽きた'; break; }
@@ -1116,7 +1120,10 @@ export class EndermanCamp {
     why ||= skipped;
     if (cutWhy && cutAt) {
       // Back under the roof, the place kept (told, and walked to when it is quiet).
-      why = `落とし物へ歩く途中で止めた（${cutWhy}）。落とし物の場所 ${cellText(cutAt)} を覚えた`;
+      // What was left is told with its name and place (the head fetches it when it is quiet), and kept on the body (leftDropsOf).
+      const left = dropsOf(stillLying());
+      if (left.length) { try { rememberLeftDrops(bot, cutWhy, left); } catch { /* the words below still say it */ } }
+      why = `落とし物へ歩く途中で止めた（${cutWhy}）。拾わずに残した物と場所: ${(left.length ? left.map(one => `${one.name ?? '落とし物'} (${one.x},${one.y},${one.z})`) : [cellText(cutAt)]).join('、')}。覚えておいた`;
       rememberedDrops.set(nativeActionHost(bot), { at: cutAt, roof: { ...this.cell }, until: Date.now() + 120_000 });
     }
     const n = picked();

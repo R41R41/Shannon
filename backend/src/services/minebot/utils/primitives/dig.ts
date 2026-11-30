@@ -261,6 +261,7 @@ async function digCells(ctx: StepContext, args: DigArgs, tally: DigTally): Promi
   /** The drop's guard (run 8): blocks laid, cells not dug for a drop that would burn, and water put on top not yet taken back. */
   let guardPlaced = 0;
   const refusedBurn: string[] = [];
+  let dangerPick: StepOutcome | null = null;
   const pouredCells = tally.poured;
   for (let index = 0; index < queue.length; index++) {
     const cell = queue[index];
@@ -486,10 +487,13 @@ async function digCells(ctx: StepContext, args: DigArgs, tally: DigTally): Promi
     const wanted = near.filter(entity => { let stack: { name?: string } | null = null; try { stack = entity.getDroppedItem?.() ?? null; } catch { stack = null; } return !(stack?.name === 'netherrack' && inventoryCount(bot, 'netherrack') >= NETHERRACK_PACK_CAP); });
     if (wanted.length) {
       const picked = await pickup(ctx, { ids: wanted.map(entity => entity.id), canDig: [] });
-      done.push(picked.text);
+      // 11/30: the pick-up let the drops go (enemies that cannot be beaten, or health at the flee's line): the hand ends with that said first (the line is cut from the back), and the reflexes have the body.
+      if (!picked.ok && picked.reason === 'danger') dangerPick = picked;
+      else done.push(picked.text);
     } else if (plantWords.length) done.push(fellCells.length ? '落ちた物は見つからなかった（探す範囲の外に散ったかもしれない。周りを見て落ちた物を pickup する）' : '落ちた物は無かった（草や花は壊しても何も落とさないことが多い）');
   }
   for (const water of pouredCells.splice(0)) await takeWaterBack(ctx, water);
+  if (dangerPick) return { ...dangerPick, text: `${dangerPick.text}${done.length ? `（ここまで: ${done.join('、')}）` : ''}` };
   if (refusedBurn.length) {
     // Nothing dug: the stop says why (the obsidian hand does not stand elsewhere for it: the lava is under the block wherever the body stands).
     if (!dugCells.length) return result(stopped(bot, 'drop_would_burn', refusedBurn.join('、'), cells[cells.length - 1]));

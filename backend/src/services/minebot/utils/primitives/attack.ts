@@ -188,6 +188,10 @@ export async function attack(ctx: StepContext, args: AttackArgs): Promise<StepOu
   // A blow that lands is progress too: a target knocked back past the reach by each hit (a wither skeleton, 3.1m) is still being fought, not out of reach.
   let lastSwing = 0, best = Infinity, bestAt = Date.now(), hurtSeen = 0;
   let swimming = false;
+  /** 11/30 (the blaze hit through a wall for about 90 s): blows swung one after the other with a solid block on the line to the target (within reach, not in sight). Said in the result from the second one; nothing is refused or stopped for it. */
+  let wallSwings = 0, wallBlock: { name: string; at: { x: number; y: number; z: number } } | null = null;
+  const wallWords = (): string => wallSwings >= 2 && wallBlock
+    ? `。壁があって届いていない（間に ${wallBlock.name} (${wallBlock.at.x},${wallBlock.at.y},${wallBlock.at.z})。壁越しに続けて ${wallSwings} 回振って当たらなかった。壁の 1 マスを dig で開けるか、立つ場所を変える）` : '';
   try {
     for (;;) {
       const live = bot.entities?.[target.id];
@@ -217,6 +221,10 @@ export async function attack(ctx: StepContext, args: AttackArgs): Promise<StepOu
       }
       if (distance <= REACH && Date.now() - lastSwing >= cooldownMs(bot.heldItem?.name)) {
         try { await bot.lookAt(live.position.offset(0, (live.height ?? 1.8) * 0.6, 0), true); } catch { /* looked */ }
+        try {
+          const sight = creatureSight(bot, live);
+          if (!sight.visible && sight.between[0]) { wallSwings++; wallBlock = { name: sight.between[0].name, at: sight.between[0].at }; } else wallSwings = 0;
+        } catch { wallSwings = 0; }
         await strikeSweepFree(ctx, live);
         blows++; lastSwing = Date.now();
       }
@@ -253,10 +261,10 @@ export async function attack(ctx: StepContext, args: AttackArgs): Promise<StepOu
   }
   if (!live) {
     return { ok: false, goal: 'unknown', reason: 'target_lost', code: 'target_lost', progress: landed(),
-      text: `${label} が見えなくなった（死ぬのは見ていない。倒れたか、離れて消えたかは分からない。${blows}回振って ${hurt}回当たった、${seconds}秒）` };
+      text: `${label} が見えなくなった（死ぬのは見ていない。倒れたか、離れて消えたかは分からない。${blows}回振って ${hurt}回当たった、${seconds}秒）${wallWords()}` };
   }
-  if (untilDead) return { ...stopped(bot, 'time_up', `${label} は${Math.round(limitMs / 1000)}秒で倒れなかった（${blows}回振って ${hurt}回当たった${health !== null ? `、残り体力 ${health}` : ''}）`), progress: landed() };
-  return { ok: true, text: `${label} を ${seconds}秒攻撃した（${blows}回振って ${hurt}回当たった${health !== null ? `、残り体力 ${health}` : ''}）${tookUp}`, progress: landed() };
+  if (untilDead) return { ...stopped(bot, 'time_up', `${label} は${Math.round(limitMs / 1000)}秒で倒れなかった（${blows}回振って ${hurt}回当たった${health !== null ? `、残り体力 ${health}` : ''}）${wallWords()}`), progress: landed() };
+  return { ok: true, text: `${label} を ${seconds}秒攻撃した（${blows}回振って ${hurt}回当たった${health !== null ? `、残り体力 ${health}` : ''}）${tookUp}${wallWords()}`, progress: landed() };
 }
 
 /**
@@ -327,7 +335,7 @@ export async function attackBlazes(ctx: StepContext, args: { seconds?: number })
       killed++;
       const rod = /。ロッドが[^。]*/u.exec(result.text ?? '')?.[0];
       if (rod) rods.push(rod.replace(/^。/u, ''));
-    } else skipped.set(next.id, `${(result as { reason?: string }).reason ?? result.code ?? 'stopped'}`);
+    } else skipped.set(next.id, `${(result as { reason?: string }).reason ?? result.code ?? 'stopped'}${/壁があって届いていない/u.test(result.text ?? '') ? '・壁があって届いていない' : ''}`);
   }
   const seconds = Math.round((Date.now() - started) / 1000);
   const left = skipped.size ? `。届かず離れた blaze ${[...skipped.entries()].map(([id, why]) => `#${id}（${why}）`).join('・')}${last && !last.ok ? `。最後の止まり: ${(last.text ?? '').slice(0, 120)}` : ''}` : '';

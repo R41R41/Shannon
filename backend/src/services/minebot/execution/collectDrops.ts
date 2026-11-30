@@ -3,7 +3,9 @@ import { Vec3 } from 'vec3';
 import type { CustomBot } from '../types/CustomBot.js';
 import { gotoSafe } from '../utils/gotoSafe.js';
 import { isSelfDropped } from '../utils/selfDropped.js';
-import { assertActionActive, reportActionProgress } from './ActionExecution.js';
+import { actionSignal, assertActionActive, reportActionProgress } from './ActionExecution.js';
+import { facingOfYaw, feetCell } from '../utils/localMap.js';
+import { freeSlots } from '../utils/primitives/common.js';
 import { waitForObservation, type ObservationSource } from './observedWait.js';
 import { dropDangerWhy, rememberLeftDrops, roofedAt } from './dropDanger.js';
 
@@ -102,6 +104,23 @@ export async function collectDrops(bot: CustomBot, options: {
   // the reflexes then have the body, and the drops left are kept (leftDropsOf) for after.
   const startHealth = Number(bot.health ?? 20), startAt = bot.entity?.position?.clone?.() ?? null, roofedStart = startAt ? roofedAt(bot, startAt) : false;
   let danger = null as string | null;
+  // 11/30 (stock): a drop worth keeping (a rod, a pearl, a skull) with no room for it: the body throws one slot's worth of what it can spare (packRoom), once, and takes it.
+  let roomTried = false;
+  const hasRoom = (name: string): boolean => {
+    if (freeSlots(bot) > 0) return true;
+    return ((bot.inventory?.items?.() ?? []) as any[]).some(held => held.name === name && held.count < Number(held.stackSize ?? bot.registry?.itemsByName?.[name]?.stackSize ?? 64));
+  };
+  const makeRoomOnce = async (name: string): Promise<void> => {
+    roomTried = true;
+    try {
+      const { isLowValue, makeRoomFor } = await import('../utils/primitives/packRoom.js');
+      if (isLowValue(name)) return;
+      const feet = feetCell(bot as never) ?? { x: Math.floor(bot.entity.position.x), y: Math.floor(bot.entity.position.y), z: Math.floor(bot.entity.position.z) };
+      const ctx = { bot, stop: actionSignal(bot) ?? new AbortController().signal, deadline: Math.min(deadline, Date.now() + 12_000), facing: facingOfYaw(Number(bot.entity.yaw ?? 0)), base: feet };
+      const made = await makeRoomFor(ctx as never, name, 1);
+      if (made.text) reportActionProgress(bot, 'pickup', { room: made.text });
+    } catch (error) { if (/Action interrupted/u.test(String((error as Error)?.message))) throw error; /* the pickup goes on without the room */ }
+  };
   const watch = setInterval(() => {
     if (danger) return;
     danger = dropDangerWhy(bot, startHealth);
@@ -116,6 +135,7 @@ export async function collectDrops(bot: CustomBot, options: {
     if (!item) break;
     const name = droppedItemName(bot, item);
     if (name) observedLoot.add(name);
+    if (name && !roomTried && !hasRoom(name)) await makeRoomOnce(name);
     reportActionProgress(bot, 'pickup', { item: droppedItemName(bot, item), entityId: item.id,
       target: item.position.toArray(), pass, policy });
     const beforePass = inventoryCounts(bot);

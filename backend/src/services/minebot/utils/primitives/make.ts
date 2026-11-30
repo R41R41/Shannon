@@ -11,6 +11,7 @@ import { resolveWoodName, syncPack } from './craftSync.js';
 import { woodNear } from '../treeSearch.js';
 import { takeFromFurnaces, ingotCounts } from './makeFurnace.js';
 import { heldCount, wornCount } from './wornArmour.js';
+import { BodyMap } from '../../execution/motorHosts.js';
 
 /**
  * make: one item, and the parts it is made of, in a chain of crafts (hands-contract.md 4). The planner says what and how many; the body
@@ -145,12 +146,15 @@ export function makeNeedsTable(bot: any, input: MakeArgs): boolean {
   } catch { return false; }
 }
 
-const lastMissing = new WeakMap<object, { key: string; times: number }>();
+/** Keyed by the native body (each act reads it through a new motor port, and a record on the port is gone with it); a repeat count is forgotten after MISSING_KEEP_MS. */
+const lastMissing = new BodyMap<{ key: string; times: number; at: number }>();
+const MISSING_KEEP_MS = 600_000;
 /**
  * Run 8: a make that stops for want of materials said only what was short; the body then stood at the same table and tried again, with the iron in a furnace that was not done.
  * The furnaces the body knows of (what is in them, the seconds to the batch), the way to a table, and from the second stop at the same place for the same reason, what to do instead.
+ * `between`: a sentence that goes after the furnaces and the table and before the repeat advice (the ingot counts: the furnace's seconds are what the head acts on first, and the line is cut from the back).
  */
-export function missingContext(bot: any, lacking: string): string {
+export function missingContext(bot: any, lacking: string, between = ''): string {
   const feet = feetCell(bot);
   const parts: string[] = [];
   const now = Date.now();
@@ -166,8 +170,9 @@ export function missingContext(bot: any, lacking: string): string {
   if (table && feet) parts.push(`作業台 ${cellText(table)} まで ${Math.round(Math.hypot(table.x - feet.x, table.y - feet.y, table.z - feet.z))}m`);
   const key = `${feet ? `${feet.x},${feet.y},${feet.z}` : '-'}|${lacking}`;
   const previous = lastMissing.get(bot);
-  const times = previous && previous.key === key ? previous.times + 1 : 1;
-  lastMissing.set(bot, { key, times });
+  const times = previous && previous.key === key && now - previous.at < MISSING_KEEP_MS ? previous.times + 1 : 1;
+  lastMissing.set(bot, { key, times, at: now });
+  if (between) parts.push(between);
   if (times >= 2) parts.push(eta > 0 ? `同じ所・同じ理由の ${times} 回目: かまどの出来上がり（約${eta}秒後）まで別の作業を進めてから、もう一度` : `同じ所・同じ理由の ${times} 回目: 材料を先に集める（同じ make を重ねても足りないまま）`);
   return parts.length ? `。${parts.join('。')}` : '';
 }
@@ -210,8 +215,8 @@ async function makeItem(ctx: StepContext, args: MakeArgs): Promise<StepOutcome> 
   if (!plan.ok) {
     const lacking = [...state.short.entries()].map(([part, n]) => `${part}×${n}`);
     const held = stacksOut(new Map([...stock.entries()].filter(([, n]) => n > 0).slice(0, 8)));
-    // The hand's line is cut from the back at 160 (actReport.stoppedLine): what the head can act on (the furnaces' seconds, the table, the repeat) goes right after what is short, the long account of what is held after it.
-    return fail(bot, 'missing', `${furnaceWords ? `${furnaceWords}が、まだ足りない。` : ''}${lacking.join('・') || '?'}${ingotCounts(bot, state.short)}${missingContext(bot, lacking.join('・'))}（作る物 ${name}×${count} と途中の物の分。何も作っていない${held.length ? `。持っている ${held.join(' ')}` : ''}）${woodShortWords(bot, state.short)}`);
+    // The hand's line is cut from the back (actReport.stoppedLine: 240, 340 with a root cause): what the head can act on goes right after what is short, in this order: the furnaces' seconds and the table, the count of the ingots, the repeat advice, then the long account of what is held.
+    return fail(bot, 'missing', `${furnaceWords ? `${furnaceWords}が、まだ足りない。` : ''}${lacking.join('・') || '?'}${missingContext(bot, lacking.join('・'), ingotCounts(bot, state.short).replace(/^。/u, ''))}（作る物 ${name}×${count} と途中の物の分。何も作っていない${held.length ? `。持っている ${held.join(' ')}` : ''}）${woodShortWords(bot, state.short)}`);
   }
   // Room in the pack for what comes of it: a pack with no free slot takes the item only into a stack it already has.
   if (freeSlots(bot) === 0) {

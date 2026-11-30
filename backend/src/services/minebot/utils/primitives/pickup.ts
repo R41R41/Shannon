@@ -9,6 +9,7 @@ import { magmaAtFootprint } from '../magmaFootprint.js';
 // go -> dig -> pickup -> go: a cycle that is only called into, never read when the modules load.
 import { go } from './go.js';
 import { isLowValue, makeRoomFor } from './packRoom.js';
+import { leaveDrops, startDropWatch } from './dropWatch.js';
 
 const { goals } = pathfinder;
 
@@ -269,8 +270,12 @@ export async function pickup(ctx: StepContext, args: PickupArgs): Promise<StepOu
     return roomFor(bot, name);
   };
   const notes: WayNotes = { opened: [], leaves: 0 };
+  // 11/30: the walk is watched every 100 ms (execution/dropDanger: the health at the flee's line, or enemies that cannot be beaten): the walk ends, the reflexes have the body, and what was left is told.
+  const watch = startDropWatch(bot);
+  const cut = (): boolean => watch.why() !== null;
   try {
     for (const entity of targets.slice(0, 16)) {
+      if (cut()) break;
       if (!bot.entities?.[entity.id]) continue;
       const name = droppedName(bot, entity);
       // A full pack still takes what stacks onto a stack it holds (pearls 5/16, rods 3/64); a drop it has no room for is passed by, and the ones behind it are still looked at.
@@ -278,7 +283,7 @@ export async function pickup(ctx: StepContext, args: PickupArgs): Promise<StepOu
       const where = () => ({ x: entity.position.x, y: entity.position.y, z: entity.position.z });
       // A drop just thrown out is still in the air (the last drop of a mine: it showed beside the body and bounced 1.3-2 m off while the hand
       // waited for it where it first showed, 1 run in 4 of the hands check): it is let come to rest before the hand decides to walk or wait.
-      for (let still = 0, until = Date.now() + SETTLE_MS, last = where(); Date.now() < until && still < 2 && bot.entities?.[entity.id];) {
+      for (let still = 0, until = Date.now() + SETTLE_MS, last = where(); Date.now() < until && still < 2 && bot.entities?.[entity.id] && !cut();) {
         await wait(ctx, 100);
         const now = where();
         still = Math.hypot(now.x - last.x, now.y - last.y, now.z - last.z) < 0.03 ? still + 1 : 0;
@@ -287,7 +292,7 @@ export async function pickup(ctx: StepContext, args: PickupArgs): Promise<StepOu
       if (!bot.entities?.[entity.id]) continue; // taken while it fell
       let unreachable = false;
       // Walked to where it lies and waited for it; once more where it lies then, if it rolled on meanwhile.
-      for (let attempt = 0; attempt < 2 && bot.entities?.[entity.id] && !unreachable && (attempt === 0 || roomFor(bot, name)); attempt++) {
+      for (let attempt = 0; attempt < 2 && bot.entities?.[entity.id] && !unreachable && !cut() && (attempt === 0 || roomFor(bot, name)); attempt++) {
         // Issue 3: a drop a hand's breadth outside the box is taken by a step inside the body's own cells before any walk is drawn (the walk will not enter a low cell).
         if (!withinTake(bot.entity.position, where()) && !(await nudgeToward(ctx, where))) {
           // Run 47 (hold 1): a drop whose coordinates lie inside a block (a wall's, the top of a fence: it clips into the shape) cannot be stood in; the body goes where its box takes it from.
@@ -298,6 +303,7 @@ export async function pickup(ctx: StepContext, args: PickupArgs): Promise<StepOu
           const goal = new goals.GoalNear(entity.position.x, entity.position.y, entity.position.z,
             inBlock || onMagma ? Math.max(0.5, TAKE_ACROSS - 0.15) : 0.5);
           const gone = await goWith(ctx, goal, Math.min(10_000, Math.max(500, ctx.deadline - Date.now())), notes);
+          if (cut()) { letGo(bot); unreachable = true; break; }   // the watch took the goal away: not a drop that could not be reached
           if (gone.magma) { missed.push(`${name}（足幅が ${cellText(gone.magma)} の magma_block に掛かるため移動を止めた）`); unreachable = true; break; }
           if (!bot.entities?.[entity.id]) break; // taken on the way
           if (gone.timedOut || gone.stuck || gone.error || !gone.reached) {
@@ -314,6 +320,7 @@ export async function pickup(ctx: StepContext, args: PickupArgs): Promise<StepOu
                 dig = await digToDrop(ctx, args, item, ledger);
                 try { navigator?.setMovements(walkMovements(bot, true)); } catch { /* the walk's movements come back with the next hand */ }
                 if (!bot.entities?.[entity.id]) break; // taken on arrival
+                if (cut()) { unreachable = true; break; }
               }
               const now = where();
               // The dig brought it into the box: it falls through to the wait below (as a drop the walk reached does), not to a miss.
@@ -324,9 +331,10 @@ export async function pickup(ctx: StepContext, args: PickupArgs): Promise<StepOu
             }
           }
         }
-        for (const until = Date.now() + ITEM_WAIT_MS; Date.now() < until && bot.entities?.[entity.id];) await wait(ctx, 100);
+        for (const until = Date.now() + ITEM_WAIT_MS; Date.now() < until && bot.entities?.[entity.id] && !cut();) await wait(ctx, 100);
       }
       if (unreachable) continue;
+      if (cut()) break;
       if (bot.entities?.[entity.id]) {
         const item = where();
         // The stack filled on the way and the rest of the drop lies there: that is the reason, not the place.
@@ -334,7 +342,7 @@ export async function pickup(ctx: StepContext, args: PickupArgs): Promise<StepOu
         else missed.push(`${name}（${withinTake(bot.entity.position, item) ? `拾える所にあるのに ${ITEM_WAIT_MS / 1000} 秒で入らなかった。` : ''}${itemFacts(bot, item)}）`);
       }
     }
-  } finally { try { if (previous) navigator.setMovements(previous); } catch { /* kept */ } }
+  } finally { watch.stop(); try { if (previous) navigator.setMovements(previous); } catch { /* kept */ } }
   const gained: string[] = [];
   let gotCount = 0;
   const after = new Map<string, number>();
@@ -343,6 +351,14 @@ export async function pickup(ctx: StepContext, args: PickupArgs): Promise<StepOu
   const dugAll = ledger.dug.length + ledger.unlisted;
   const dugWords = dugAll ? `${ledger.dug.slice(0, 4).map(one => `${cellText(one.at)} ${one.name}`).join('・')}${ledger.dug.length > 4 ? ` ほか${ledger.dug.length - 4}` : ''}${ledger.unlisted ? `${ledger.dug.length ? ' ほか' : ''}場所を挙げられない ${ledger.unlisted} マス` : ''} を ${dugAll} マス掘った` : '';
   const way = [wayWords(notes), dugWords].filter(Boolean).join('、');
+  // A last look: the blow may have landed in the last tenth of a second. What lies there still is told with its place, and the body is left to the reflexes (the hand ends here).
+  const dangerWhy = watch.why();
+  const leftOver = dangerWhy ? targets.filter(entity => bot.entities?.[entity.id]) : [];
+  if (dangerWhy && leftOver.length) {
+    const words = leaveDrops(bot, dangerWhy, leftOver);
+    const lines = `拾った: ${gained.join(' ') || 'なし'}${roomNotes.length ? `（${roomNotes.join('。')}）` : ''}。落とし物は拾わずに引いた。${words}`;
+    return { ...stopped(bot, 'danger', lines, feetCell(bot) ?? undefined), progress: { unit: 'item' as const, done: gotCount, left: null }, ...(dugAll ? { data: { dug: ledger.dug, dugCount: dugAll } } : {}) };
+  }
   const text = `拾った: ${gained.join(' ') || 'なし'}${roomNotes.length ? `（${roomNotes.join('。')}）` : ''}${missed.length ? `。拾えなかった: ${missed.join('、')}` : ''}${way ? `（途中で${way}）` : ''}`;
   const data = dugAll ? { dug: ledger.dug, dugCount: dugAll } : undefined;
   // Continue contracts (1): progress in items (the items the pack gained, counted from the pack; what was left lying is in the text).
