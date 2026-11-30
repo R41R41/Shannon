@@ -216,6 +216,45 @@ export interface GoWithOptions {
   stuckMs?: number; busy?: () => boolean; onRoute?: (route: any[], status: string) => void;
   /** Headway is a move along the ground (or a rise or fall that ends on the ground), not the jumping up and down of a body held by a wall. */
   onGround?: boolean;
+  /**
+   * Keep searching when a search that is not finished (status partial: one slice of 40 ms ran out) has found no step yet. mineflayer-pathfinder's goto ends without an error
+   * on any path_update whose path is empty, partial or not, and the goal is dropped with it: the search, which goes on a slice a tick, is thrown away (11/30, run 8a, fifth try:
+   * from a hollow the first 40 ms found no cell nearer than the feet, 265 times in 15 s). With this the goto is gotoSearching below: the same, but a partial answer with an
+   * empty path waits for the next slice; noPath, timeout, success and every other end are as they were. For the hunt's walk to a group only.
+   */
+  keepSearching?: boolean;
+}
+
+/**
+ * mineflayer-pathfinder's goto (lib/goto.js) with one difference: a path_update with an empty path and status partial does not end it. Ends as that one does otherwise: resolves
+ * when the goal is reached or on an empty path of any other status (the caller reads the goal itself), rejects NoPath / Timeout on a non-empty path with that status,
+ * GoalChanged when the goal is replaced, PathStopped when the path is stopped. `cancel` takes its listeners off (a walk that ended another way, a stop).
+ */
+export function gotoSearching(bot: any, goal: any): { done: Promise<void>; cancel: () => void } {
+  let cancel = () => { /* set below */ };
+  const done = new Promise<void>((resolve, reject) => {
+    const failure = (name: string, message: string) => Object.assign(new Error(message), { name });
+    const goalReached = () => finish();
+    const onUpdate = (results: any) => {
+      const path = Array.isArray(results?.path) ? results.path : [];
+      if (path.length === 0) { if (results?.status !== 'partial') finish(); }
+      else if (results?.status === 'noPath') finish(failure('NoPath', 'No path to the goal!'));
+      else if (results?.status === 'timeout') finish(failure('Timeout', 'Took to long to decide path to goal!'));
+    };
+    const goalChanged = (next: any) => { if (next !== goal) finish(failure('GoalChanged', 'The goal was changed before it could be completed!')); };
+    const stopped = () => finish(failure('PathStopped', 'Path was stopped before it could be completed! Thus, the desired goal was not reached.'));
+    let over = false;
+    const detach = () => {
+      bot.removeListener?.('goal_reached', goalReached); bot.removeListener?.('path_update', onUpdate);
+      bot.removeListener?.('goal_updated', goalChanged); bot.removeListener?.('path_stop', stopped);
+    };
+    // Settles on the next turn, as goto does, so the pathfinder has cleaned up when the caller goes on.
+    function finish(err?: Error) { if (over) return; over = true; detach(); setTimeout(() => (err ? reject(err) : resolve()), 0); }
+    cancel = () => { if (over) return; over = true; detach(); resolve(); };
+    bot.on?.('path_stop', stopped); bot.on?.('goal_reached', goalReached); bot.on?.('path_update', onUpdate); bot.on?.('goal_updated', goalChanged);
+    bot.pathfinder.setGoal(goal);
+  });
+  return { done, cancel: () => cancel() };
 }
 
 /**
@@ -243,9 +282,12 @@ export async function goWith(ctx: StepContext, goal: any, timeoutMs: number, not
   const sprint = watchGroundSprint(bot);
   let route: any[] = [];
   let search: SearchSaid | null = null;
+  /** The search is still going (partial) and has no step yet: the body does not move for that, and is not stuck for it (keepSearching only). */
+  let searching = false;
   const onRoute = (results: any) => {
     route = Array.isArray(results?.path) ? results.path : [];
     search = { status: String(results?.status ?? '?'), nodes: route.length };
+    searching = !!options.keepSearching && search.status === 'partial' && route.length === 0;
     try { options.onRoute?.(route, search.status); } catch { /* a look at the route never stops the walk */ }
     sprint.route(route);
   };
@@ -312,15 +354,17 @@ export async function goWith(ctx: StepContext, goal: any, timeoutMs: number, not
     // water, resets every 3.5 s, 107 s inside a 3 m box) always moves enough and is never stuck. Not leaving a 4 m circle for 10 s is (LOITER_M, LOITER_MS).
     if (options.busy?.() || now.distanceTo(anchor) >= LOITER_M) { anchor = now.clone(); anchorAt = Date.now(); }
     else if (!options.onGround && Date.now() - anchorAt >= LOITER_MS) { stuck = true; try { bot.pathfinder.stop(); bot.pathfinder.setGoal(null); } catch { /* stopped below */ } return; }
-    if (headway || options.busy?.()) { last = now.clone(); lastMoveAt = Date.now(); return; }
+    if (headway || options.busy?.() || searching) { last = now.clone(); lastMoveAt = Date.now(); return; }
     const stuckAfter = options.stuckMs ?? STUCK_MS;
     if (Date.now() - lastMoveAt >= (flowingAt(bot, feetCell(bot)) ? Math.min(stuckAfter, WET_STUCK_MS) : stuckAfter)) { stuck = true; try { bot.pathfinder.stop(); bot.pathfinder.setGoal(null); } catch { /* stopped below */ } }
   }, 150);
   let error: unknown = null, timedOut = false;
+  let goingOn: { done: Promise<void>; cancel: () => void } | null = null;
   try {
     checkMagma();
     if (!magma) {
-      const done = await guard(ctx, Promise.resolve(bot.pathfinder.goto(goal)), Math.max(500, timeoutMs));
+      goingOn = options.keepSearching ? gotoSearching(bot, goal) : null;
+      const done = await guard(ctx, goingOn ? goingOn.done : Promise.resolve(bot.pathfinder.goto(goal)), Math.max(500, timeoutMs));
       if (!done) timedOut = true;
       checkMagma();
     }
@@ -333,7 +377,7 @@ export async function goWith(ctx: StepContext, goal: any, timeoutMs: number, not
     // which digs): a pick-up that restored it dug a vein cell the mine hand was digging, a dig twice, found by a unit test that failed 1 in 2 under load.
     try { bot.pathfinder.setGoal(null); } catch { /* the walk's result stands */ }
   }
-  function detach() { bot.removeListener?.('path_update', onRoute); bot.removeListener?.('diggingCompleted', onDug); bot.removeListener?.('physicsTick', checkMagma); sprint.close(); }
+  function detach() { goingOn?.cancel(); bot.removeListener?.('path_update', onRoute); bot.removeListener?.('diggingCompleted', onDug); bot.removeListener?.('physicsTick', checkMagma); sprint.close(); }
   if (!crossed && portalWalks.has(bot) && dimensionOf(bot) !== dimension0) crossed = true;
   return { reached: !crossed && !magma && atGoal(bot, goal), timedOut: timedOut && !crossed, stuck: stuck && !crossed, error: crossed ? null : error, search, opens, crossed, ...(magma ? { magma } : {}) };
 }
