@@ -625,7 +625,7 @@ async function fightWatched(ctx: StepContext, args: FightArgs): Promise<StepOutc
   const visible = (entity: any) => eyesClear(bot, entity);
   const skipped = (entity: any) => !!stuckWhere(bot, entity) || huntSkipped(bot, entity.id);
   /** The group the hunt moves to: only when none whose eyes are in sight is left (one behind a hill is no one to stare at), or after failing at three in a row. */
-  const groupToMove = () => moveTarget(bot, range, skipped, visible, 1, forceMove);
+  const groupToMove = () => (walkedTrapped ? null : moveTarget(bot, range, skipped, visible, 1, forceMove));
   /** One to go for now: not tried yet, or tried and its eyes are in sight. */
   const nextInSight = (): any => { const pick = pickEnderman(bot); return pick && (!tried.has(pick.id) || eyesClear(bot, pick)) ? pick : null; };
   const danger = (why: string, waitedMs: number): StepOutcome => {
@@ -639,6 +639,8 @@ async function fightWatched(ctx: StepContext, args: FightArgs): Promise<StepOutc
     huntStage(bot, '反射や別の敵に任せて待つ', why);
     const aside = await waitOutThreat(ctx, bot, THREAT_YIELD_MS, endAt);
     threatSince = Date.now();
+  /** A walk to a group went nowhere because the body stands in a closed pocket of floor: no other group is walked to in this hand (none is reachable from here either). */
+  let walkedTrapped = false;
     waitedMs += aside.waitedMs;
     if (aside.clear) { notes.push(`${why}ので反射に任せ、${(aside.waitedMs / 1000).toFixed(1)} 秒で狩りへ戻った`); return null; }
     return danger(aside.threat ? threatWords(aside.threat) : why, aside.waitedMs);
@@ -703,7 +705,7 @@ async function fightWatched(ctx: StepContext, args: FightArgs): Promise<StepOutc
         // No way to that group (or no use of it): none was in sight before the walk either, so on to the next group at once. The watch below is for after the last of them.
         // 11/30, run 8a, third try: about 3 s of walk, then 8 s of waiting, over and over: 232 s of the first 12 min went on this watch (121 s of 16 min the run before).
         if (moved.useless && relocations < HUNT_MOVES && moveTries < 2 * HUNT_MOVES && Date.now() < endAt - WATCH_LEFT_MS && !reflexHeld(bot) && !nextInSight() && groupToMove()) { rounds++; continue; }
-      } else if (forceMove) { notes.push('続けて 3 体に外れたが、移る先の群れが無い'); forceMove = false; }
+      } else if (forceMove && !walkedTrapped) { notes.push('続けて 3 体に外れたが、移る先の群れが無い'); forceMove = false; }
     }
     if (!killedOne && !want && !endermanWithin(bot, WATCH_BLIND_NEAR_M)) {
       notes.push(`${WATCH_BLIND_NEAR_M}m 内にエンダーマンが居ないので見張らずに返す`);
@@ -716,6 +718,7 @@ async function fightWatched(ctx: StepContext, args: FightArgs): Promise<StepOutc
     // 8 s at the longest, after a kill too (it was the seconds left: 294 s of nothing in one hand).
     const until = Math.min(endAt - WATCH_LEFT_MS, from + WATCH_BLIND_MS);
     while (Date.now() < until) {
+        if (moved.trapped) walkedTrapped = true;
       if (Number(bot.health ?? 20) < 8) break;
       const held = reflexHeld(bot);
       if (held) { aside = `反射 ${held} が体を握った`; break; }

@@ -3,7 +3,7 @@ import { Vec3 } from 'vec3';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 // The walk to a group is scripted (3 s of the fake clock each); the hunt around it is the real one. `left` is how many groups there are still to go to.
-const script = vi.hoisted(() => ({ left: 0, walks: 0, answer: (_n: number): { moved: boolean; useless?: boolean } => ({ moved: false, useless: true }) }));
+const script = vi.hoisted(() => ({ left: 0, walks: 0, answer: (_n: number): { moved: boolean; useless?: boolean; trapped?: boolean } => ({ moved: false, useless: true }) }));
 vi.mock('../../src/services/minebot/utils/huntEndermanMove.js', async (importOriginal: any) => ({
   ...(await importOriginal()),
   moveTarget: () => (script.left > 0 ? { x: 90.5, y: 64, z: 0.5, n: 3, d: 90 } : null),
@@ -71,6 +71,16 @@ describe('the watch after a walk to a group', () => {
     const seconds = await hunt();
     expect(script.walks).toBe(2);
     expect(seconds).toBeGreaterThanOrEqual(21);
+  });
+  // 11/30, run 8a, fifth try: the body stood in a hollow it could not walk out of, so every group was out of reach, and each one was walked to in turn (and marked).
+  it('a walk that went nowhere from a closed pocket of floor: no other group is walked to in this hand, and the watch goes as it did', async () => {
+    script.left = 3;
+    script.answer = () => ({ moved: false, useless: false, trapped: true });
+    const seconds = await hunt();
+    expect(script.walks).toBe(1);
+    // one walk of 3 s and the watch of 8 s
+    expect(seconds).toBeGreaterThanOrEqual(10);
+    expect(seconds).toBeLessThanOrEqual(14);
   });
   it('no more than six walks in one hand, however many groups there are', async () => {
     script.left = 50;

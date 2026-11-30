@@ -46,7 +46,7 @@ export function huntWalkEnd(reason: string, seconds: number, from: number, to: n
  * How a walk's legs ended, counted: what the route search last said in each (success, partial, timeout, noPath …) and whether the leg ended stuck, with the seconds in the last
  * circle and the edge guard's stops. Why: 11/30, run 8a, fourth try: eight walks (260 s) ended "not out of one place" and nothing in the log said what held the body there.
  */
-export function walkDetail(legs: ReadonlyMap<string, number>, circleMs: number, stops: number): string {
-  if (!legs.size) return '';
-  return `区間 ${[...legs].map(([word, n]) => `${word} ${n}`).join('、')}・最後の円に ${Math.round(circleMs / 1000)} 秒・崖際の停止 ${stops} 回`;
+export function walkDetail(legs: ReadonlyMap<string, number>, circleMs: number, stops: number, extra = ''): string {
+  if (!legs.size) return extra;
+  return `区間 ${[...legs].map(([word, n]) => `${word} ${n}`).join('、')}・最後の円に ${Math.round(circleMs / 1000)} 秒・崖際の停止 ${stops} 回${extra ? `・${extra}` : ''}`;
 }

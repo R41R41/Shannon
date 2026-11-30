@@ -10,6 +10,7 @@ import { setHuntWalking } from './huntWalking.js';
 import { besideLongFall } from './voidFooting.js';
 import { inventoryCount, letGo, StepStopped, type StepContext } from './primitives/common.js';
 import { goWith, walkMovements, type GoOutcome } from './primitives/walk.js';
+import { countPocket, POCKET_WAY_OUT, pocketSizeWords } from './walkPocket.js';
 
 const { goals } = pathfinder;
 
@@ -41,7 +42,10 @@ export function fitCount(bot: any, range: number, skip: (e: any) => boolean = ()
 export function moveTarget(bot: any, range: number, skip: (e: any) => boolean = () => false, visible: (e: any) => boolean = () => true, below = MOVE_BELOW, force = false): ReturnType<typeof densestGroup> {
   const me = bot.entity?.position;
   if (!me || (!force && fitCount(bot, range, skip, visible) >= below)) return null;
-  return densestGroup(me, endermenKnown(bot, skip).filter(e => Math.abs(e.position.y - me.y) <= 40 && !inFailedGroup(bot, e)));
+  const known = endermenKnown(bot, skip).filter(e => Math.abs(e.position.y - me.y) <= 40 && !inFailedGroup(bot, e));
+  // A group within PICK_DY_MAX of the body's height first (one it can stare at when it gets there); the groups up to 40 off are the fallback, as before. Why: 11/30, run 8a, fifth
+  // try: the group the walk went to was 14 below, and a walk to a height the stare cannot use was no use even when it arrived.
+  return densestGroup(me, known.filter(e => Math.abs(e.position.y - me.y) <= PICK_DY_MAX)) ?? densestGroup(me, known);
 }
 
 /**
@@ -65,6 +69,8 @@ export function inFailedGroup(bot: any, entity: { position: { x: number; z: numb
   return !!marks?.some(m => m.until > now && m.dimension === dimensionOf(bot) && Math.hypot(entity.position.x - m.x, entity.position.z - m.z) <= GROUP_NEAR_M);
 }
 
+/** The walk's route search refused drops into closed pockets: said in the log line (counted places, refused drops, ms). */
+const pocketDetail = (said: { counted: number; refused: number; replans: number; ms: number } | null): string => said && said.counted ? `囲いへの降り: 数えた ${said.counted} 回・外した ${said.replans} か所・${Math.round(said.ms)}ms` : '';
 /** One leg of the walk to a group (a look at the creatures about between legs). */
 const MOVE_LEG_MS = 5_000;
 /**
@@ -97,8 +103,85 @@ function keepOffLongFalls(movements: any, bot: any): void {
     return cost;
   }];
 }
-type WalkEnd = 'arrived' | 'time' | 'blocked' | 'loiter' | 'edge' | 'threat' | 'cut';
-const endWords: Record<WalkEnd, string> = { arrived: '着いた', time: '歩く時間が終わった', blocked: '道が無いか行き詰まった', loiter: '同じ所から動けなかった', edge: '崖際で止められ続けた', threat: '危険で止めた', cut: '歩きが途中で切れた' };
+/**
+ * How long, all in all, one walk to a group may spend counting the floor of the places its routes drop into (each count has POCKET_MAX_MS of its own), and how many times it
+ * may ask for a new route for that. Past either the walk is as it was before the count existed: no drop is refused. About 25 ms for an open place (800 cells), 10 ms for a hollow.
+ */
+export const POCKET_FILTER_MS = 600, POCKET_REPLANS = 12;
+/**
+ * A drop of this many cells or more is looked at. Two is the first that the body cannot climb back from (a climb is one), but a drop of one is no safe step: in the fifth run's
+ * ground the shelf was reached by a drop of two and then two drops of one, and the ledge of the second could not be climbed back (the count says: closed, 2 cells).
+ * The count is what decides; a drop of one into open ground is counted once and kept.
+ */
+const DROP_NO_RETURN = 1;
+/**
+ * The walk to a group does not step down into a closed pocket that holds nothing of its goal (11/30, run 8a, fifth try: the search took the body to the cell nearest to a group 14
+ * below, a shelf of 3 cells, and a hollow of about 240 cells after it, and none of them had a way on). A drop of two or more is one the body cannot climb back from: the cells walked
+ * to from where it lands are counted (countPocket, 'out'); closed, and none of them within the goal's range, the drop is no move of this walk's search. (A drop of two or more is
+ * one the body cannot climb back from, as the task named it; a drop of one is looked at too, see DROP_NO_RETURN.)
+ *
+ * The places are counted as the search shows them, not as it makes them: counting each landing the search tries (the route search tries thousands of them over rough ground, 25 ms
+ * an open place) used up the time before the search came to the shelf. A search that fails ends in the route to the cell nearest the goal; the last drop on that route is the only
+ * one whose place can hold that cell, since what is behind it is a place that was walked to. `check` reads a route that way. A place that closes without the goal is kept (every
+ * cell of it), and `getNeighbors` leaves out the drops into it from then on; the caller asks the search to run again. An open place, one that could not be counted (time, cells not
+ * loaded), one with the goal in it, and a drop of one are as before. The body itself in a closed pocket: nothing is refused (it is looking for the way out, if there is one).
+ * For the walk's own movements only: go and the other hands do not read this. `said` is for the log.
+ */
+export function keepOutOfPockets(movements: any, bot: any, goal: { isEnd(node: any): boolean }, budgetMs = POCKET_FILTER_MS): { said: { counted: number; refused: number; replans: number; ms: number }; check(route: any[]): boolean } {
+  const read = bodyReader(bot), said = { counted: 0, refused: 0, replans: 0, ms: 0 };
+  const trapped = new Set<string>(), fine = new Set<string>();
+  const keyOf = (c: { x: number; y: number; z: number }) => `${c.x},${c.y},${c.z}`;
+  let inside: boolean | undefined;
+  const bodyInside = (): boolean => {
+    if (inside === undefined) {
+      const feet = feetCell(bot);
+      try { inside = !!feet && countPocket(read, [feet], { way: 'out' }).state === 'closed'; } catch { inside = false; }
+    }
+    return inside;
+  };
+  if (typeof movements?.getNeighbors === 'function') {
+    const getNeighbors = movements.getNeighbors.bind(movements);
+    movements.getNeighbors = (node: any) => {
+      const moves = getNeighbors(node) as any[];
+      if (!trapped.size) return moves;
+      return moves.filter(move => {
+        if (node.y - move.y < DROP_NO_RETURN || !trapped.has(keyOf(move))) return true;
+        said.refused++;
+        return false;
+      });
+    };
+  }
+  const check = (route: any[]): boolean => {
+    if (said.ms >= budgetMs || said.replans >= POCKET_REPLANS || !Array.isArray(route) || !route.length) return false;
+    const feet = feetCell(bot);
+    let last = -1;
+    for (let i = route.length - 1; i >= 0; i--) {
+      const from = i === 0 ? feet?.y : route[i - 1]?.y;
+      if (typeof from === 'number' && from - route[i].y >= DROP_NO_RETURN) { last = i; break; }
+    }
+    if (last < 0) return false;
+    const landing = { x: Math.floor(route[last].x), y: Math.floor(route[last].y), z: Math.floor(route[last].z) }, key = keyOf(landing);
+    if (fine.has(key) || trapped.has(key)) return false;
+    const began = performance.now();
+    try {
+      if (bodyInside()) { fine.add(key); return false; }
+      const pocket = countPocket(read, [landing], { way: 'out' });
+      said.counted++;
+      if (pocket.state === 'closed' && !pocket.some(cell => goal.isEnd(cell))) {
+        // Every cell of a closed pocket without the goal is one that no drop into may use: what is walked to from any of them is part of it.
+        for (const cell of pocket.list()) trapped.add(keyOf(cell));
+        said.replans++;
+        return true;
+      }
+      fine.add(key);
+      return false;
+    } catch { return false; }
+    finally { said.ms += performance.now() - began; }
+  };
+  return { said, check };
+}
+type WalkEnd = 'arrived' | 'time' | 'blocked' | 'loiter' | 'edge' | 'threat' | 'cut' | 'trapped';
+const endWords: Record<WalkEnd, string> = { arrived: '着いた', time: '歩く時間が終わった', blocked: '道が無いか行き詰まった', loiter: '同じ所から動けなかった', edge: '崖際で止められ続けた', threat: '危険で止めた', cut: '歩きが途中で切れた', trapped: '歩いて出られない所にいる' };
 const noWayOf = (out: GoOutcome): boolean => out.search?.status === 'noPath' || /NoPath/iu.test(String((out.error as Error | null)?.message ?? out.error ?? ''));
 /** The edge guard's count of the stops it made (a body without it has none). */
 const edgeStops = (bot: any): number => Number(bot.edgeGuard?.stops ?? 0);
@@ -108,9 +191,11 @@ const edgeStops = (bot: any): number => Number(bot.edgeGuard?.stops ?? 0);
  * the walk at once and is told back (the group is not marked failed then). Says what happened, in plain words.
  * `useless` is true when the group was marked: waiting where the walk ended is no use either. `moved` is true when the body ended at least 8 m nearer and at a height the hunt can use
  * (within PICK_DY_MAX of the group: a plateau above it that the walk could not leave is no arrival). A group the walk showed to be no use is marked (markGroupFailed, below).
+ * `trapped` is true when the walk went nowhere and the body stands in a closed pocket of floor (walkPocket: no way out on foot): the way on is the head's (a go that digs), no group is
+ * to blame, so none is marked and the hand does not walk to another group (the others are as far). The words say how big the pocket is and how a go gets out.
  * Already within 9 m with no enderman's eyes in sight (the hunt waited 8 s there, again and again: 8 such "walks" of 0 s on 11/30): steps to the nearest stand that sees one (moveToSightOf).
  */
-export async function moveToGroup(ctx: StepContext, group: { x: number; y: number; z: number; n: number; d: number }, options: { endAt?: number; watch?: () => HuntThreat | null } = {}): Promise<{ moved: boolean; words: string; threat?: HuntThreat; useless?: boolean }> {
+export async function moveToGroup(ctx: StepContext, group: { x: number; y: number; z: number; n: number; d: number }, options: { endAt?: number; watch?: () => HuntThreat | null } = {}): Promise<{ moved: boolean; words: string; threat?: HuntThreat; useless?: boolean; trapped?: boolean }> {
   const bot = ctx.bot, navigator = bot.pathfinder, previous = navigator?.movements;
   if (!navigator || !bot.entity?.position) return { moved: false, words: '歩く道具が無い' };
   const stop = Math.min(options.endAt ?? Infinity, ctx.deadline);
@@ -124,17 +209,19 @@ export async function moveToGroup(ctx: StepContext, group: { x: number; y: numbe
   let circleAt = began;
   const walkEnd = Math.min(Date.now() + MOVE_WALK_MS, stop - 1_000);
   const flat = () => Math.hypot(bot.entity.position.x - group.x, bot.entity.position.z - group.z);
+  const goal = new goals.GoalNear(Math.floor(group.x), Math.floor(group.y), Math.floor(group.z), 8);
+  let pockets: ReturnType<typeof keepOutOfPockets> | null = null;
   setHuntWalking(bot, true);
   try {
     try {
       const movements = walkMovements(bot, true);
       keepOffLongFalls(movements, bot);
+      pockets = keepOutOfPockets(movements, bot, goal);
       // The walk's own drop is kept (three cells). It was 2 here, but the search counts a drop down to the floor BLOCK it lands on (see walkMovements), so this walk went down
       // one cell only: 30 of the first 40 walks of the third run 8a (11/30) ended on "no way". How many of those the drop alone cost is not known.
       movements.canDig = false;
       navigator.setMovements(movements);
     } catch { /* the walk with the movements it has */ }
-    const goal = new goals.GoalNear(Math.floor(group.x), Math.floor(group.y), Math.floor(group.z), 8);
     let blocked = 0, anchor = bot.entity.position.clone(), anchorAt = Date.now();
     let best = flat(), bestAt = Date.now(), bestStops = edgeStops(bot), noWayAt = Infinity;
     while (Date.now() + 800 < walkEnd) {
@@ -142,7 +229,12 @@ export async function moveToGroup(ctx: StepContext, group: { x: number; y: numbe
       if (ctx.stop?.aborted) throw new StepStopped(String(ctx.stop.reason));
       const legAt = Date.now(), legFrom = bot.entity.position.clone();
       let out: GoOutcome;
-      try { out = await goWith(ctx, goal, Math.min(MOVE_LEG_MS, walkEnd - Date.now()), { opened: [], leaves: 0 }); }
+      try { out = await goWith(ctx, goal, Math.min(MOVE_LEG_MS, walkEnd - Date.now()), { opened: [], leaves: 0 }, {
+        keepSearching: true,
+        // The route the search gives (to the goal, or when it fails to the cell nearest it): its last drop that cannot be climbed back is counted; a closed pocket with no goal in it is
+        // left out of the search and the search is asked again (on the next turn: this runs inside the pathfinder's own update).
+        onRoute: (route, status) => { if (status !== 'success' && pockets?.check(route)) queueMicrotask(() => { try { navigator.setGoal(goal); } catch { /* the walk goes on as it was */ } }); },
+      }); }
       catch (error) { if (error instanceof StepStopped) throw error; ended = 'cut'; break; }
       const said = `${out.search?.status ?? '道探しなし'}${out.stuck ? '（動けず）' : ''}`;
       legs.set(said, (legs.get(said) ?? 0) + 1);
@@ -165,28 +257,41 @@ export async function moveToGroup(ctx: StepContext, group: { x: number; y: numbe
   const after = bot.entity.position.distanceTo({ x: group.x, y: bot.entity.position.y, z: group.z } as any);
   const where = feet ? `(${feet.x},${feet.y},${feet.z})` : '';
   const seconds = (Date.now() - began) / 1000;
-  huntWalkEnd(endWords[ended], seconds, Math.round(before), Math.round(after), undefined, walkDetail(legs, Date.now() - circleAt, edgeStops(bot) - stopsBefore));
-  if (threat) return { moved: false, threat, words: `群れへ歩く途中で止めた（${Math.round(before)}m→${Math.round(after)}m）` };
+  if (threat) {
+    huntWalkEnd(endWords[ended], seconds, Math.round(before), Math.round(after), undefined, walkDetail(legs, Date.now() - circleAt, edgeStops(bot) - stopsBefore, pocketDetail(pockets?.said ?? null)));
+    return { moved: false, threat, words: `群れへ歩く途中で止めた（${Math.round(before)}m→${Math.round(after)}m）` };
+  }
   const heightOff = Math.abs(bot.entity.position.y - group.y);
   const level = heightOff <= PICK_DY_MAX;
   // A walk that ended for want of a way on is no move while the group is farther than GROUP_NEAR_M: 9 m nearer of 110 used one of the hunt's three moves and left the group
   // open to be picked again at once.
   const noWayOn = ended === 'blocked' || ended === 'loiter' || ended === 'edge';
   const moved = before - after >= 8 && level && !(noWayOn && after > GROUP_NEAR_M);
+  // A walk that went nowhere from a closed pocket of floor (no step the walk can take leads out of it, and nothing of the group's range is in it) says nothing of the group: the
+  // trouble is where the body stands. 11/30, run 8a, fifth try: from a hollow of about 240 cells 18 walks ended "no way", each one marked a group that was only out of reach of
+  // the hollow, and the head, told only "no way" (30m to 30m), hunted on from the hollow for about 6 minutes.
+  let pocket: ReturnType<typeof countPocket> | null = null;
+  if (!moved && feet && (noWayOn || ended === 'time')) {
+    try { const found = countPocket(bodyReader(bot), [feet], { way: 'out' }); if (found.state === 'closed' && !found.some(cell => goal.isEnd(cell as any))) pocket = found; } catch { /* as if open */ }
+  }
+  if (pocket) ended = 'trapped';
+  huntWalkEnd(endWords[ended], seconds, Math.round(before), Math.round(after), undefined, walkDetail(legs, Date.now() - circleAt, edgeStops(bot) - stopsBefore, [pocketDetail(pockets?.said ?? null), pocket ? `床 ${pocket.cells} マス` : ''].filter(Boolean).join('・')));
   // The group is left out only when the walk showed it is no use: no way to it (blocked, loiter, edge), a height the stare cannot use where the body came to it, or a
   // whole minute that brought it no nearer. A walk cut by the hand's own end or by an error, or still getting on when its time ran out, says nothing of the group.
   const wholeMinute = walkEnd - began >= MOVE_WALK_MS - 1_000;
-  const useless = !moved && (noWayOn || (ended === 'arrived' && !level)
+  const useless = !moved && !pocket && (noWayOn || (ended === 'arrived' && !level)
     || (ended === 'time' && wholeMinute && before - after < 8));
   if (useless) markGroupFailed(bot, group);
   const metres = `${Math.round(before)}m→${Math.round(after)}m`, why = `理由: ${endWords[ended]}（${Math.round(seconds)} 秒）`;
   const later = useless ? '。この群れは 2 分ほど選び直さない' : '';
-  const words = moved ? `エンダーマン ${group.n} 体の群れ（${Math.round(group.d)}m 先）の近く ${where} へ歩いた（${metres}）`
+  // The reason leads (a line is cut from its end): where the body is, then how it gets out, then the walk.
+  const words = pocket ? `今いる所は、歩いて行ける床が${pocketSizeWords(pocket)}だけで、歩いてはここから出られない。${POCKET_WAY_OUT}。群れへは近づけなかった（${metres}）`
+    : moved ? `エンダーマン ${group.n} 体の群れ（${Math.round(group.d)}m 先）の近く ${where} へ歩いた（${metres}）`
     : ended === 'arrived' && level ? `群れの近く（${Math.round(after)}m）まで来た（${metres}）`
     : ended === 'arrived' ? `群れの近くまで歩いたが、高さが合わず（${Math.round(heightOff)} 差）狙える所ではなかった${later}`
     : before - after >= 8 ? `群れへ歩く途中で終わった（${metres}、高さの差 ${Math.round(heightOff)}）。${why}${later}`
     : `群れへ歩いたが近づけなかった（${metres}）。${why}${later}`;
-  return { moved, words, useless };
+  return { moved, words, useless, ...(pocket ? { trapped: true } : {}) };
 }
 
 /** The group is within 9 m already: nothing to walk. With no enderman's eyes in sight, steps to a stand that sees the nearest one; with no such stand, the group is marked.
