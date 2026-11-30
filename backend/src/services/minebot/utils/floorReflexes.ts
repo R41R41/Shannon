@@ -21,6 +21,7 @@ import { standableAt } from './standability.js';
 import { footingAt, footingWords, rimSafeAgainst, type Footing } from './voidFooting.js';
 import { isBurning, lavaReleasedBy } from './lavaSafety.js';
 import { beginEngagement, engagedWithAny } from './engagement.js';
+import { noteBodyStruck } from './huntPearls.js';
 import { isHuntWalking } from './huntWalking.js';
 import { holdShieldForDraw, noteShieldActivation, type ShieldBlockState } from './shieldBlock.js';
 import { PROTECTED_UTILITY_BLOCKS } from '../constants.js';
@@ -1764,7 +1765,7 @@ export interface StrikeIO { equip(item: Item): Promise<unknown>; delay(ms: numbe
  * Returns the name of the weapon that struck, or '' when the hand was stopped in the wait.
  */
 export async function strikeReady(bot: FloorBody, holder: object, base: Item | null | undefined, live: FloorEntity, io: StrikeIO): Promise<string> {
-  if (!base) { io.attack(); noteBlow(holder); return ''; }
+  if (!base) { io.attack(); noteBlow(holder); noteBodyStruck(bot, live); return ''; }
   const wanted = strikeWeaponFor(bot, base, live, holder);
   if (bot.heldItem?.name !== wanted.name) { await io.equip(wanted); noteSwap(holder); }
   const held = (bot.heldItem as Item | null | undefined) ?? wanted;
@@ -1773,6 +1774,8 @@ export async function strikeReady(bot: FloorBody, holder: object, base: Item | n
   const within = String(held.name).endsWith('_axe') ? SWEEP_RELEASE_M : SWEEP_GUARD_M;
   await sweepWithout(bot, sweepStillThreatens(bot, held, live, within), () => io.attack());
   noteBlow(holder);
+  // 11/30 fix 8 (B3): an enderman the body struck and that dies: its pearls are remembered (huntPearls), for the hunt's next quiet moment.
+  noteBodyStruck(bot, live);
   return held.name;
 }
 async function strikeNoSweep(bot: FloorBody, motor: any, base: Item | null | undefined, live: FloorEntity): Promise<void> {

@@ -1277,9 +1277,15 @@ async function fightOnce(ctx: StepContext, args: FightArgs): Promise<StepOutcome
     let picked = '';
     if (endermanCamp && !endermanDen) {
       try {
-        picked = `・${(await endermanCamp.collectDrops(itemsBefore)).words}`;
+        // 11/30 fix 8 (B5): what the next trial reads of each kill: how far and how high from the body it died (before the body walks), the blows that landed, the new items found and how far they lay
+        // (names, no places), the pack's pearls before and after. Only the log has it: the line to the head is the words as before.
+        const me = bot.entity.position;
+        const gap = `${r1(Math.hypot(lastAt.x + 0.5 - me.x, lastAt.z + 0.5 - me.z))}m・高さの差 ${Math.round(lastAt.y - me.y)}`;
+        const result = await endermanCamp.collectDrops(itemsBefore, lastAt);
+        picked = `・${result.words}`;
+        const items = (result.found ?? []).map(one => `${one.name}（体から ${one.distance}m）`).join(' ');
         // The per-kill words are summed away when several kills make one line: the body's log keeps each (11/29: why none was picked up was lost).
-        log.info(`🟣 fight: ${label} を倒した後の拾い: ${picked.slice(1)}`);
+        log.info(`🟣 fight: ${label} を倒した後の拾い: ${picked.slice(1)}・死んだ時の体との距離 ${gap}・手が当てた回数 ${landed}・見つけた新しい落とし物 ${items || 'なし'}・パール ${result.pearlsBefore ?? '?'}→${result.pearlsAfter ?? '?'}`);
       }
       catch (error) { if (error instanceof StepStopped || CUT.test(String((error as Error)?.message))) throw error; picked = '・落とし物を拾う途中で止まった'; }
       sample();

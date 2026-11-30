@@ -19,7 +19,6 @@ vi.mock('../../src/services/minebot/utils/huntEndermanMove.js', async (importOri
 }));
 
 import { endermanStuckAway, fight, noteStuckAngry } from '../../src/services/minebot/utils/primitives/fight.js';
-import { timedEngagement } from '../../src/services/minebot/utils/engagement.js';
 import { installHitRecord } from '../../src/services/minebot/utils/hitRecord.js';
 
 const registry = { entitiesByName: { enderman: { metadataKeys: ['flags', 'carried', 'creepy', 'stared_at'] } } };
@@ -144,7 +143,7 @@ describe('A1 (last part): a hand that gave up on its enderman as "did not arrive
     const { bot } = pit();
     const out: any = await run(bot, { target: 'enderman', seconds: 120 }, 24_000);
     expect(out.reason).toBe('enderman_did_not_arrive');
-    expect(timedEngagement(bot)).toBeNull();
+    expect((bot.engagements ?? []).filter((entry: any) => entry.until !== undefined)).toHaveLength(0);
   });
 
   it('a hand that ends by its time with the angry one near and not given up on: the word is left, and it is the hand\'s (afterHand)', async () => {
@@ -152,7 +151,6 @@ describe('A1 (last part): a hand that gave up on its enderman as "did not arrive
     bot.entities[7].position = new Vec3(0.5, 64, 3.9);
     const out: any = await run(bot, { target: 'enderman', seconds: 30 }, 40_000);
     expect(out.reason).toBe('limit_time');
-    expect(timedEngagement(bot)?.kinds).toEqual(['enderman']);
-    expect((bot.engagements ?? []).some((entry: any) => entry.afterHand === true)).toBe(true);
+    expect((bot.engagements ?? []).some((entry: any) => entry.afterHand === true && entry.kinds.includes('enderman'))).toBe(true);
   });
 });

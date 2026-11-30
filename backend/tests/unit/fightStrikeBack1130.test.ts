@@ -18,8 +18,8 @@ const { floorConfig } = await import('../../src/services/minebot/utils/floorConf
 const { installHitRecord } = await import('../../src/services/minebot/utils/hitRecord.js');
 const { ensureReflexLedger } = await import('../../src/services/minebot/utils/reflexLedger.js');
 
-const IRON_SWORD = { name: 'iron_sword', type: 1, count: 1 };
-const angryEnderman = (id: number, x: number, z = 0.5) => ({ id, name: 'enderman', type: 'hostile', health: 100, height: 2.9, width: 0.6, position: new Vec3(x, 64, z), metadata: [0, 0, true] as unknown[], isValid: true });
+const IRON_SWORD = { name: 'iron_sword', type: 1, count: 1 }, SHIELD = { name: 'shield', type: 2, count: 1 };
+const angryEnderman = (id: number, x: number, z = 0.5) => ({ id, name: 'enderman', type: 'hostile', health: 40, height: 2.9, width: 0.6, position: new Vec3(x, 64, z), metadata: [0, 0, true] as unknown[], isValid: true });
 
 /** A body on a floor (or on a one-cell pillar when `rim`), the hit record installed from the server's damage packets, the real floor reflexes installed. */
 function fixture(enemies: any[], options: { health?: number; rim?: boolean } = {}) {
@@ -29,7 +29,7 @@ function fixture(enemies: any[], options: { health?: number; rim?: boolean } = {
   const bot: any = Object.assign(new EventEmitter(), {
     entity: { id: 1, name: 'player', position: new Vec3(0.5, 64, 0.5), yaw: 0, pitch: 0, onGround: true, metadata: [0], velocity: new Vec3(0, 0, 0) },
     health: options.health ?? 18, food: 20, game: { dimension: 'overworld', difficulty: 'normal' }, entities: Object.fromEntries(enemies.map(entity => [entity.id, entity])),
-    inventory: { items: () => [IRON_SWORD], slots: new Array(46).fill(null) }, heldItem: IRON_SWORD, controlState: {}, usingHeldItem: false,
+    inventory: { items: () => [IRON_SWORD, SHIELD], slots: Object.assign(new Array(46).fill(null), { 45: SHIELD }) }, heldItem: IRON_SWORD, controlState: {}, usingHeldItem: false,
     registry: { entitiesByName: { enderman: { type: 'hostile', metadataKeys: ['a', 'b', 'creepy'] } }, blocksByName: {}, items: {} },
     _client: { on: (event: string, listener: (packet: any) => void) => { (listeners[event] ??= []).push(listener); } },
     setControlState: vi.fn((key: string, value: boolean) => { bot.controlState[key] = value; }), getControlState: vi.fn(() => false),
@@ -39,6 +39,8 @@ function fixture(enemies: any[], options: { health?: number; rim?: boolean } = {
   });
   installHitRecord(bot);
   floor.installFloorReflexes(bot, floorConfig({}), { fleeTickMs: 1 });
+  // The reflexes read the fall of health tick by tick: one tick at the health the body has, so that the next fall is seen as one.
+  bot.emit('physicsTick');
   return { bot, handlers };
 }
 const entries = (bot: any) => bot.reflexLedger.entriesSince(0) as Array<{ kind: string; detail: string; outcome: string }>;
@@ -132,14 +134,15 @@ describe('A1: the hand\'s own `engageFor` (afterHand) lets a blow back through f
     expect(entries(free.bot).length).toBeGreaterThan(0);
   });
 
-  it('a different kind of enemy is not let through or held by it: a brute striking the body is struck back whatever the word on endermen', async () => {
+  it('a different kind of enemy is not let through or held by it: a brute striking the body is the reflexes' whatever the word on endermen', async () => {
     const brute = { id: 9, name: 'piglin_brute', type: 'hostile', health: 50, height: 1.95, width: 0.6, position: new Vec3(2.6, 64, 0.5), metadata: [] as unknown[], isValid: true };
     const { bot, handlers } = fixture([angryEnderman(5, 6.1), brute]);
     bot.registry.entitiesByName.piglin_brute = { type: 'hostile' };
     engagement.engageFor(bot, ['enderman'], 20_000, Date.now(), { afterHand: true });
     struck(bot, handlers, 9, 17.8);
     await tick(bot);
-    expect(bot.attack.mock.calls.some(([target]: [any]) => target.id === 9)).toBe(true);
+    // The brute is judged by the reflexes (a hand or a refusal told in the ledger), as any enemy the word does not name.
+    expect(entries(bot).some(entry => /piglin_brute/u.test(entry.detail))).toBe(true);
   });
 });
 

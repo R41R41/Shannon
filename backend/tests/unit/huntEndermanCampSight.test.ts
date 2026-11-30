@@ -245,7 +245,7 @@ describe('EndermanCamp.collectDrops: the pearl picked up right after the kill', 
     f.bot.entity.position = new Vec3(1.5, 0, 1.5);
     const out = await camp.collectDrops(new Set());
     expect(out.pearls).toBe(0);
-    expect(out.words).toMatch(/^パールは拾えなかった（パールの所 \(2,0,3\) へ歩いて着けなかった）・屋根 \(0,0,0\) の下へ戻れなかった$/u);
+    expect(out.words).toMatch(/^パールは拾えなかった（パール #500・体から 2m の所 \(2,0,3\) へ歩いて着けなかった）・屋根 \(0,0,0\) の下へ戻れなかった$/u);
   });
 
   it('several kills in one fight: the pearls picked up are summed in the line', () => {

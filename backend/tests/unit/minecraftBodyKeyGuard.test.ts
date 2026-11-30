@@ -87,7 +87,6 @@ const ALLOWED: Allowed[] = [
   { file: 'utils/huntEndermanCamp.ts', name: 'observations', why: NATIVE },
   { file: 'utils/huntEndermanCamp.ts', name: 'laidRoofs', why: NATIVE },
   { file: 'utils/huntEndermanCamp.ts', name: 'roofSitesCache', why: TTL },
-  { file: 'utils/huntEndermanCamp.ts', name: 'rememberedDrops', why: NATIVE },
   { file: 'utils/huntEndermanDenFight.ts', name: 'readings', why: NATIVE },
   { file: 'utils/incidents.ts', name: 'incidents', why: NATIVE_CALLERS },
   { file: 'utils/killRecord.ts', name: 'records', why: NATIVE_CALLERS },
