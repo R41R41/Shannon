@@ -121,7 +121,7 @@ describe('a walk to a group with an angry one left', () => {
     expect(out.useless).toBe(true);
     expect(inFailedGroup(bot, { position: { x: 92, z: 0 } })).toBe(true);
   });
-  it('an angry one left, and the walk found no way after rims were refused: the group is not marked, the walk is not loosened, and the words say why', async () => {
+  it('an angry one left, and the walk found no way after rims were refused: the group is left out for a short while only (not as no use), the walk is not loosened, and the words say why', async () => {
     const { ctx, bot } = world();
     bot.entities[7] = enderman(7, 30.5, 64, 0.5);
     script.movements = { canDig: true, getNeighbors: () => [move(9, 64, 0), move(8, 64, 0)] };
@@ -130,7 +130,9 @@ describe('a walk to a group with an angry one left', () => {
     expect(out.moved).toBe(false);
     expect(out.rimBlocked).toBe(true);
     expect(out.useless).toBe(false);
-    expect(inFailedGroup(bot, { position: { x: 92, z: 0 } })).toBe(false);
+    // left out for RIM_GROUP_FORGET_MS (30 s) so that the hunt goes to another group at once, and not for the 2 minutes of a group that is no use
+    expect(inFailedGroup(bot, { position: { x: 92, z: 0 } })).toBe(true);
+    expect(inFailedGroup(bot, { position: { x: 92, z: 0 } }, Date.now() + 31_000)).toBe(false);
     expect(out.words).toMatch(/^怒ったエンダーマンが 1 体まだ残っていて、縁の隣/u);
     expect(out.words).toContain('先に倒すか、広い所へ移ってから歩く');
     expect(out.words).not.toMatch(/\(-?\d+,\s*-?\d+,\s*-?\d+\)/u);

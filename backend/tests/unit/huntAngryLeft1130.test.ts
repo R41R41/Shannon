@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events';
 import { Vec3 } from 'vec3';
 import { describe, expect, it } from 'vitest';
-import { angryComing, angryLeft, ANGRY_FRESH_MS, ANGRY_NEAR_M, rememberAngry } from '../../src/services/minebot/utils/huntAngryLeft.js';
+import { angryComing, angryLeft, angryLeftWords, forgetAngry, ANGRY_FRESH_MS, ANGRY_NEAR_M, rememberAngry } from '../../src/services/minebot/utils/huntAngryLeft.js';
 
 // 11/30 (run 8a, fourth and sixth tries): the angry endermen the hunt has left, and the one that comes. Made-up places: the body at the origin.
 const registry = { entitiesByName: { enderman: { metadataKeys: ['flags', 'carried', 'creepy', 'stared_at'] } } };
@@ -47,6 +47,38 @@ describe('angryLeft: the angry endermen the hunt has left', () => {
     expect(angryLeft(bot, 6_000).map(one => one.id)).toEqual([9]);
     bot.emit('entityDead', { id: 9 });
     expect(angryLeft(bot, 6_001)).toEqual([]);
+  });
+  // 11/30 run 8a, eighth try: the one just killed was still in the list for the death animation, still showing its flag; the look put it back in the memory, it left the list and counted
+  // for the next 60 s, so the walks after a kill ended "the rim" with no angry one left.
+  it('one that died is not counted when the list still holds it with its flag, nor after the list has dropped it', () => {
+    const bot = body([enderman(7, 10.5, 64, 0.5)]);
+    expect(angryLeft(bot, 1_000).map(one => one.id)).toEqual([7]);
+    bot.emit('entityDead', bot.entities[7]);
+    expect(angryLeft(bot, 1_100)).toEqual([]);
+    delete bot.entities[7];
+    expect(angryLeft(bot, 2_000)).toEqual([]);
+    expect(angryLeft(bot, 30_000)).toEqual([]);
+  });
+  it('a kill the hunt counted (forgetAngry) is dropped too, and a note made late for it does not bring it back', () => {
+    const bot = body([enderman(7, 10.5, 64, 0.5)]);
+    expect(angryLeft(bot, 1_000).length).toBe(1);
+    forgetAngry(bot, 7, 1_050);
+    rememberAngry(bot, 7, 1_060);
+    expect(angryLeft(bot, 1_100)).toEqual([]);
+    delete bot.entities[7];
+    expect(angryLeft(bot, 1_200)).toEqual([]);
+  });
+  it('says how each one is counted, for the log', () => {
+    const bot = body([enderman(1, 20.5, 64, 0.5)]);
+    rememberAngry(bot, 9, 500);
+    const first = angryLeft(bot, 1_000);
+    expect(first.map(one => [one.id, one.why])).toEqual([[1, 'angry'], [9, 'noted']]);
+    delete bot.entities[1];
+    const later = angryLeft(bot, 4_000);
+    expect(later.find(one => one.id === 1)).toMatchObject({ why: 'remembered', distance: null, ageS: 3 });
+    const words = angryLeftWords(later);
+    expect(words).toContain('#1（見えない・見えなくなったが 1 分以内に怒っていた・3 秒前）');
+    expect(words).toContain('#9');
   });
   it('another world (a dimension) forgets what was noted', () => {
     const bot = body([]);

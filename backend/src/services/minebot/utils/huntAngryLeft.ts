@@ -14,28 +14,49 @@ import { endermanAngry } from './huntEnderman.js';
  */
 export const ANGRY_NEAR_M = 48, ANGRY_FRESH_MS = 60_000;
 
-interface Seen { at: number; dimension: string }
-const memory = new BodyMap<{ seen: Map<number, Seen>; listening: boolean; dimension: string }>();
+interface Seen { at: number; dimension: string; /** How it was last counted: 'angry' (the flag read now), 'noted' (the hunt's note) or 'unread' (angry by default: the entity could not be read). */ why: 'angry' | 'noted' | 'unread' }
+/**
+ * Ones that died (entityDead) stay out for DEAD_KEEP_MS even while the list still holds them: the entity shows its flags through the death animation (about a second, health not
+ * always read as 0) and it is gone from the list only after, so the look just after a kill put it back in the memory and a walk was kept off the rims for the minute after it
+ * (11/30, run 8a, eighth try: 8 of the 9 walks that ended "the rim" began within 60 s of a kill, the first four with no angry one left but the one just killed).
+ */
+const DEAD_KEEP_MS = 10 * 60_000;
+const memory = new BodyMap<{ seen: Map<number, Seen>; dead: Map<number, number>; listening: boolean; dimension: string }>();
 const dimensionOf = (bot: any): string => { try { return String(bot?.game?.dimension ?? ''); } catch { return ''; } };
 
 function stateOf(bot: any): { seen: Map<number, Seen>; listening: boolean; dimension: string } {
   let state = memory.get(bot);
   const dimension = dimensionOf(bot);
-  if (!state || state.dimension !== dimension) { state = { seen: new Map(), listening: state?.listening ?? false, dimension }; memory.set(bot, state); }
+  if (!state || state.dimension !== dimension) { state = { seen: new Map(), dead: new Map(), listening: state?.listening ?? false, dimension }; memory.set(bot, state); }
   if (!state.listening && typeof bot?.on === 'function') {
     state.listening = true;
     // A kill (or any death) ends the note: the body's own list drops the entity a moment later, but not at once.
-    try { bot.on('entityDead', (entity: any) => { const now = memory.get(bot); if (now && typeof entity?.id === 'number') now.seen.delete(entity.id); }); } catch { /* the entity list is read as well */ }
+    try { bot.on('entityDead', (entity: any) => { const now = memory.get(bot); if (now && typeof entity?.id === 'number') { now.seen.delete(entity.id); now.dead.set(entity.id, Date.now()); } }); } catch { /* the entity list is read as well */ }
   }
   return state;
 }
 
 /** The hunt notes this one as angry now (an angry one that did not come). */
 export function rememberAngry(bot: any, id: number, now = Date.now()): void {
-  stateOf(bot).seen.set(id, { at: now, dimension: dimensionOf(bot) });
+  const state = stateOf(bot);
+  if (state.dead.has(id)) return;
+  state.seen.set(id, { at: now, dimension: dimensionOf(bot), why: 'noted' });
 }
 
-export interface AngryOne { id: number; /** Metres from the body now; null when it is not in the entity list (last seen angry). */ distance: number | null }
+/** The hunt knows this one is dead (a kill it counted): it is no angry one left, whether or not the entity list has dropped it yet. */
+export function forgetAngry(bot: any, id: number, now = Date.now()): void {
+  const state = stateOf(bot);
+  state.seen.delete(id);
+  state.dead.set(id, now);
+}
+
+export interface AngryOne { id: number; /** Metres from the body now; null when it is not in the entity list (last seen angry). */ distance: number | null; /** Why it is counted (see Seen.why); 'remembered' is one not in the list now (seen angry within ANGRY_FRESH_MS). */ why: 'angry' | 'noted' | 'unread' | 'remembered'; /** Seconds since it was last seen angry or noted. */ ageS: number }
+
+/** One line for the log: how many are left, and for each its number, distance, the reason it is counted and how long ago it was last seen angry. */
+export function angryLeftWords(list: AngryOne[]): string {
+  const reasons = { angry: '今怒っている', noted: '狩りが覚えている（近づかなかった相手）', unread: '怒りが読めない', remembered: '見えなくなったが 1 分以内に怒っていた' };
+  return list.slice(0, 4).map(one => `#${one.id}（${one.distance === null ? '見えない' : `${Math.round(one.distance)}m`}・${reasons[one.why]}・${Math.round(one.ageS)} 秒前）`).join('、') + (list.length > 4 ? ` ほか ${list.length - 4} 体` : '');
+}
 
 /** The angry endermen the hunt has left, the nearest first (see above). */
 export function angryLeft(bot: any, now = Date.now()): AngryOne[] {
@@ -47,18 +68,20 @@ export function angryLeft(bot: any, now = Date.now()): AngryOne[] {
   for (const entity of Object.values(bot.entities ?? {}) as any[]) {
     if (!entity || entity === bot.entity || entity.name !== 'enderman' || !entity.position || typeof entity.id !== 'number') continue;
     present.add(entity.id);
+    if (state.dead.has(entity.id)) { state.seen.delete(entity.id); continue; }
     if (entity.isValid === false || Number(entity.health) <= 0) { state.seen.delete(entity.id); continue; }
-    let angry = true;
-    try { angry = endermanAngry(bot.registry, entity); } catch { angry = true; }
+    let angry = true, why: 'angry' | 'unread' = 'angry';
+    try { angry = endermanAngry(bot.registry, entity); } catch { angry = true; why = 'unread'; }
     if (!angry) { state.seen.delete(entity.id); continue; }
-    state.seen.set(entity.id, { at: now, dimension: state.dimension });
+    state.seen.set(entity.id, { at: now, dimension: state.dimension, why });
     const distance = entity.position.distanceTo(me);
-    if (distance <= ANGRY_NEAR_M) found.push({ id: entity.id, distance });
+    if (distance <= ANGRY_NEAR_M) found.push({ id: entity.id, distance, why, ageS: 0 });
   }
+  for (const [id, at] of state.dead) if (now - at > DEAD_KEEP_MS) state.dead.delete(id);
   for (const [id, seen] of state.seen) {
     if (present.has(id)) continue;
     if (now - seen.at > ANGRY_FRESH_MS) { state.seen.delete(id); continue; }
-    found.push({ id, distance: null });
+    found.push({ id, distance: null, why: seen.why === 'noted' ? 'noted' : 'remembered', ageS: (now - seen.at) / 1000 });
   }
   return found.sort((a, b) => (a.distance ?? Infinity) - (b.distance ?? Infinity));
 }

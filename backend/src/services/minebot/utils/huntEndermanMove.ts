@@ -8,7 +8,7 @@ import { densestGroup, HuntTally, MOVE_BELOW, MOVE_MAX_M, PICK_DY_MAX, pickable,
 import type { HuntThreat } from './huntDanger.js';
 import { setHuntWalking } from './huntWalking.js';
 import { besideLongFall, footingAt } from './voidFooting.js';
-import { angryComing, angryLeft, type AngryOne } from './huntAngryLeft.js';
+import { angryComing, angryLeft, angryLeftWords, type AngryOne } from './huntAngryLeft.js';
 import { walkStepsFrom } from './probeTools.js';
 import { inventoryCount, letGo, StepStopped, type StepContext } from './primitives/common.js';
 import { goWith, walkMovements, type GoOutcome } from './primitives/walk.js';
@@ -59,11 +59,13 @@ export function moveTarget(bot: any, range: number, skip: (e: any) => boolean = 
  * No coordinates are told anywhere: the mark is a place and a time only.
  */
 export const GROUP_FORGET_MS = 120_000, GROUP_NEAR_M = 24;
+/** A group the walk could not reach only because the rims were refused (an angry one left) is left out for this long: the hunt goes to another group at once, and comes back to this one soon. */
+export const RIM_GROUP_FORGET_MS = 30_000;
 const failedGroups = new BodyMap<Array<{ x: number; z: number; until: number; dimension: string }>>();
 const dimensionOf = (bot: any): string => String(bot?.game?.dimension ?? '');
-export function markGroupFailed(bot: any, group: { x: number; z: number }, now = Date.now()): void {
+export function markGroupFailed(bot: any, group: { x: number; z: number }, now = Date.now(), forgetMs = GROUP_FORGET_MS): void {
   const marks = (failedGroups.get(bot) ?? []).filter(m => m.until > now);
-  marks.push({ x: group.x, z: group.z, until: now + GROUP_FORGET_MS, dimension: dimensionOf(bot) });
+  marks.push({ x: group.x, z: group.z, until: now + forgetMs, dimension: dimensionOf(bot) });
   failedGroups.set(bot, marks);
 }
 /** Whether an enderman stands within GROUP_NEAR_M of a group that failed and has not been forgotten yet. */
@@ -366,10 +368,13 @@ export async function moveToGroup(ctx: StepContext, group: { x: number; y: numbe
   if (pocket) ended = 'trapped';
   // The walk went nowhere while an angry one was left and moves into rims were refused: the walk may have been kept from the only way (not known: the search was not run again without
   // the refusal). Nothing is loosened for it and the group is not marked; the words say why.
-  const leftCount = angryLeft(bot).length;
+  const leftNow = angryLeft(bot), leftCount = leftNow.length;
   const rimBlocked = !moved && !pocket && noWayOn && leftCount > 0 && (rims?.refused ?? 0) > 0;
   if (rimBlocked) ended = 'rim';
-  huntWalkEnd(endWords[ended], seconds, Math.round(before), Math.round(after), undefined, told(pocket ? `床 ${pocket.cells} マス` : ''));
+  // The log says which ones were counted (11/30, run 8a, eighth try: nine walks ended here and the count could not be told from the log).
+  huntWalkEnd(endWords[ended], seconds, Math.round(before), Math.round(after), undefined, told(pocket ? `床 ${pocket.cells} マス` : rimBlocked ? `残っている怒った相手 ${leftCount} 体: ${angryLeftWords(leftNow)}` : ''));
+  // Not marked as no use (the rims were refused, the only way may have been one), but left out for a short while: the hunt goes on to another group at once instead of waiting 8 s here.
+  if (rimBlocked) markGroupFailed(bot, group, Date.now(), RIM_GROUP_FORGET_MS);
   // The group is left out only when the walk showed it is no use: no way to it (blocked, loiter, edge), a height the stare cannot use where the body came to it, or a
   // whole minute that brought it no nearer. A walk cut by the hand's own end or by an error, or still getting on when its time ran out, says nothing of the group.
   const wholeMinute = walkEnd - began >= MOVE_WALK_MS - 1_000;

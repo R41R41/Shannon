@@ -34,7 +34,7 @@ import { clearRoofToReturn, EndermanCamp, endermanRoofSites, hiddenFromRoof, hid
 import { huntCandidates } from '../huntEndermanProbe.js';
 import { ANGRY_STUCK_MS, BLIND_WATCH_MS, HuntTally, PICK_DY_MAX, STARE_RANGE_MAX, STARE_RANGE_MIN } from '../huntEndermanStare.js';
 import { accountFight, GROUP_NEAR_M, moveTarget, moveToGroup, moveToSightOf, pearlsHeld, stepOffRim } from '../huntEndermanMove.js';
-import { rememberAngry } from '../huntAngryLeft.js';
+import { forgetAngry, rememberAngry } from '../huntAngryLeft.js';
 import { noteBodyStruck } from '../huntPearls.js';
 import { endermenWalkTo } from '../walkPocket.js';
 import { ENDERMAN_ANGRY_STRIKE_HEIGHTS, ENDERMAN_EYE, endermanAngry, endermanLine, endermanStrikePoint } from '../huntEnderman.js';
@@ -781,7 +781,7 @@ async function fightWatched(ctx: StepContext, args: FightArgs): Promise<StepOutc
         if (moved.threat) { const down = await standAside(threatWords(moved.threat)); if (down) { out = down; break; } }
         // No way to that group (or no use of it): none was in sight before the walk either, so on to the next group at once. The watch below is for after the last of them.
         // 11/30, run 8a, third try: about 3 s of walk, then 8 s of waiting, over and over: 232 s of the first 12 min went on this watch (121 s of 16 min the run before).
-        if (moved.useless && relocations < HUNT_MOVES && moveTries < 2 * HUNT_MOVES && Date.now() < endAt - WATCH_LEFT_MS && !reflexHeld(bot) && !nextInSight() && groupToMove()) { rounds++; continue; }
+        if ((moved.useless || moved.rimBlocked) && relocations < HUNT_MOVES && moveTries < 2 * HUNT_MOVES && Date.now() < endAt - WATCH_LEFT_MS && !reflexHeld(bot) && !nextInSight() && groupToMove()) { rounds++; continue; }
       } else if (forceMove && !walkedTrapped) { notes.push('続けて 3 体に外れたが、移る先の群れが無い'); forceMove = false; }
     }
     if (!killedOne && !want && !endermanWithin(bot, WATCH_BLIND_NEAR_M)) {
@@ -1082,7 +1082,7 @@ async function fightOnce(ctx: StepContext, args: FightArgs): Promise<StepOutcome
     const index = swings.findIndex(at => Date.now() - at <= LANDED_WITHIN_MS);
     if (index >= 0) { swings.splice(index, 1); landed++; lastLandedAt = Date.now(); }
   };
-  const onDead = (entity: any) => { if (entity?.id === target.id) { dead = true; endermanDen?.markKilled(); } };
+  const onDead = (entity: any) => { if (entity?.id === target.id) { dead = true; endermanDen?.markKilled(); forgetAngry(bot, target.id); } };
   const sample = () => { const now = Number(bot.health ?? lastHealth); if (now < lastHealth) lost += lastHealth - now; lastHealth = now; };
   bot.on?.('entityHurt', onHurt); bot.on?.('entityDead', onDead); bot.on?.('health', sample);
   /** The shield's wear since the fight began (a blocked fireball costs it 6 of its 336), or that it broke; across swaps for a spare, what each broken one had left counts as worn. */
