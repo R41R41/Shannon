@@ -162,6 +162,59 @@ describe('A1 (last part): a hand that gave up on its enderman as "did not arrive
     expect(out.text).not.toMatch(/（振り [1-9]/u);
   });
 
+  // E (11/30 fix 8): a hand that runs (roof, stare, wait) strikes back at ANOTHER enderman that struck the body in the last 3 s and is within a blow, between two steps of its own. Health 20; the
+  // enderman's 40 hp is the odds' business of the reflexes only (the hand's blow asks no odds). Before the fix nothing struck it: the running hand holds meleeTick (floorReflexes 4713, 4750) and
+  // engageTick (3989) off, and the hand's own blows go only at its target (fight.ts: `strikePoint(live)` of the target).
+  const other = (bot: any, id: number, at: Vec3, name = 'enderman') => { bot.entities[id] = { id, name, position: at, isValid: true, height: name === 'enderman' ? 2.9 : 1.95, width: 0.6, metadata: [0, null, true, false] }; };
+  const inHand = async (bot: any, act: () => void, afterMs = 2_000) => {
+    const attacks: number[] = [];
+    bot.attack = (e: any) => { attacks.push(e.id); };
+    const running = fight(ctx(bot) as any, { target: 'enderman', seconds: 40, pearls: 2 } as any);
+    await vi.advanceTimersByTimeAsync(8_000);
+    attacks.length = 0;
+    act();
+    await vi.advanceTimersByTimeAsync(afterMs);
+    const seen = [...attacks];
+    await vi.advanceTimersByTimeAsync(60_000);
+    const out: any = await running;
+    return { seen, out };
+  };
+  it('E1: another enderman 2.5 m off struck the body: the hand strikes it within 2 s (before the fix: no blow at it at all)', async () => {
+    const { bot, hit } = pit(64);
+    const { seen, out } = await inHand(bot, () => { other(bot, 8, new Vec3(0.5, 64, 3.0)); hit(8); });
+    expect(seen).toContain(8);
+    expect(out.text).toMatch(/#8 に打たれたので打ち返した \d+ 回/u);
+  });
+  it('E3: the hand\'s own target struck the body: the hand strikes as before and the line has no word of another', async () => {
+    const { bot, hit } = pit(64);
+    const { seen, out } = await inHand(bot, () => { bot.entities[7].position = new Vec3(0.5, 64, 3.0); hit(7); });
+    expect(seen.filter(id => id !== 7)).toEqual([]);
+    expect(out.text).not.toContain('打ち返した');
+  });
+  it('E4: another enderman, angry but not striking, 3 m off: not struck', async () => {
+    const { bot } = pit(64);
+    const { seen, out } = await inHand(bot, () => { other(bot, 8, new Vec3(0.5, 64, 3.0)); });
+    expect(seen).not.toContain(8);
+    expect(out.text).not.toContain('打ち返した');
+  });
+  it('E4b: it struck 5 s ago (not "lately": 3 s): not struck now', async () => {
+    const { bot, hit } = pit(64);
+    other(bot, 8, new Vec3(0.5, 64, 3.0)); hit(8);
+    await vi.advanceTimersByTimeAsync(5_000);                          // the blow is 5 s old when the hand begins
+    const { seen } = await inHand(bot, () => { /* nothing new */ });
+    expect(seen).not.toContain(8);
+  });
+  it('E6: a creature of another kind struck the body: the hand does not strike it (the old break-in rule is the floor\'s)', async () => {
+    const { bot, hit } = pit(64);
+    const { seen } = await inHand(bot, () => { other(bot, 9, new Vec3(0.5, 64, 3.0), 'zombie'); hit(9); });
+    expect(seen).not.toContain(9);
+  });
+  it('E5: after the blows the hand goes on with its own order and ends with a reason as before', async () => {
+    const { bot, hit } = pit(64);
+    const { out } = await inHand(bot, () => { other(bot, 8, new Vec3(0.5, 64, 3.0)); hit(8); }, 3_000);
+    expect(out.reason).toBe('limit_time');
+  });
+
   it('given up on a pit enderman (marked): no word is left on endermen', async () => {
     const { bot } = pit();
     const out: any = await run(bot, { target: 'enderman', seconds: 120 }, 24_000);

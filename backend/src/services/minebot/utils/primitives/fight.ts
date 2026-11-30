@@ -2,7 +2,7 @@ import pathfinder from 'mineflayer-pathfinder';
 import { Vec3 } from 'vec3';
 import { buildMovements } from '../setMovements.js';
 import { beginEngagement, engageFor } from '../engagement.js';
-import { HEAD_COMBAT_YIELD_HEALTH, isSkeletonKind, markHeadCombat } from '../combatOwner.js';
+import { HEAD_COMBAT_YIELD_HEALTH, isSkeletonKind, markHeadCombat, STRUCK_LATELY_MS } from '../combatOwner.js';
 import { createLogger } from '../../../../utils/logger.js';
 import { huntStage, resetHuntStage } from '../huntStageLog.js';
 import { combatFootingRisk } from '../combatFooting.js';
@@ -36,7 +36,7 @@ import { ANGRY_STUCK_MS, BLIND_WATCH_MS, HuntTally, PICK_DY_MAX, STARE_RANGE_MAX
 import { accountFight, GROUP_NEAR_M, moveTarget, moveToGroup, moveToSightOf, pearlsHeld, stepOffRim } from '../huntEndermanMove.js';
 import { rememberAngry } from '../huntAngryLeft.js';
 import { endermenWalkTo } from '../walkPocket.js';
-import { ENDERMAN_EYE, endermanAngry, endermanLine } from '../huntEnderman.js';
+import { ENDERMAN_ANGRY_STRIKE_HEIGHTS, ENDERMAN_EYE, endermanAngry, endermanLine, endermanStrikePoint } from '../huntEnderman.js';
 import { hideoutsFrom } from '../huntCamp.js';
 import { scanLoadedBlocks } from '../loadedBlockScan.js';
 import { go } from './go.js';
@@ -210,11 +210,11 @@ const STRUCK_NEAR_MS = 5_000;
  * while the angry one went on hitting. An enderman within STUCK_FAR_M of the body that struck it in the last STRUCK_NEAR_MS is not one that stands off: it is no stuck mark's matter
  * (not marked, and a mark it already has does not count). One that is 6 m off, in a pit or behind a wall does not strike, so it keeps its mark as before.
  */
-function strikingTheBody(bot: any, entity: any, now = Date.now()): boolean {
+function strikingTheBody(bot: any, entity: any, now = Date.now(), windowMs = STRUCK_NEAR_MS): boolean {
   try {
     const me = bot.entity?.position, p = entity?.position;
     if (!me || !p || typeof entity.id !== 'number' || p.distanceTo(me) > STUCK_FAR_M) return false;
-    return recentHitsOf(nativeActionHost(bot)).some(hit => hit.attackerId === entity.id && Math.abs(now - Date.parse(hit.at)) <= STRUCK_NEAR_MS);
+    return recentHitsOf(nativeActionHost(bot)).some(hit => hit.attackerId === entity.id && Math.abs(now - Date.parse(hit.at)) <= windowMs);
   } catch { return false; }
 }
 /** An enderman the walk to a group stopped for, angry and coming: its "did not arrive" mark is taken off before the hand is named on it (if it cannot be struck in BLIND_MS, the mark is put again). */
@@ -1110,10 +1110,11 @@ async function fightOnce(ctx: StepContext, args: FightArgs): Promise<StepOutcome
     } catch (error) { if (error instanceof StepStopped || CUT.test(String((error as Error)?.message))) throw error; }
   };
   /** What the end adds to the counts: where the creature stood when the time ran out. */
-  let ending = '', siteNote = '', weaponNote = '', standNote = '';
+  let ending = '', siteNote = '', weaponNote = '', standNote = '', backNote = '';
+  let backBlows = 0, backLast = 0;
   /** How long the hand stood and waited for the shield reflex that was meeting a shot (no blow goes out meanwhile): told when it is a second or more. */
   let shotWaitMs = 0;
-  const counts = () => `与えた打撃 ${landed}（振り ${blows}）・受けた体力 ${r1(lost)}・食べた ${meals}${wear()}${shieldCounts()}${gate.count ? `・見送り ${gate.count}` : ''}${shotWaitMs >= 1000 ? `・盾の間 ${r1(shotWaitMs / 1000)}秒` : ''}${sortiesOut ? `・出撃 ${sortiesOut}${fromCamp(bot.entity.position) >= OUT_M ? `（野営マスから ${r1(fromCamp(bot.entity.position))}m の所で終えた）` : ''}` : ''}${endermanCamp ? `・${endermanCamp.describe(endermanAngry(bot.registry, bot.entities?.[target.id]))}` : ''}${endermanDen ? `・${endermanDen.describe()}` : ''}${siteNote ? `・${siteNote}` : ''}${weaponNote ? `・${weaponNote}` : ''}${standNote ? `・${standNote}` : ''}${ending}`;
+  const counts = () => `与えた打撃 ${landed}（振り ${blows}）・受けた体力 ${r1(lost)}・食べた ${meals}${wear()}${shieldCounts()}${gate.count ? `・見送り ${gate.count}` : ''}${shotWaitMs >= 1000 ? `・盾の間 ${r1(shotWaitMs / 1000)}秒` : ''}${sortiesOut ? `・出撃 ${sortiesOut}${fromCamp(bot.entity.position) >= OUT_M ? `（野営マスから ${r1(fromCamp(bot.entity.position))}m の所で終えた）` : ''}` : ''}${endermanCamp ? `・${endermanCamp.describe(endermanAngry(bot.registry, bot.entities?.[target.id]))}` : ''}${endermanDen ? `・${endermanDen.describe()}` : ''}${siteNote ? `・${siteNote}` : ''}${weaponNote ? `・${weaponNote}` : ''}${standNote ? `・${standNote}` : ''}${backNote ? `・${backNote}` : ''}${ending}`;
   /** Continue contracts (1): the blows that landed (the target was hurt within the swing's time), of the blows swung. */
   const struck = (): Progress => ({ unit: 'blow', done: landed, left: null });
   const holder = (reflex?: string | null) => reflex ? `体: 反射 ${reflex}` : '体: fight（反射なし）';
@@ -1221,6 +1222,33 @@ async function fightOnce(ctx: StepContext, args: FightArgs): Promise<StepOutcome
       } });
       await guard(fightingCtx, equipToHandVerified(hand, item), 5000);
     }
+  };
+
+  /**
+   * 11/30 fix 8 (E; the 7th run's 12 s of blows with no answer): an enderman that is not this hand's own and struck the body in the last STRUCK_LATELY_MS (the server's damage record, by entity) is struck when a blow
+   * reaches it from where the body stands: the legs' height of its box (`endermanStrikePoint`: reach and eye contact tested as the roof's blow does), in the same no-sweep way. No step is made, no block laid, nothing
+   * dug and no reflex called: the hand turns, swings and goes on. An enderman that is only angry (has not struck), one that does not reach and one of another kind are not struck. Health under the hand's own limit
+   * (8, or the retreat the head asked for): none. The caller asks only when the weapon's wait is over (`lastSwing`). Returns true when a blow was struck (the hand waits a tick before its next step). The blows are counted in the hand's own (振り) and told once, apart.
+   */
+  const strikeBack = async (ownId: number): Promise<boolean> => {
+    if (reflexHeld(bot) || Number(bot.health ?? 20) < Math.max(8, askedRetreatHp ?? 8)) return false;
+    const now = Date.now();
+    let other: any = null, point: Vec3 | null = null;
+    for (const entity of Object.values(bot.entities ?? {}) as any[]) {
+      if (!entity || entity.id === ownId || entity.name !== 'enderman' || entity.isValid === false || !entity.position) continue;
+      if (!strikingTheBody(bot, entity, now, STRUCK_LATELY_MS)) continue;
+      const at = endermanStrikePoint(bodyReader(bot), bot.entity.position, entity.position, ENDERMAN_ANGRY_STRIKE_HEIGHTS);
+      if (at && (!other || entity.position.distanceTo(bot.entity.position) < other.position.distanceTo(bot.entity.position))) { other = entity; point = at; }
+    }
+    if (!other || !point) return false;
+    await equipWeapon();
+    const turned = await guard(fightingCtx, Promise.resolve(bot.lookAt(point, true)), 300);
+    // Recheck after the turn (it may teleport): still struck lately, still in reach.
+    if (!turned || reflexHeld(bot) || !bot.entities?.[other.id] || !endermanStrikePoint(bodyReader(bot), bot.entity.position, other.position, ENDERMAN_ANGRY_STRIKE_HEIGHTS)) return false;
+    blows++; swings.push(Date.now()); backBlows++; backLast = other.id;
+    backNote = `手の相手ではない #${backLast} に打たれたので打ち返した ${backBlows} 回`;
+    await sweepWithout(bot as never, roofBlowNeedsNoSweep(other), () => bot.attack(other));
+    return true;
   };
 
   /** A sword's blow is struck sprinting (no sweep) in the Nether, or when a calm creature stands by the target; an axe needs none. */
@@ -1542,6 +1570,9 @@ async function fightOnce(ctx: StepContext, args: FightArgs): Promise<StepOutcome
         }
         const risk = footingRisk(live);
         if (risk) { unfollow(); releaseKeys(); return fail('danger', footingWords(risk)); }
+        // 11/30 fix 8 (E): another enderman than the hand's own struck the body in the last STRUCK_LATELY_MS and stands within a blow of the roof's cell: it is struck, from where the body stands, between two steps of
+        // the hand. The reflexes cannot do it (a running hand holds the melee reflex and the engagement rule off), so the hand does. See `strikeBack`.
+        if (ender && (endermanCamp || endermanDen) && Date.now() - lastSwing >= cooldownMs(bot.heldItem?.name) && await strikeBack(target.id)) { lastSwing = Date.now(); await wait(fightingCtx, TICK_MS); continue; }
         if (ender && endermanCamp && !endermanDen) {
           const threat = huntThreat(bot, threatSince);
           if (threat) { const down = await standAside(threatWords(threat)); if (down) return down; continue; }
