@@ -1,5 +1,6 @@
 import { freeSlots, inventoryCount, StepStopped, type StepContext } from './common.js';
 import { drop } from './body.js';
+import { noteBodyThrown } from '../packEvents.js';
 
 /**
  * packRoom: the body makes the room for what it must pick up (11/29 shoot: the pack held 34 of 36 slots, eight of them beds, and a blaze rod and a
@@ -89,6 +90,8 @@ export async function makeRoomFor(ctx: StepContext, forItem: string | undefined,
     const freed = Math.max(0, freeSlots(bot) - before);
     // What went is counted from the pack (the drop keeps a block or two of what it throws to cover its hole).
     const gone = plan.map(entry => ({ item: entry.item, count: Math.max(0, entry.have - inventoryCount(bot, entry.item)) })).filter(entry => entry.count > 0);
+    // The hand that runs tells these as thrown by the body (utils/packEvents), not as a loss with no reason.
+    for (const entry of gone) noteBodyThrown(bot, entry.item, entry.count);
     const words = gone.map(entry => `${entry.item}×${entry.count}`).join('・');
     if (gone.length) return { ok: true, freed, text: `持ち物が満杯だったので ${words} を捨てて空きを作った` };
     return { ok: false, freed: 0, text: `持ち物の空きを作ろうとしたが何も捨てられなかった（${String(thrown.text).slice(0, 40)}）` };

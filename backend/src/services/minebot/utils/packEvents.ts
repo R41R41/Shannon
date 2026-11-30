@@ -52,6 +52,19 @@ function noteReflex(bot: PackBody, item: string, count: number, reason: PackReas
   try { bot.emit?.('minebotInventoryChanged', { id: `${prefix}:${seq}`, item, count, reason, obsSeq: bot.nextObsSeq?.() ?? 0 }); } catch { /* a notice never changes what happened */ }
 }
 
+/**
+ * What the body threw away itself to make room (utils/primitives/packRoom), by item, as negative counts. It happens inside a hand (a mine, a pickup, a dig that
+ * collects), so the hand's `trackPack` takes it off first and tells it as `thrown`: the head reads "the body threw them", not a loss with no reason (11/30 PACK1).
+ */
+const thrownTotals = new BodyMap<Map<string, number>>();
+export function noteBodyThrown(bot: object, item: string, count: number): void {
+  if (!(count > 0)) return;
+  const totals = thrownTotals.get(bot) ?? new Map<string, number>();
+  thrownTotals.set(bot, totals);
+  totals.set(item, (totals.get(item) ?? 0) - count);
+}
+const thrownTotalsOf = (bot: object): Map<string, number> => new Map(thrownTotals.get(bot) ?? []);
+
 const ARMOUR_SLOTS = new Set(['head', 'torso', 'legs', 'feet']);
 /**
  * Taps the native `consume` and the armour `equip`: a call made by a reflex (a safety lease's action, or none at all) is told as the reflex's
@@ -90,18 +103,21 @@ export interface HandReasons {
 }
 /** A hand's pack, before it: the changes are told once, when it is over (also when it was cut: the changes up to the cut are real). */
 export function trackPack(bot: PackBody): { finish(reasons: HandReasons, record: (event: EventDraft) => void): void } {
-  const before = packCounts(bot), reflexBefore = reflexTotalsOf(bot);
+  const before = packCounts(bot), reflexBefore = reflexTotalsOf(bot), thrownBefore = thrownTotalsOf(bot);
   let finished = false;
   return {
     finish(reasons, record) {
       if (finished) return;
       finished = true;
-      const after = packCounts(bot), reflexNow = reflexTotalsOf(bot);
+      const after = packCounts(bot), reflexNow = reflexTotalsOf(bot), thrownNow = thrownTotalsOf(bot);
       const names = new Set([...before.keys(), ...after.keys()]);
       for (const name of [...names].sort()) {
         // What the reflexes did in the meantime is theirs, not the hand's.
         const reflex = (reflexNow.get(name) ?? 0) - (reflexBefore.get(name) ?? 0);
-        const delta = (after.get(name) ?? 0) - (before.get(name) ?? 0) - reflex;
+        // What the body threw to make room is told as thrown, and is not counted again in the rest.
+        const thrown = (thrownNow.get(name) ?? 0) - (thrownBefore.get(name) ?? 0);
+        if (thrown !== 0) record({ item: name, count: thrown, reason: 'thrown' });
+        const delta = (after.get(name) ?? 0) - (before.get(name) ?? 0) - reflex - thrown;
         if (delta === 0) continue;
         const reason = delta > 0 ? reasons.gain : typeof reasons.loss === 'function' ? reasons.loss(name) : reasons.loss;
         record({ item: name, count: delta, reason: reason ?? 'unexplained' });
