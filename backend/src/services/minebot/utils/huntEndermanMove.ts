@@ -232,8 +232,8 @@ export async function moveToGroup(ctx: StepContext, group: { x: number; y: numbe
       try { out = await goWith(ctx, goal, Math.min(MOVE_LEG_MS, walkEnd - Date.now()), { opened: [], leaves: 0 }, {
         keepSearching: true,
         // The route the search gives (to the goal, or when it fails to the cell nearest it): its last drop that cannot be climbed back is counted; a closed pocket with no goal in it is
-        // left out of the search and the search is asked again (on the next turn: this runs inside the pathfinder's own update).
-        onRoute: (route, status) => { if (status !== 'success' && pockets?.check(route)) queueMicrotask(() => { try { navigator.setGoal(goal); } catch { /* the walk goes on as it was */ } }); },
+        // left out of the search and the search is asked again (on the next turn: this runs inside the pathfinder's own update; not if the leg has ended and the goal is another or none).
+        onRoute: (route, status) => { if (status !== 'success' && pockets?.check(route)) queueMicrotask(() => { try { if (navigator.goal === undefined || navigator.goal === goal) navigator.setGoal(goal); } catch { /* the walk goes on as it was */ } }); },
       }); }
       catch (error) { if (error instanceof StepStopped) throw error; ended = 'cut'; break; }
       const said = `${out.search?.status ?? '道探しなし'}${out.stuck ? '（動けず）' : ''}`;
