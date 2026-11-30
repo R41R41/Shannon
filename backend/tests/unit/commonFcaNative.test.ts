@@ -8,6 +8,7 @@ import { bodySkillCatalog, normalizeSkillSchema } from '../../src/services/mineb
 import { executeAction, cancelActiveActions, physicalActionBusy } from '../../src/services/minebot/execution/ActionExecution.js';
 import { NativeCommonFcaBody } from '../../src/services/minebot/integration/commonFca/nativeBody.js';
 import { madeCommand, madeFor } from './helpers/madeFor.js';
+import { lieDown } from '../../src/services/minebot/utils/bedClock.js';
 import { createBodyImageCapture, createRenderProcessSession, rendererResolvable } from '../../src/services/minebot/integration/commonFca/imageCapture.js';
 const context = { scopeKey: 'owner', taskId: 'task1', taskRevision: 1, bodyId: 'minecraft:home', sessionId: 'session1', generation: 1, goal: 'test', completionCondition: 'done' };
 const command = (fields = {}): any => ({ schemaVersion: 1, id: 'one', serverId: 'home', connectionId: 'connection1', kind: 'skill', context,
@@ -370,5 +371,19 @@ describe('common FCA native body', () => {
     const abort = new AbortController(); const pending = images.capture(abort.signal); await new Promise(resolve => setTimeout(resolve, 0));
     await expect(images.capture(new AbortController().signal)).rejects.toThrow('UNAVAILABLE');
     abort.abort(); finish(); await expect(pending).rejects.toThrow(); expect(create).toHaveBeenCalledTimes(1); await images.dispose();
+  });
+});
+
+describe('the body says it lies in a bed waiting for the morning (12/1)', () => {
+  it('sleepingInBed is in the facts only while she waits there, and the time slept is told to the loop', async () => {
+    const { body, bot } = fixture();
+    expect(body.observe().facts).not.toHaveProperty('sleepingInBed');
+    const up = lieDown(bot);
+    expect(body.observe().facts.sleepingInBed).toBe(true);
+    await new Promise(resolve => setTimeout(resolve, 30));
+    up();
+    expect(body.observe().facts).not.toHaveProperty('sleepingInBed');
+    expect(body.sleptMs()).toBeGreaterThanOrEqual(20);
+    await body.dispose();
   });
 });

@@ -5,6 +5,7 @@ import { lapseOf, madenessOf, type BodyNow } from '../../src/services/minebot/in
 import type { Dim, MadeIn } from '../../src/services/minebot/integration/commonFca/continueContract.js';
 import { fixture as sample } from './helpers/dependencyTable.js';
 import { madeFor } from './helpers/madeFor.js';
+import { lieDown, sleptMs } from '../../src/services/minebot/utils/bedClock.js';
 
 // The task queue in the control loop (`tq/contract.md` section 3): the owner's items run one after another with up to two waiting, a
 // good end starts the next at once, and an item's limit counts from its start.
@@ -723,6 +724,57 @@ describe('the lapses come first (fixtures continue/death-before-depends.json, li
     // madeFor (the helper the other tests use) reads the same numbers from this body's own observation.
     const made = madeFor(f.actuator);
     expect(made.madeIn).toMatchObject({ life: 6, dim: 'overworld', dimSince: 'd1', bodyBoot: 'bb-test', connectionId: 'connection1' });
+    await f.loop.stop();
+  });
+});
+
+describe('the time lain in a bed waiting for the morning is left out of the clocks (12/1)', () => {
+  it('a waiting item does not expire by the sleep of the one ahead, and starts once it is over; one that came after the sleep has its own start-by', async () => {
+    const f = fixture();
+    let slept = 0;
+    f.actuator.sleptMs = () => slept;
+    await f.deliver(item('a', 'q1', null));
+    await f.deliver(item('b', 'q2', 'q1', { startBy: new Date(NOW + 1000).toISOString() }));
+    f.advance(500_000);
+    slept = 500_000;
+    expect((await f.receipts()).b).toBeUndefined();
+    await f.deliver(item('c', 'q3', 'q2', { startBy: new Date(NOW + 501_000).toISOString() }, { deadlineAt: new Date(NOW + 620_000).toISOString() }));
+    f.running.get('a')!.finish();
+    await tick(2);
+    expect(f.started.map(entry => entry.id)).toEqual(['a', 'b']);
+    f.advance(2000);
+    expect((await f.receipts()).c).toMatchObject({ outcome: 'cancelled', failureType: 'queue_expired' });
+    await f.loop.stop();
+  });
+
+  it('the running item is not cut at its limit while she sleeps, and is once she has been up for that long', async () => {
+    const f = fixture(), body = {};
+    f.actuator.sleptMs = () => sleptMs(body);
+    const up = lieDown(body);
+    await f.deliver(item('a', 'q1', null, { maxMs: 1000 }));
+    await tick(1500);
+    expect(f.running.get('a')!.signal.aborted).toBe(false);
+    up();
+    await tick(300);
+    expect(f.running.get('a')!.signal.aborted).toBe(false);
+    await tick(1200);
+    expect(f.running.get('a')!.signal.aborted).toBe(true);
+    await f.loop.stop();
+  });
+
+  it('a reader that runs beside the sleep is cut at its deadline', async () => {
+    const f = fixture(), body = {};
+    f.actuator.sleptMs = () => sleptMs(body);
+    f.actuator.isReadOnly = skill => skill === 'probe';
+    const up = lieDown(body);
+    await f.deliver(item('a', 'q1', null));
+    const { queue: _queue, ...plain } = item('p', 'q2', null) as any;
+    await f.deliver({ ...plain, skill: 'probe', arguments: {}, deadlineAt: new Date(NOW + 400).toISOString() });
+    expect(f.running.get('p')!.signal.aborted).toBe(false);
+    await tick(700);
+    expect(f.running.get('p')!.signal.aborted).toBe(true);
+    expect(f.running.get('a')!.signal.aborted).toBe(false);
+    up();
     await f.loop.stop();
   });
 });

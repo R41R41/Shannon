@@ -202,7 +202,7 @@ describe('sleep: sleep-in-bed run as a skill calls another, never digging a spot
     const out = await sleep(ctxOf(bot), {});
     expect(out.ok).toBe(true);
     expect(out.text).toMatch(/^white_bedで寝て朝にした（今 \d+）。ベッドは拾い直した$/u);
-    expect(skill.runImpl).toHaveBeenCalledWith(false, false, { leaveIfNight: true, noDig: true });
+    expect(skill.runImpl).toHaveBeenCalledWith(false, false, expect.objectContaining({ leaveIfNight: true, noDig: true }));
     expect(skill.bot).toBe('host');
   });
   it('a bed left standing as the respawn point (11/30) is said as such, with where it stands, and is not "taken back"', async () => {
@@ -337,7 +337,7 @@ describe('the act\'s sleep hand', () => {
     const slept = parse(await runAct(bot, ACT_HANDS.parse([{ do: 'sleep', item: 'white_bed' }])));
     expect(slept.ok).toBe(true);
     expect(slept.lines[0].line).toContain('white_bedで寝て朝にした');
-    expect(skill.runImpl).toHaveBeenCalledWith(false, false, { leaveIfNight: true, noDig: true });
+    expect(skill.runImpl).toHaveBeenCalledWith(false, false, expect.objectContaining({ leaveIfNight: true, noDig: true }));
   }, 30_000);
   it('run 6: [sleep by day, wait, wait] books the sleep, and once it is dark the body lies down before the next hand (the line says so), without the head timing the dusk', async () => {
     ground = createGround({}); ground.start();

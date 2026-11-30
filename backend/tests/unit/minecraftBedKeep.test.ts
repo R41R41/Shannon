@@ -42,7 +42,8 @@ function sleeper(options: { dimension?: string; portalAt?: Vec3 | null; framesAt
     findBlock: vi.fn(() => (bedPlaced ? { name: 'red_bed', position: bedAt } : null)),
     equip: vi.fn(async () => {}), lookAt: vi.fn(async () => {}), pathfinder: { stop: () => {} },
     placeBlock: vi.fn(async (reference: any, face: Vec3) => { bedAt = reference.position.plus(face); bedPlaced = true; const index = inventory.findIndex(item => item.name === 'red_bed'); inventory.splice(index, 1); }),
-    sleep: vi.fn(async () => {}),
+    // The morning comes with the wake (12/1: a wake with the night's hour is not a morning).
+    sleep: vi.fn(async () => { bot.time.timeOfDay = 1000; }),
     once: (event: string, listener: () => void) => { if (event === 'wake') setImmediate(listener); },
     removeListener: () => {},
   };
