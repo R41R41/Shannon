@@ -455,6 +455,11 @@ export async function use(ctx: StepContext, args: UseArgs): Promise<StepOutcome>
     await wait(ctx, 250);
     return { ok: true, text: `${cellText(cell)} の ${block.name} を使った（${before}→${open()}）`, at: cell };
   }
+  // A bed item at a cell that holds no bed (the place before it did not lay one, 11/30 stage 10: the click on air changed nothing and the line said it was used, so the
+  // head took the respawn point for made). The line says what is there and that no respawn point was set; nothing is clicked.
+  if (name && BEDS.test(name) && isAirLike(block)) {
+    return stopped(bot, 'no_bed_there', `${placeText(bot, cell)} にベッドは無い（今 ${cellNow(bot, cell)}）。この use では復活地点は決まらなかった。ベッドは先に place で置いてから use する（${name} は持ち物に ${inventoryCount(bot, name)} 個）`, cell);
+  }
   // Anything else on the block (seeds on farmland, bone meal on a crop, an item on a block that takes it).
   const count = name ? inventoryCount(bot, name) : 0;
   const before = block.name;

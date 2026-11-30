@@ -110,6 +110,21 @@ function ownCellWord(bot: any, cell: Cell): string {
 export const BED_HALF_WAIT_MS = 1500;
 
 /**
+ * A bed that did not come (11/30 stage 10: "did not answer", the cause not read): a bed takes two cells and its head lies where the body faces, so the cell past
+ * `cell` in that direction is told with what it holds now. Said only for a bed; '' for anything else.
+ */
+export function bedHeadFact(bot: any, cell: Cell, block: string): string {
+  if (!isBedName(block)) return '';
+  const yaw = Number(bot.entity?.yaw);
+  if (!Number.isFinite(yaw)) return '';
+  const dx = -Math.sin(yaw), dz = -Math.cos(yaw);
+  const side = Math.abs(dx) > Math.abs(dz) ? (dx > 0 ? 'east' : 'west') : (dz > 0 ? 'south' : 'north');
+  const [ox, oy, oz] = DIRECTIONS[side];
+  const head = { x: cell.x + ox, y: cell.y + oy, z: cell.z + oz };
+  return `。ベッドは 2 マス使い、頭の側は体の向き（${DIRECTION_JA[side]}）の先 ${cellText(head)}（今 ${cellNow(bot, head)}）`;
+}
+
+/**
  * The two halves of the bed just placed at `cell`: waits for the other one, notes both as the body's own, and says where each lies.
  * `failed` is the fact when the other half did not come ("ベッドの頭のマス (x,y,z) は air のまま").
  */
@@ -239,7 +254,7 @@ async function placeCells(ctx: StepContext, args: PlaceArgs, tally: { laid: numb
         if (await laidLate(bot, cell, args.block, () => ctx.stop.aborted || Date.now() >= ctx.deadline)) lateNote = 'サーバーの返事が遅れたが置けた';
       } else await wait(ctx, 300);
       if (blockAt(bot, cell)?.name !== args.block) {
-        return result(stopped(bot, 'not_placed', `${placeText(bot, cell)} に ${args.block} を置けなかった（${DIRECTION_JA[side]}の ${reference.name} に当てた。今 ${cellNow(bot, cell)}。${late ? `${(LATE_ANSWER_MS / 1000).toFixed(1)} 秒待っても ${args.block} が見えない。` : ''}${message.slice(0, 60)}）`, cell));
+        return result(stopped(bot, 'not_placed', `${placeText(bot, cell)} に ${args.block} を置けなかった（${DIRECTION_JA[side]}の ${reference.name} に当てた。今 ${cellNow(bot, cell)}。${late ? `${(LATE_ANSWER_MS / 1000).toFixed(1)} 秒待っても ${args.block} が見えない。` : ''}${message.slice(0, 60)}）${bedHeadFact(bot, cell, args.block)}`, cell));
       }
     }
     if (blockAt(bot, cell)?.name !== args.block) {
