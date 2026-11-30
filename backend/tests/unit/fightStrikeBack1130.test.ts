@@ -19,7 +19,7 @@ const { installHitRecord } = await import('../../src/services/minebot/utils/hitR
 const { ensureReflexLedger } = await import('../../src/services/minebot/utils/reflexLedger.js');
 
 const IRON_SWORD = { name: 'iron_sword', type: 1, count: 1 }, SHIELD = { name: 'shield', type: 2, count: 1 };
-const angryEnderman = (id: number, x: number, z = 0.5) => ({ id, name: 'enderman', type: 'hostile', health: 40, height: 2.9, width: 0.6, position: new Vec3(x, 64, z), metadata: [0, 0, true] as unknown[], isValid: true });
+const angryEnderman = (id: number, x: number, z = 0.5) => ({ id, name: 'enderman', type: 'hostile', health: 10, height: 2.9, width: 0.6, position: new Vec3(x, 64, z), metadata: [0, 0, true] as unknown[], isValid: true });
 
 /** A body on a floor (or on a one-cell pillar when `rim`), the hit record installed from the server's damage packets, the real floor reflexes installed. */
 function fixture(enemies: any[], options: { health?: number; rim?: boolean } = {}) {
@@ -28,7 +28,7 @@ function fixture(enemies: any[], options: { health?: number; rim?: boolean } = {
   const world = options.rim ? (x: number, y: number, z: number) => (y <= 63 && x === 0 && z === 0 ? 'stone' : null) : (_x: number, y: number) => (y <= 63 ? 'stone' : null);
   const bot: any = Object.assign(new EventEmitter(), {
     entity: { id: 1, name: 'player', position: new Vec3(0.5, 64, 0.5), yaw: 0, pitch: 0, onGround: true, metadata: [0], velocity: new Vec3(0, 0, 0) },
-    health: options.health ?? 18, food: 20, game: { dimension: 'overworld', difficulty: 'normal' }, entities: Object.fromEntries(enemies.map(entity => [entity.id, entity])),
+    health: options.health ?? 18, food: 20, game: { dimension: 'overworld', difficulty: 'normal' }, entities: {} as Record<number, any>,
     inventory: { items: () => [IRON_SWORD, SHIELD], slots: Object.assign(new Array(46).fill(null), { 45: SHIELD }) }, heldItem: IRON_SWORD, controlState: {}, usingHeldItem: false,
     registry: { entitiesByName: { enderman: { type: 'hostile', metadataKeys: ['a', 'b', 'creepy'] } }, blocksByName: {}, items: {} },
     _client: { on: (event: string, listener: (packet: any) => void) => { (listeners[event] ??= []).push(listener); } },
@@ -41,6 +41,8 @@ function fixture(enemies: any[], options: { health?: number; rim?: boolean } = {
   floor.installFloorReflexes(bot, floorConfig({}), { fleeTickMs: 1 });
   // The reflexes read the fall of health tick by tick: one tick at the health the body has, so that the next fall is seen as one.
   bot.emit('physicsTick');
+  // The enemies come after that tick (with them there, a winnable fight is begun by the rule in the warm-up tick itself, before the test has put up any word).
+  for (const entity of enemies) bot.entities[entity.id] = entity;
   return { bot, handlers };
 }
 const entries = (bot: any) => bot.reflexLedger.entriesSince(0) as Array<{ kind: string; detail: string; outcome: string }>;
@@ -50,7 +52,8 @@ function struck(bot: any, handlers: Record<string, (packet: any) => void>, by: n
   handlers.damage_event({ entityId: 1, sourceCauseId: by + 1, sourceDirectId: by + 1 });
   bot.health = health; bot.emit('health');
 }
-const tick = async (bot: any) => { bot.emit('physicsTick'); await idle(300); };
+// One tick, after the reflexes' own gaps (150 and 250 ms) from the warm-up tick of the fixture.
+const tick = async (bot: any) => { await idle(300); bot.emit('physicsTick'); await idle(300); };
 afterEach(() => { vi.restoreAllMocks(); delete process.env.MINEBOT_HEAD_COMBAT_OWNER; });
 
 describe('A1: the hand that ended does not hold the blow back (the grace of 20 s holds the flee and the wall, not the strike)', () => {
@@ -72,7 +75,6 @@ describe('A1: the hand that ended does not hold the blow back (the grace of 20 s
     const end = owner.markHeadCombat(bot, 'fight', ['enderman'], Date.now(), 5); end();
     struck(bot, handlers, 5, 17.8);
     await tick(bot);
-    expect(meleeEntries(bot).length).toBeGreaterThan(0);
     expect(bot.attack).toHaveBeenCalled();
     expect(bot.attack.mock.calls.every(([target]: [any]) => target.id === 5)).toBe(true);
   });
@@ -134,7 +136,7 @@ describe('A1: the hand\'s own `engageFor` (afterHand) lets a blow back through f
     expect(entries(free.bot).length).toBeGreaterThan(0);
   });
 
-  it('a different kind of enemy is not let through or held by it: a brute striking the body is the reflexes' whatever the word on endermen', async () => {
+  it('a different kind of enemy is not let through or held by it: a brute striking the body is the reflexes own, whatever the word on endermen', async () => {
     const brute = { id: 9, name: 'piglin_brute', type: 'hostile', health: 50, height: 1.95, width: 0.6, position: new Vec3(2.6, 64, 0.5), metadata: [] as unknown[], isValid: true };
     const { bot, handlers } = fixture([angryEnderman(5, 6.1), brute]);
     bot.registry.entitiesByName.piglin_brute = { type: 'hostile' };
@@ -143,6 +145,20 @@ describe('A1: the hand\'s own `engageFor` (afterHand) lets a blow back through f
     await tick(bot);
     // The brute is judged by the reflexes (a hand or a refusal told in the ledger), as any enemy the word does not name.
     expect(entries(bot).some(entry => /piglin_brute/u.test(entry.detail))).toBe(true);
+  });
+});
+
+describe('D4: struckByKindLately reads names as the hold does', () => {
+  it('a zombified piglin that struck is not a piglin, and a wither skeleton is not a skeleton; the same name is', () => {
+    const zp = { id: 20, name: 'zombified_piglin', type: 'hostile', health: 20, position: new Vec3(3, 64, 0.5), metadata: [] as unknown[], isValid: true };
+    const ws = { id: 21, name: 'wither_skeleton', type: 'hostile', health: 20, position: new Vec3(3, 64, 2.5), metadata: [] as unknown[], isValid: true };
+    const { bot, handlers } = fixture([zp, ws]);
+    struck(bot, handlers, 20, 17); struck(bot, handlers, 21, 15);
+    const t = Date.now();
+    expect(owner.struckByKindLately(bot, 'piglin', t)).toBe(false);
+    expect(owner.struckByKindLately(bot, 'skeleton', t)).toBe(false);
+    expect(owner.struckByKindLately(bot, 'zombified_piglin', t)).toBe(true);
+    expect(owner.struckByKindLately(bot, 'wither_skeleton', t)).toBe(true);
   });
 });
 

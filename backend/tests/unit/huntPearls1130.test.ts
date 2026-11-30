@@ -9,8 +9,12 @@ import type { StepContext } from '../../src/services/minebot/utils/primitives/co
 // be taken for about half a second), takes up the item entities within a block and a half (as huntEndermanCampSight.test.ts).
 vi.mock('../../src/services/minebot/utils/primitives/walk.js', async importOriginal => ({
   ...await importOriginal<object>(),
+  // D1: the walk's movements are a stand-in whose list of moves is the one the test gives (`bot.moveList`); what the walk is left of it after the rim rule is what goWith sees.
+  walkMovements: vi.fn((bot: any) => ({ canDig: true, maxDropDown: 3, getNeighbors: () => [...(bot.moveList ?? [])] })),
   goWith: vi.fn(async (ctx: StepContext, goal: any) => {
     const bot: any = ctx.bot;
+    const seen = bot.pathfinder?.movements?.getNeighbors?.({ x: 0, y: 0, z: 0 });
+    if (seen) { bot.sawMoves = seen; if (bot.moveList && !seen.length) return { reached: false, timedOut: true }; }
     if (bot.walkBlocked) return { reached: false, timedOut: true };
     bot.entity.position = new Vec3(goal.x + 0.5, goal.y, goal.z + 0.5);
     if (bot.takeDelayMs > 0) setTimeout(() => bot.takeItemsNear?.(), bot.takeDelayMs); else bot.takeItemsNear?.();
@@ -31,7 +35,7 @@ function field() {
     gazeGuard: { enabled: true }, inventory: { slots: [], items: () => items }, items, takeDelayMs: 0,
     blockAt: (p: Vec3) => {
       const x = Math.floor(p.x), y = Math.floor(p.y), z = Math.floor(p.z);
-      const name = y < 0 ? 'stone' : y === 2 && Math.abs(x) <= 1 && Math.abs(z) <= 1 ? 'cobblestone' : 'air';
+      const name = y < 0 ? (x === 2 && z === 0 ? 'air' : 'stone') : y === 2 && Math.abs(x) <= 1 && Math.abs(z) <= 1 ? 'cobblestone' : 'air';
       return { name, position: new Vec3(x, y, z), boundingBox: name === 'air' ? 'empty' : 'block' };
     },
     lookAt: vi.fn(async () => undefined), setControlState: vi.fn(),
@@ -67,7 +71,7 @@ describe('B1: a pearl farther than the 8 m round the body is walked to', () => {
   it('a pearl 15 m off (where the enderman died) is taken, and the body goes back under the roof; a scrap of cobblestone as far is left (before: "nothing within 8 m")', async () => {
     const f = field(), camp = new EndermanCamp(f.ctx, f.live);
     f.bot.entities[500] = item(500, new Vec3(15.5, 0, 0.5));
-    f.bot.entities[501] = item(501, new Vec3(12.5, 0, 5.5), 'cobblestone');
+    f.bot.entities[501] = item(501, new Vec3(25.5, 0, 0.5), 'cobblestone');
     const out = await camp.collectDrops(new Set(), { x: 15, y: 0, z: 0 });
     expect(out.pearls).toBe(1);
     expect(out.words).toBe('パールを 1 個拾って屋根の下へ戻った');
@@ -89,10 +93,11 @@ describe('B1: a pearl farther than the 8 m round the body is walked to', () => {
     expect(out.found).toEqual([{ name: 'ender_pearl', distance: 31 }]);
   });
 
-  it('nothing at all: the words say what was looked at (they do not say a pearl fell and was not within 8 m)', async () => {
+  it('nothing at all: the words to the head are short (what was looked at is in the body log), and never say a pearl fell and was not within 8 m', async () => {
     const f = field(), camp = new EndermanCamp(f.ctx, f.live);
     const out = await camp.collectDrops(new Set(), { x: 15, y: 0, z: 0 });
-    expect(out.words).toBe('落とし物は見つからなかった（体の周り 8m・倒した所の周り 6m・パールは 32m まで探した）');
+    expect(out.words).toBe('落とし物は見つからなかった');
+    expect(out.found).toEqual([]);
   });
 
   it('remembered because it is too far, then walked to when the body is nearer: taken, forgotten, and the roof it came from is walked back to', async () => {
@@ -166,9 +171,9 @@ describe('B1: a pearl farther than the 8 m round the body is walked to', () => {
     expect(f.bot.entity.position.x).toBeCloseTo(0.5);
   });
 
-  it('the hand\'s own time is kept: with 2 s left no walk is begun, and the pearl is remembered', async () => {
+  it('the hand\'s own time is kept: with 1 s left no walk is begun, and the pearl is remembered', async () => {
     const f = field(), camp = new EndermanCamp(f.ctx, f.live);
-    f.ctx.deadline = Date.now() + 2_000;
+    f.ctx.deadline = Date.now() + 1_000;
     f.bot.entities[500] = item(500, new Vec3(20.5, 0, 0.5));
     const out = await camp.collectDrops(new Set(), { x: 20, y: 0, z: 0 });
     expect(walked()).toBe(0);
@@ -182,6 +187,52 @@ describe('B1: a pearl farther than the 8 m round the body is walked to', () => {
     const out = await camp.collectDrops(new Set(), { x: 3, y: 0, z: 0 });
     expect(out.pearls).toBe(1);
     expect(out.words).toBe('パールを 1 個拾って屋根の下へ戻った');
+  });
+});
+
+describe('D1: far walks keep off the rims while an angry enderman is left', () => {
+  const RIM = { x: 1, y: 0, z: 0 }, SAFE = { x: -1, y: 0, z: 0 };
+  const angryFar = (f: ReturnType<typeof field>) => {
+    f.bot.registry = { entitiesByName: { enderman: { metadataKeys: ['flags', 'carried', 'creepy', 'stared_at'] } } };
+    f.bot.entities[301] = { id: 301, name: 'enderman', position: new Vec3(-20.5, 0, 0.5), isValid: true, metadata: [0, null, true, false] };
+  };
+  it('an angry one is left, the pearl 15 m off: the move beside the long fall is refused, the other is kept', async () => {
+    const f = field(), camp = new EndermanCamp(f.ctx, f.live);
+    angryFar(f); f.bot.moveList = [RIM, SAFE];
+    f.bot.entities[500] = item(500, new Vec3(15.5, 0, 0.5));
+    const out = await camp.collectDrops(new Set(), { x: 15, y: 0, z: 0 });
+    expect(f.bot.sawMoves).toEqual([SAFE]);
+    expect(out.pearls).toBe(1);
+  });
+  it('only the way along the rim: the pearl is not walked to, it is kept with one try counted', async () => {
+    const f = field(), camp = new EndermanCamp(f.ctx, f.live);
+    angryFar(f); f.bot.moveList = [RIM];
+    f.bot.entities[500] = item(500, new Vec3(15.5, 0, 0.5));
+    const out = await camp.collectDrops(new Set(), { x: 15, y: 0, z: 0 });
+    expect(out.pearls).toBe(0);
+    expect(rememberedPearls(f.bot).map(drop => [drop.id, drop.tries])).toEqual([[500, 1]]);
+  }, 20_000);
+  it('no angry one left: the move beside the long fall is as it was', async () => {
+    const f = field(), camp = new EndermanCamp(f.ctx, f.live);
+    f.bot.moveList = [RIM, SAFE];
+    f.bot.entities[500] = item(500, new Vec3(15.5, 0, 0.5));
+    await camp.collectDrops(new Set(), { x: 15, y: 0, z: 0 });
+    expect(f.bot.sawMoves).toEqual([RIM, SAFE]);
+  });
+  it('a pearl within 8 m (an angry one left): the walk is as it was', async () => {
+    const f = field(), camp = new EndermanCamp(f.ctx, f.live);
+    angryFar(f); f.bot.moveList = [RIM, SAFE];
+    f.bot.entities[500] = item(500, new Vec3(6.5, 0, 0.5));
+    await camp.collectDrops(new Set(), { x: 6, y: 0, z: 0 });
+    expect(f.bot.sawMoves).toEqual([RIM, SAFE]);
+  });
+  it('the walk to a remembered pearl farther than 8 m keeps off the rims too', async () => {
+    const f = field();
+    angryFar(f); f.bot.moveList = [RIM, SAFE];
+    f.bot.entities[500] = item(500, new Vec3(15.5, 0, 0.5));
+    rememberPearl(f.bot, { id: 500, at: { x: 15, y: 0, z: 0 }, roof: null });
+    await pickUpRemembered(f.ctx);
+    expect(f.bot.sawMoves).toEqual([SAFE]);
   });
 });
 

@@ -139,6 +139,27 @@ describe('A1 (last part): a hand that gave up on its enderman as "did not arrive
     return running;
   };
 
+  // D2: the "did not arrive" stop also puts the enderman out of the hunt's pick for the rest of the hunt (skipForHunt); one that then stands next to the body and strikes it is back in.
+  const hunted = async (bot: any, hit: (by: number) => void, after: (step: number) => void) => {
+    const running = fight(ctx(bot) as any, { target: 'enderman', seconds: 120, pearls: 2 } as any);
+    await vi.advanceTimersByTimeAsync(8_000);
+    for (let i = 0; i < 25; i++) { after(i); await vi.advanceTimersByTimeAsync(1_000); }
+    await vi.advanceTimersByTimeAsync(130_000);
+    return running;
+  };
+  it('D2 (1): given up as "did not arrive", then 3 m off and striking the body: the hunt names it again', async () => {
+    const { bot, hit } = pit();
+    const out: any = await hunted(bot, hit, i => { if (i === 0) bot.entities[7].position = new Vec3(0.5, 69, 3.5); hit(7); });
+    // The first hand ended as "did not arrive" (the word `最初の止まり`), and the hunt then named #7 again: it swung (before: no swing at all, the pick had nobody left).
+    expect(out.text).toMatch(/最初の止まり/u);
+    expect(out.text).toMatch(/（振り [1-9]\d*）/u);
+  });
+  it('D2 (2): given up, then standing 6 m off and striking nothing: left out as before', async () => {
+    const { bot, hit } = pit();
+    const out: any = await hunted(bot, hit, i => { if (i === 0) bot.entities[7].position = new Vec3(0.5, 69, 6.5); });
+    expect(out.text).not.toMatch(/（振り [1-9]/u);
+  });
+
   it('given up on a pit enderman (marked): no word is left on endermen', async () => {
     const { bot } = pit();
     const out: any = await run(bot, { target: 'enderman', seconds: 120 }, 24_000);

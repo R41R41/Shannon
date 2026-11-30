@@ -210,7 +210,8 @@ export const STRUCK_LATELY_MS = 3000;
 export function struckByKindLately(bot: object, name: string, now = Date.now()): boolean {
   const lowered = String(name ?? '').toLowerCase();
   try {
-    return recentHitsOf(nativeActionHost(bot)).some(hit => hit.attackerId !== null && String(hit.attackerType ?? '').toLowerCase().includes(lowered) && lowered !== ''
+    // The same rule of names as the hold (`named`): a piglin is not a zombified piglin, a skeleton is not a wither skeleton.
+    return lowered !== '' && recentHitsOf(nativeActionHost(bot)).some(hit => hit.attackerId !== null && named([lowered], String(hit.attackerType ?? '').toLowerCase())
       && Math.abs(now - Date.parse(hit.at)) <= STRUCK_LATELY_MS);
   } catch { return false; }
 }

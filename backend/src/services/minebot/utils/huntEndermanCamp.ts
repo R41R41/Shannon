@@ -25,6 +25,8 @@ import { removeRoofSupport } from './huntEndermanSupport.js';
 import { dig } from './primitives/dig.js';
 import { cellText, guard, inventoryCount, letGo, StepStopped, stopped, wait, type StepContext, type StepOutcome } from './primitives/common.js';
 import { goWith, walkMovements } from './primitives/walk.js';
+import { keepOffLongFalls } from './huntRimKeep.js';
+import { angryLeft } from './huntAngryLeft.js';
 import { BODY_SEARCH_M, DEATH_SEARCH_M, PEARL_SEARCH_M, PEARL_TRIP_S, PEARL_WALK_M, forgetPearl, homeMsFor, isPearlEntity, rememberPearl, rememberedPearls, walkMsFor } from './huntPearls.js';
 
 const { goals } = pathfinder;
@@ -255,7 +257,7 @@ export async function pickUpRemembered(ctx: StepContext, limit = PICKUP_HP): Pro
       if (why && !cut) { cut = why; try { bot.pathfinder?.setGoal(null); } catch { /* stopped */ } }
     }, 100);
     const had = inventoryCount(bot, 'ender_pearl');
-    try { await walkTo(ctx, at, walkMsFor(gap), false, 1); } finally { clearInterval(watcher); }
+    try { await walkTo(ctx, at, walkMsFor(gap), false, 1, gap > PICKUP_RADIUS); } finally { clearInterval(watcher); }
     if (!cut) {
       const waitUntil = Math.min(ctx.deadline, Date.now() + PICK_WAIT_MS);
       while (bot.entities?.[drop.id] && Date.now() < waitUntil && inventoryCount(bot, 'ender_pearl') <= had) await wait(ctx, 50);
@@ -272,7 +274,8 @@ export async function pickUpRemembered(ctx: StepContext, limit = PICKUP_HP): Pro
   let home = false;
   if (roof) {
     const feet = feetCell(bot);
-    home = await walkTo(ctx, roof, homeMsFor(feet ? Math.hypot(feet.x - roof.x, feet.y - roof.y, feet.z - roof.z) : 0), true);
+    const back = feet ? Math.hypot(feet.x - roof.x, feet.y - roof.y, feet.z - roof.z) : 0;
+    home = await walkTo(ctx, roof, homeMsFor(back), true, 0, back > PICKUP_RADIUS);
   }
   if (roof && !home) roofToReturn.set(nativeActionHost(bot), { cell: { ...roof }, until: Date.now() + 60_000 });
   return `覚えていたパール ${visited} 個の所へ行き${told.length ? `（${told.join('・')}）` : ''}、パール ${got} 個${roof ? (home ? '・屋根の下へ戻った' : '・屋根へ戻れなかった') : ''}`;
@@ -295,16 +298,22 @@ export async function walkBackToOwnRoof(ctx: StepContext): Promise<string | null
   const gap = Math.hypot(feet.x - c.x, feet.y - c.y, feet.z - c.z);
   if (gap > PEARL_WALK_M) return null;
   for (let dx = -1; dx <= 1; dx++) for (let dz = -1; dz <= 1; dz++) if (world.solid(c.x + dx, c.y + 2, c.z + dz) !== true) return null;
-  const home = await walkTo(ctx, c, homeMsFor(gap), true);
+  const home = await walkTo(ctx, c, homeMsFor(gap), true, 0, gap > PICKUP_RADIUS);
   return home ? `前に作った屋根 ${cellText(c)} へ戻った` : null;
 }
-async function walkTo(ctx: StepContext, cell: Cell, ms: number, sprint: boolean, near = 0): Promise<boolean> {
+/**
+ * `keepRim` (11/30 fix 8, D1): the walk does not step into a cell beside a long fall or lava while an angry enderman is left (the walk to a group's own rule, huntRimKeep). It is asked for the walks of more than the
+ * 8 m a roof's pickup always made: a pearl up to 29 m off and the way back from it. 4th and 6th tries died to an angry one that was left behind and caught the body on a rim far from its roof. With no way that
+ * keeps off the rims the walk is not made (it ends where it is, and the caller counts a try and keeps the pearl). Under 8 m, or with none angry, the walk is as it was.
+ */
+async function walkTo(ctx: StepContext, cell: Cell, ms: number, sprint: boolean, near = 0, keepRim = false): Promise<boolean> {
   const bot = ctx.bot, navigator = bot.pathfinder, previous = navigator?.movements;
   if (!navigator) return false;
   try {
     try {
       const movements = walkMovements(bot, sprint);
       movements.canDig = false; movements.maxDropDown = 2;
+      if (keepRim) { let at = 0, any = false; keepOffLongFalls(movements, bot, () => { const t = Date.now(); if (t - at >= 250) { at = t; any = angryLeft(bot, t).length > 0; } return any; }); }
       navigator.setMovements(movements);
     } catch { /* the walk with the movements it has */ }
     const goal = near > 0 ? new goals.GoalNear(cell.x, cell.y, cell.z, near) : new goals.GoalBlock(cell.x, cell.y, cell.z);
@@ -1145,7 +1154,7 @@ export class EndermanCamp {
     // The death's item packets come with it, but a pearl may trail a tick or two.
     for (let i = 0; i < 3 && !drops.some(isPearl) && Date.now() + 200 < until; i++) { await wait(this.ctx, 100); drops = fresh(); }
     const found = drops.slice(0, 6).map(e => { let name = '落とし物'; try { name = String(e.getDroppedItem?.()?.name ?? name); } catch { /* not yet */ } return { name, distance: Math.round(away(e) * 10) / 10 }; });
-    if (!drops.length) return { pearls: 0, words: `落とし物は見つからなかった（体の周り ${PICKUP_RADIUS}m・倒した所の周り ${DEATH_SEARCH_M}m・パールは ${PEARL_SEARCH_M}m まで探した）`, found, pearlsBefore: pearls0, pearlsAfter: pearls0 };
+    if (!drops.length) return { pearls: 0, words: '落とし物は見つからなかった', found, pearlsBefore: pearls0, pearlsAfter: pearls0 };
     // A pearl farther than the walk to a roof's 8 m is walked to when it is within PEARL_WALK_M (a trip of PEARL_TRIP_S in all, huntPearls.ts); the time of the hand grows to hold it.
     const farPearl = (e: any) => isPearl(e) && away(e) > PICKUP_RADIUS && away(e) <= PEARL_WALK_M;
     if (drops.some(farPearl)) until = Math.min(this.ctx.deadline, Math.max(until, began + FAR_PICKUP_MS));
@@ -1195,7 +1204,7 @@ export class EndermanCamp {
           const why = pickupUnsafe(bot, hp0, this.targetId, this.pickupHp, since);
           if (why && !cut) { cut = why; try { bot.pathfinder?.setGoal(null); } catch { /* stopped */ } }
         }, 100);
-        try { await walkTo(this.ctx, at, Math.min(walkMsFor(away(drop)), until - Date.now() - 1_000), false, 1); } finally { clearInterval(watcher); }
+        try { await walkTo(this.ctx, at, Math.min(walkMsFor(away(drop)), until - Date.now() - 1_000), false, 1, away(drop) > PICKUP_RADIUS); } finally { clearInterval(watcher); }
         if (cut) { cutWhy = cut; cutAt = at; break; }
       }
       // 11/30 fix 8 (B2): a dropped item cannot be taken for about half a second after it appears: up to PICK_WAIT_MS is waited at the place, and the pack's pearls (not the item's presence) say whether it was taken.
@@ -1217,7 +1226,10 @@ export class EndermanCamp {
     // Back under the roof for the next one (the next fight of this hand starts there, with no roof to lay). A far trip gets the time its distance needs (huntPearls.homeMsFor).
     const feet = feetCell(bot);
     let home = !!feet && feet.x === this.cell.x && feet.y === this.cell.y && feet.z === this.cell.z;
-    if (!home && !reflexHeld(bot) && !this.ctx.stop.aborted) home = await walkTo(this.ctx, this.cell, homeMsFor(feet ? Math.hypot(feet.x - this.cell.x, feet.y - this.cell.y, feet.z - this.cell.z) : 0), true);
+    if (!home && !reflexHeld(bot) && !this.ctx.stop.aborted) {
+      const back = feet ? Math.hypot(feet.x - this.cell.x, feet.y - this.cell.y, feet.z - this.cell.z) : 0;
+      home = await walkTo(this.ctx, this.cell, homeMsFor(back), true, 0, back > PICKUP_RADIUS);
+    }
     if (!home) roofToReturn.set(nativeActionHost(bot), { cell: { ...this.cell }, until: Date.now() + 60_000 });
     const back = home ? '屋根の下へ戻った' : `屋根 ${cellText(this.cell)} の下へ戻れなかった`;
     const detail = { found, pearlsBefore: pearls0, pearlsAfter: inventoryCount(bot, 'ender_pearl') };

@@ -345,12 +345,15 @@ export function forgetEndermanTally(bot: any, id: number): void { endermanTallie
  */
 const huntSkips = new WeakMap<object, Set<number>>();
 export function skipForHunt(bot: any, id: number): void {
+  // 11/30 fix 8 (D2): one that is next to the body and has struck it lately is not left out for the rest of the hunt (it would hit the body while another is fought and no reflex would strike it).
+  if (strikingTheBody(bot, bot.entities?.[id])) return;
   const host = nativeActionHost(bot);
   let set = huntSkips.get(host);
   if (!set) { set = new Set(); huntSkips.set(host, set); }
   set.add(id);
 }
-const huntSkipped = (bot: any, id: number): boolean => huntSkips.get(nativeActionHost(bot))?.has(id) === true;
+// ... and one already left out is let back in while it strikes the body from within STUCK_FAR_M (when it stops, it is out again).
+const huntSkipped = (bot: any, id: number): boolean => huntSkips.get(nativeActionHost(bot))?.has(id) === true && !strikingTheBody(bot, bot.entities?.[id]);
 const clearHuntSkips = (bot: any): void => { huntSkips.delete(nativeActionHost(bot)); };
 /** The tally's words from the second hand at one individual on; empty for the first. */
 export function endermanTallyWords(id: number, tally: { hands: number; ms: number; landed: number }): string {
@@ -1284,8 +1287,9 @@ async function fightOnce(ctx: StepContext, args: FightArgs): Promise<StepOutcome
         const result = await endermanCamp.collectDrops(itemsBefore, lastAt);
         picked = `・${result.words}`;
         const items = (result.found ?? []).map(one => `${one.name}（体から ${one.distance}m）`).join(' ');
+        const looked = result.found && !result.found.length ? `・探した所: 体の周り 8m・倒した所の周り 6m・パールは 32m まで` : '';
         // The per-kill words are summed away when several kills make one line: the body's log keeps each (11/29: why none was picked up was lost).
-        log.info(`🟣 fight: ${label} を倒した後の拾い: ${picked.slice(1)}・死んだ時の体との距離 ${gap}・手が当てた回数 ${landed}・見つけた新しい落とし物 ${items || 'なし'}・パール ${result.pearlsBefore ?? '?'}→${result.pearlsAfter ?? '?'}`);
+        log.info(`🟣 fight: ${label} を倒した後の拾い: ${picked.slice(1)}・死んだ時の体との距離 ${gap}・手が当てた回数 ${landed}・見つけた新しい落とし物 ${items || 'なし'}${looked}・パール ${result.pearlsBefore ?? '?'}→${result.pearlsAfter ?? '?'}`);
       }
       catch (error) { if (error instanceof StepStopped || CUT.test(String((error as Error)?.message))) throw error; picked = '・落とし物を拾う途中で止まった'; }
       sample();
