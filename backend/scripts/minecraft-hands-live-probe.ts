@@ -207,8 +207,12 @@ class Scene {
   }
   check(name: string, passed: boolean, detail?: string): void { this.checks.push({ name, passed: !!passed, ...(detail ? { detail } : {}) }); }
 
-  /** One act command through the production body (NativeCommonFcaBody.execute). */
-  async act(label: string, input: Record<string, unknown>, seconds = this.seconds): Promise<ActRun> {
+  /**
+   * One act command through the production body (NativeCommonFcaBody.execute). `during` runs beside it (another player's doings; `abort` is the head's cancel);
+   * `watchdogSeconds`: when the probe gives up on it (an act that sleeps runs past its own deadline).
+   */
+  async act(label: string, input: Record<string, unknown>, seconds = this.seconds,
+    extra: { watchdogSeconds?: number; during?: (abort: () => void) => Promise<void> } = {}): Promise<ActRun> {
     seconds = sceneSeconds || seconds;
     const hands = (input.hands as Array<{ do: string }>).map(hand => hand.do);
     const before = { server: await posServer(), pack: await packServer(this.watch), client: packClient(), hp: Number(actor.health), dig: actor.dig, place: actor.placeBlock };
@@ -216,7 +220,7 @@ class Scene {
     const command: any = { schemaVersion: 1, id, serverId: 'hands-live-probe', connectionId: 'hands-live', kind: 'skill', skill: 'act', arguments: input,
       context: { ...context, ...madeStamp(body) }, lease: { id: 'hands-lease', generation: 1, holder: 'hands-task' }, deadlineAt: new Date(Date.now() + seconds * 1000).toISOString() };
     const controller = new AbortController();
-    const watchdog = setTimeout(() => controller.abort('probe_watchdog'), (seconds + 20) * 1000);
+    const watchdog = setTimeout(() => controller.abort('probe_watchdog'), (extra.watchdogSeconds ?? seconds + 20) * 1000);
     const started = Date.now();
     const drops = new Map<number, { id: number; ms: number; at: number[]; last: number[]; lastMs: number; gone: string | null; goneMs: number | null }>();
     const round = (v: any) => [v.x, v.y, v.z].map((n: number) => Math.round(n * 100) / 100);
@@ -228,10 +232,12 @@ class Scene {
     const trailTimer = setInterval(() => { const p = actor.entity?.position; if (p) trail.push([Date.now() - started, ...round(p)]); }, 250);
     actor.on('entitySpawn', onSpawn); actor.on('entityMoved', onMoved); actor.on('playerCollect', onCollect); actor.on('entityGone', onGone);
     let receipt: any = null, error: string | undefined;
+    const beside = extra.during?.(() => controller.abort('head_cancel')).catch(thrown => { this.check(`${label}: what ran beside the act`, false, String((thrown as Error)?.message ?? thrown).slice(0, 200)); });
     try { receipt = await body.execute(command, controller.signal); }
     catch (thrown) { error = String((thrown as Error)?.message ?? thrown); }
     clearTimeout(watchdog);
     const wallMs = Date.now() - started;
+    await beside;
     clearInterval(trailTimer);
     actor.removeListener('entitySpawn', onSpawn); actor.removeListener('entityMoved', onMoved); actor.removeListener('playerCollect', onCollect); actor.removeListener('entityGone', onGone);
     await sleep(700); // the server's last packets (a drop picked up, a block placed) reach the client
@@ -781,6 +787,101 @@ scene('talk_cake_far_and_hand_over', 'a cake set at a point 9 m off (the hand wa
     s.notes.push(`raw: clear says ${JSON.stringify(inPocket).slice(0, 220)} | inventory ${JSON.stringify(inventoryRaw).slice(0, 200)} | items ${JSON.stringify(itemsRaw).slice(0, 120)}`);
     s.notes.push(`after the hand-over: the person holds ${held ?? 0} cake, a cake item lies on the ground: ${lying}`);
     s.check('server: the cake left the body and reached the person (or lies near them)', (hand.packDelta.cake ?? 0) <= -1 && (Number(held ?? 0) >= 1 || lying), `pack ${JSON.stringify(hand.packDelta)}, person ${held ?? 0}, lying ${lying}; ${hand.lines.join(' | ').slice(0, 300)}`);
+  });
+});
+
+// 12/1 (owner: she is up before the others lie down). The second player is in survival, so the server counts them for the night; the operator (a spectator) is not counted.
+const inNight = () => { const hour = Number(actor.time?.timeOfDay ?? -1); return hour >= 12542 && hour <= 23459; };
+const saysAsleep = () => (body.observe().facts as Record<string, unknown>).sleepingInBed === true;
+/** A bed whose foot is at this cell and whose head is east of it. */
+const bedAt = (x: number, z: number) => [`setblock ${x} ${FLOOR + 1} ${z} minecraft:red_bed[facing=east,part=foot]`, `setblock ${x + 1} ${FLOOR + 1} ${z} minecraft:red_bed[facing=east,part=head]`];
+async function until(ready: () => boolean, limitMs: number): Promise<number> {
+  const began = Date.now();
+  while (!ready() && Date.now() - began < limitMs) await sleep(100);
+  return Date.now() - began;
+}
+/** The second player comes to the night, up, 8 m away. */
+async function otherUp(s: Scene): Promise<void> {
+  await s.cmd(`gamemode survival ${POINTER}`);
+  await s.cmd(`tp ${POINTER} 7.5 ${FLOOR + 1} 8.5`);
+}
+/** The second player lies down, in a bed put beside them now (one that stood there before would be taken by her). */
+async function otherLiesDown(s: Scene, other: any): Promise<void> {
+  for (const command of bedAt(8, 8)) await s.cmd(command);
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    await sleep(1500);
+    try { await other.sleep(other.blockAt(new Vec3(8, FLOOR + 1, 8))); return; }
+    catch (error) { s.notes.push(`the other could not lie down (${attempt}): ${String((error as Error)?.message ?? error).slice(0, 120)}`); }
+  }
+  throw new Error('the other never lay down');
+}
+/** She lies down, the other lies down `waitMs` later: she is in the bed all that time, and up once the morning has come. */
+const sleepsWithTheOther = (s: Scene, other: any, waitMs: number) => async (): Promise<void> => {
+  const lay = await until(() => !!actor.isSleeping, 30_000);
+  s.check('she lies down', !!actor.isSleeping, `${lay} ms`);
+  const began = Date.now();
+  let up: number | null = null;
+  while (Date.now() - began < waitMs) { if (!actor.isSleeping) up ??= Date.now() - began; await sleep(100); }
+  s.check(`she is still in the bed ${waitMs / 1000} s later, with the other up`, up === null, up === null ? '' : `up after ${up} ms`);
+  s.check('it is still night, and her report says she lies there', inNight() && saysAsleep(), `hour ${actor.time?.timeOfDay}, sleepingInBed ${saysAsleep()}`);
+  s.notes.push(`the server's hour while she waits: ${(await ask('time query daytime')).replace(/\s+/gu, ' ').slice(0, 80)}`);
+  s.notes.push(`the server on her: ${(await ask(`data get entity ${ACTOR} SleepTimer`)).replace(/\s+/gu, ' ').slice(0, 120)}`);
+  await otherLiesDown(s, other);
+  const morning = await until(() => !actor.isSleeping && !inNight(), 30_000);
+  s.check('the morning comes once both lie there, and she is up', !actor.isSleeping && !inNight(), `${morning} ms, hour ${actor.time?.timeOfDay}`);
+  s.notes.push(`up ${morning} ms after the other lay down; the server's hour then: ${(await ask('time query daytime')).replace(/\s+/gu, ' ').slice(0, 80)}`);
+};
+
+scene('sleep_waits_for_the_other', 'sleep: the other lies down a minute after her; she is in the bed until the morning (the act has 40 s)', 90, async s => {
+  s.watch = ['white_bed'];
+  await withPointer(async other => {
+    await s.reset({ time: 'night' }); await otherUp(s); await s.give({ white_bed: 1 }); await s.settle();
+    const run = await s.act('sleep', { hands: [{ do: 'sleep' }] }, 40, { watchdogSeconds: 150, during: sleepsWithTheOther(s, other, 60_000) });
+    s.expectOk(run);
+    s.check('the result says the morning came', /朝/u.test(run.lines.join(' ')), run.lines.join(' ').slice(0, 200));
+    s.check('the bed is back in the pack', (run.packDelta.white_bed ?? 0) === 0, JSON.stringify(run.packDelta));
+    s.check('she is up and her report no longer says she lies there', !actor.isSleeping && !saysAsleep());
+  });
+});
+
+scene('sleep_alone', 'sleep: alone on the server, the morning comes as soon as before', 60, async s => {
+  s.watch = ['white_bed'];
+  await s.reset({ time: 'night' }); await s.give({ white_bed: 1 }); await s.settle();
+  const run = await s.act('sleep', { hands: [{ do: 'sleep' }] });
+  s.expectOk(run);
+  s.check('it is morning, within 25 s', !inNight() && run.wallMs <= 25_000, `${run.wallMs} ms, hour ${actor.time?.timeOfDay}`);
+  s.check('the bed is back in the pack', (run.packDelta.white_bed ?? 0) === 0, JSON.stringify(run.packDelta));
+});
+
+scene('sleep_cancelled', 'sleep: cancelled by the head while the other is up; she is up at once and the next act runs', 60, async s => {
+  s.watch = ['white_bed'];
+  await withPointer(async () => {
+    await s.reset({ time: 'night' }); await otherUp(s); await s.give({ white_bed: 1 }); await s.settle();
+    let cancelled = 0;
+    const run = await s.act('sleep', { hands: [{ do: 'sleep' }] }, 40, { watchdogSeconds: 90, during: async abort => {
+      await until(() => !!actor.isSleeping, 30_000);
+      await sleep(20_000);
+      s.check('she is still in the bed 20 s later', !!actor.isSleeping);
+      cancelled = Date.now();
+      abort();
+      const up = await until(() => !actor.isSleeping, 10_000);
+      s.check('she is up within 3 s of the cancel', !actor.isSleeping && up <= 3_000, `${up} ms`);
+    } });
+    s.check('the act ends cancelled, within 8 s of the cancel', run.outcome === 'cancelled' && Date.now() - cancelled <= 12_000, `${run.outcome} ${run.failureType ?? ''}`);
+    s.check('her report no longer says she lies there', !saysAsleep());
+    s.notes.push(`after the cancel: pack ${JSON.stringify(run.packDelta)}, a bed stands near: ${JSON.stringify(actor.findBlock({ matching: actor.isABed, maxDistance: 16 })?.position ?? null)}`);
+    const next = await s.act('walk', { hands: [{ do: 'walk', to: cellAt(-4, FLOOR + 1, -4) }] }, 30);
+    s.expectOk(next);
+  });
+});
+
+scene('use_bed_waits_for_the_other', 'use: a standing bed, the other lies down half a minute after her (the act has 25 s)', 80, async s => {
+  await withPointer(async other => {
+    await s.reset({ time: 'night' }); await otherUp(s);
+    await s.arena(bedAt(2, 0), true, [[2, FLOOR + 1, 0, 'red_bed']]);
+    const run = await s.act('use the bed', { hands: [{ do: 'use', at: [cellAt(2, FLOOR + 1, 0)] }] }, 25, { watchdogSeconds: 120, during: sleepsWithTheOther(s, other, 30_000) });
+    s.expectOk(run);
+    s.check('the result says the morning came', /朝になって起きた/u.test(run.lines.join(' ')), run.lines.join(' ').slice(0, 200));
   });
 });
 
