@@ -128,7 +128,7 @@ describe('a bed slept in is left standing by the gate and the stronghold, taken 
   it('an enemy that is near at the wake: left standing to be picked up later, noted as a bed to carry and not as the respawn', async () => {
     const { bot, skill, noteBedLeft } = sleeper({ portalAt: new Vec3(8, 64, 3), pack: [{ name: 'white_bed', count: 3, type: 901 }] });
     // The zombie comes while the body sleeps (the skill's own check before lying down saw none).
-    bot.sleep = vi.fn(async () => { bot.entities[9] = { name: 'zombie', type: 'hostile', position: new Vec3(3, 64, 2) }; });
+    bot.sleep = vi.fn(async () => { bot.entities[9] = { name: 'zombie', type: 'hostile', position: new Vec3(3, 64, 2) }; bot.time.timeOfDay = 1000; });
     const result: any = await skill.runImpl();
     expect(result.success).toBe(true);
     expect(result.bedLeft).toBe(true);
