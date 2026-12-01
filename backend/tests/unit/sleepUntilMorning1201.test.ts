@@ -57,11 +57,16 @@ function world(options: { x: number; standing?: boolean; hour?: number; stopped?
     return { success: true, result: 'dug' };
   });
   bot.instantSkills = { getSkill: (name: string) => (name === 'sleep-in-bed' ? skill : undefined) };
-  if (!options.stopped) clock = setInterval(() => { bot.time.timeOfDay = (bot.time.timeOfDay + 20) % 24_000; }, 1000);
-  /** The last of the others lies down: the server wakes everyone, and its new hour comes a moment after the wake. */
-  const othersSleepAfter = (ms: number) => setTimeout(() => {
+  /** The server's own hour, and when it sends it: what it sends after the wake is the morning's. */
+  let hour = bot.time.timeOfDay as number, quietUntil = 0;
+  const tell = () => { if (Date.now() < quietUntil) return; bot.time.timeOfDay = hour; bot.emit('time'); };
+  if (!options.stopped) clock = setInterval(() => { hour = (hour + 20) % 24_000; tell(); }, 1000);
+  /** The last of the others lies down: the server wakes everyone, and its new hour comes `late` ms after the wake (0.7 s; more on a slow server). */
+  const othersSleepAfter = (ms: number, late = 700) => setTimeout(() => {
+    hour = 0;
+    quietUntil = Date.now() + late;
     if (bot.isSleeping) { bot.isSleeping = false; bot.emit('wake'); }
-    setTimeout(() => { bot.time.timeOfDay = 0; }, 700);
+    setTimeout(tell, late);
   }, ms);
   return { bot, placed, inventory, gotUp, othersSleepAfter };
 }
@@ -147,6 +152,33 @@ describe('what is not a morning is not told as one', () => {
     expect(out.ok).toBe(false);
     expect(out.text).toContain('朝になる前に起こされた');
     expect(out.text).not.toContain('朝にした');
+  });
+
+  it('a slow server: the hour comes 6 s after the wake, and it is the morning still (review: told as a wake in the night after 3 s)', async () => {
+    const w = world({ x: 1000 });
+    w.othersSleepAfter(40_000, 6_000);
+    const out = await run(sleep(ctxOf(w.bot), {}), 60_000);
+    expect(out.text).toContain('朝にした');
+    expect(out.ok).toBe(true);
+  });
+
+  it('her bed is broken in the night, her health is whole: said by the hours that follow, not after ten seconds, and nothing of the wait is left', async () => {
+    const w = world({ x: 1100 });
+    const began = Date.now(), listeners = w.bot.listenerCount('time');
+    setTimeout(() => { w.bot.isSleeping = false; w.bot.emit('wake'); }, 5_500);
+    const out = await run(sleep(ctxOf(w.bot), {}), 60_000);
+    expect(out.ok).toBe(false);
+    expect(out.text).toContain('朝になる前に起こされた');
+    expect(Date.now() - began).toBeLessThan(10_000);
+    expect(w.bot.listenerCount('time')).toBe(listeners);
+  });
+
+  it('a bot that cannot listen for the wake: the clocks of the body run on', async () => {
+    const { sleepUntilMorning } = await import('../../src/services/minebot/utils/morning.js');
+    const { liesInBed } = await import('../../src/services/minebot/utils/bedClock.js');
+    const bot: any = { isSleeping: true, health: 20, time: { timeOfDay: NIGHT }, once: () => { throw new Error('gone'); }, removeListener: () => bot };
+    await expect(sleepUntilMorning(bot)).rejects.toThrow('gone');
+    expect(liesInBed(bot)).toBe(false);
   });
 
   it('an hour that does not move never brings a morning: up after a minute, and says why', async () => {

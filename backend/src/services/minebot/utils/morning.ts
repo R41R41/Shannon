@@ -14,8 +14,13 @@ export const isNight = (timeOfDay: number) => timeOfDay >= NIGHT_FROM && timeOfD
 
 /** How often the bed is looked at: a stop, a wake and the hour are seen within this. */
 const LOOK_MS = 200;
-/** After a wake the server's time (sent about once a second) may still be the night's: waited for this long before the wake is called one in the night. */
-const WAKE_HOUR_MS = 3_000;
+/**
+ * After a wake the hour here may still be the night's. The server sends its hour about once a second, and later than that when it runs slowly (a review on 12/1: more than 3 s at
+ * fewer than 7 ticks a second, and a morning was told as a wake in the night). What it sends after the wake is the hour that goes with the wake, so this many of them decide it
+ * (one more than needed). With none, the wake is called one in the night after WAKE_HOUR_MS.
+ */
+const WAKE_HOURS = 2;
+const WAKE_HOUR_MS = 10_000;
 /** The morning by the hour with no wake heard: the body is said to be through the night after this (its caller gets it up). */
 const NO_WAKE_MS = 2_000;
 /** The hour not moving for this long (the daylight cycle is off): no morning will come. */
@@ -73,8 +78,8 @@ export async function sleepUntilMorning(bot: SleeperBot, options: SleepWait = {}
   let hour = hourOf(bot), hourAt = began, morningAt: number | null = null, nextWord = began + FIRST_WORD_MS;
   const onWake = () => { woke = true; };
   const up = lieDown(bot);
-  bot.once('wake', onWake);
   try {
+    bot.once('wake', onWake);
     for (;;) {
       if (options.stopped?.()) return 'stopped';
       lay ||= !!bot.isSleeping;
@@ -96,13 +101,21 @@ export async function sleepUntilMorning(bot: SleeperBot, options: SleepWait = {}
   } finally { up(); bot.removeListener('wake', onWake); }
 }
 
-/** A wake: the morning when the hour says so within WAKE_HOUR_MS, else one in the night. A body that lost health is not kept waiting for the hour (something is hitting it). */
+/**
+ * A wake: the morning when the hour says so, else one in the night (WAKE_HOURS hours sent after the wake, or none in WAKE_HOUR_MS). A body that lost health is not kept waiting for
+ * the hour (something is hitting it).
+ */
 async function wokenFor(bot: SleeperBot, health: number, options: SleepWait): Promise<SleepEnd> {
   const until = Date.now() + WAKE_HOUR_MS;
-  for (;;) {
-    if (isMorning(bot)) return 'morning';
-    if (Number(bot.health ?? health) < health || Date.now() >= until) return 'woken';
-    if (options.stopped?.()) return 'stopped';
-    await pause(Math.min(100, LOOK_MS));
-  }
+  let hours = 0;
+  const onTime = () => { hours += 1; if (hours < WAKE_HOURS) bot.once('time', onTime); };
+  try {
+    bot.once('time', onTime);
+    for (;;) {
+      if (isMorning(bot)) return 'morning';
+      if (Number(bot.health ?? health) < health || hours >= WAKE_HOURS || Date.now() >= until) return 'woken';
+      if (options.stopped?.()) return 'stopped';
+      await pause(Math.min(100, LOOK_MS));
+    }
+  } finally { bot.removeListener('time', onTime); }
 }
