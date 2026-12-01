@@ -7,6 +7,7 @@ import { LiveSpeechCourier } from '../../../common/liveSpeech.js';
 import type { LiveRoom, LiveSpeechReceipt } from '../../../common/liveSpeech.js';
 import { MINECRAFT_CONTROL_PATH, type MinecraftControlCommand as Command, type MinecraftControlReceipt as Receipt,
   type MinecraftControlReply, type MinecraftQueueProgress, type MinecraftSkillDefinition } from './minecraftControlContract.js';
+import { awakeTimeout } from '../../utils/bedClock.js';
 import { BodyQueue, dangerOfEnd, droppedBecause, droppedByDanger, EXPIRED_TEXT, notStarted, QUEUE_ACCEPT_WINDOW_MS, readEnvelope, type ItemEnd, type QueueEnvelope } from './bodyQueue.js';
 import { startVerdict, type BodyTimes, type BodyVersion, type CutBy, type ItemOutcome, type QueueRef } from './continueContract.js';
 import type { Lapse } from './lapse.js';
@@ -33,6 +34,8 @@ export interface CommonFcaActuator {
   check?(condition: ActCondition): { ok: boolean; words: string; /** The condition could not be judged (a furnace nobody recorded): the item is not started either way (continue contracts, 2). */ unknown?: boolean };
   /** Task queue: how far the running act is (its hand, its pass), without the command's id. */
   progress?(): Omit<MinecraftQueueProgress, 'id'> | null;
+  /** All the time (ms) the body has lain in a bed waiting for the morning: the clocks of its commands leave it out (utils/bedClock). Absent: none. */
+  sleptMs?(): number;
   /** The fix run (2026-10-28): a release that names a hold (`context.incident.cancel`) ends it and moves the world again. */
   cancelIncident?(id: string): Promise<IncidentRelease>;
   /** Run 44, resume 1: a release that names a hold to resume (`context.incident.resume`), sent by the head before the held act goes again. */
@@ -112,6 +115,8 @@ export class CommonFcaControlLoop {
   private readonly active = new Map<string, { controller: AbortController; running: Promise<void>; headBoot?: string }>();
   /** Continue contracts: when each command was accepted, the head's start-up id (the last reply's), and the failure a kept item went on despite. */
   private readonly acceptedAt = new Map<string, number>();
+  /** The time slept when each command came (what is slept after that is left out of its start-by). */
+  private readonly acceptedSlept = new Map<string, number>();
   private headBoot: string | null = null;
   private readonly keptDespite = new Map<string, NonNullable<ItemOutcome['keptDespite']>>();
   private unbindDeath?: () => void;
@@ -265,6 +270,8 @@ export class CommonFcaControlLoop {
     const now = (this.options.now ?? Date.now)();
     this.acceptedAt.set(command.id, now);
     if (this.acceptedAt.size > 400) this.acceptedAt.delete(this.acceptedAt.keys().next().value as string);
+    this.acceptedSlept.set(command.id, this.slept());
+    if (this.acceptedSlept.size > 400) this.acceptedSlept.delete(this.acceptedSlept.keys().next().value as string);
     const context = command.context;
     const cleanup = command.kind === 'stop' || command.kind === 'release';
     // Task queue: an `act` carrying an envelope is an item (null: it carries one that is not well formed, so it is refused as a shape).
@@ -393,7 +400,7 @@ export class CommonFcaControlLoop {
         return;
       }
     }
-    const verdict = notStarted(envelope, now, this.options.actuator.check?.bind(this.options.actuator));
+    const verdict = notStarted(envelope, now - this.sleptSince(command.id), this.options.actuator.check?.bind(this.options.actuator));
     if (!verdict) { this.launch(command, key, false, false); return; }
     this.closeUnstarted(command, verdict.outcome, verdict.failureType, verdict.result);
     this.queue.note(envelope.queue, envelope.item, { goal: 'not_started', end: 'not_run', released: true, code: verdict.failureType });
@@ -451,7 +458,7 @@ export class CommonFcaControlLoop {
   }
   /** An item still waiting past its start-by time is dropped now, with the ones that depend on it (the receipt need not wait for the item ahead to end). */
   private dropExpired(): void {
-    const late = this.queue.firstExpired((this.options.now ?? Date.now)());
+    const late = this.queue.firstExpired((this.options.now ?? Date.now)(), command => this.sleptSince(command.id));
     if (!late) return;
     this.queue.removeWithDependents(late.id).forEach((command, index) => this.closeUnstarted(command, 'cancelled', index === 0 ? 'queue_expired' : 'queue_dropped',
       index === 0 ? EXPIRED_TEXT : droppedBecause(late.queue?.item ?? '-', 'queue_expired'),
@@ -471,6 +478,9 @@ export class CommonFcaControlLoop {
   private settleOwner(key: string): void {
     if (!this.held && this.owner === key && this.active.size === 0 && !this.queue.busy) this.owner = null;
   }
+  private slept(): number { return this.options.actuator.sleptMs?.() ?? 0; }
+  /** The time slept since the command came. */
+  private sleptSince(id: string): number { const now = this.slept(); return Math.max(0, now - (this.acceptedSlept.get(id) ?? now)); }
   /** The running item's progress for the poll: its command id and how far it has got. */
   private queueFields(): { queue?: MinecraftQueueProgress } {
     const id = this.queue.runningId;
@@ -494,7 +504,9 @@ export class CommonFcaControlLoop {
     const controller = new AbortController();
     this.watch(() => this.options.observer?.commandStarted?.(command));
     // An item's limit counts from its start (it may have waited); any other command's deadline is the one the API set.
-    const timeout = setTimeout(() => controller.abort('deadline'), cleanup ? 3000 : envelope ? envelope.maxMs : Math.max(1, Date.parse(command.deadlineAt) - now));
+    // 12/1: the time lain in a bed waiting for the morning is not counted (utils/bedClock), but for a cleanup and a reader (it runs beside the sleep).
+    const clearLimit = awakeTimeout(cleanup || readOnly ? () => 0 : () => this.slept(),
+      cleanup ? 3000 : envelope ? envelope.maxMs : Math.max(1, Date.parse(command.deadlineAt) - now), () => controller.abort('deadline'));
     const startedAt = now;
     const head = (command.context as { headBoot?: string } | undefined)?.headBoot ?? command.queue?.madeIn?.headBoot;
     const running = Promise.resolve().then(async () => {
@@ -538,7 +550,7 @@ export class CommonFcaControlLoop {
       // (Not while another command of this owner still runs or waits beside it: the last one to end gives the owner back.)
       if (!historicalCleanup && !this.held && receipt.inputsReleased && this.owner === key && ![...this.active.keys()].some(id => id !== command.id) && !this.queue.busy) this.owner = null;
     }).finally(() => {
-      clearTimeout(timeout); this.active.delete(command.id); this.beside.delete(command.id);
+      clearLimit(); this.active.delete(command.id); this.beside.delete(command.id);
       // Two commands of the owner that end together: the one that ends last gives the owner back (the other was still in `active` when the first ended).
       if (!cleanup && !historicalCleanup) this.settleOwner(key);
     });

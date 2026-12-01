@@ -4,6 +4,7 @@ import { isThreatEntity, type ThreatBody } from '../hostileMobHints.js';
 import { lifeOf } from '../life.js';
 import { keptBedNear } from '../keptBeds.js';
 import type { Cell } from '../localMap.js';
+import { isNight, NIGHT_FROM, NIGHT_TO, SLEEP_MOST_MS, type SleepEnd } from '../morning.js';
 import { StepStopped, stopped, waitUntil, type StepContext, type StepOutcome } from './common.js';
 
 /**
@@ -16,12 +17,15 @@ import { StepStopped, stopped, waitUntil, type StepContext, type StepOutcome } f
  * is in the game's box, the hand stops with the facts and the head decides (move, wall in, fight, or work on).
  */
 
-/** The game's own test (bed.js and the server): sleep only between these ticks of the day, and no monster within 8 blocks across and 5 up or down. */
-export const NIGHT_FROM = 12542;
-export const NIGHT_TO = 23459;
+/** The hours one may lie down in are utils/morning's, with the wait for the morning. */
+export { isNight, NIGHT_FROM, NIGHT_TO };
+/** The game's own test (bed.js and the server): no monster within 8 blocks across and 5 up or down. */
 const BOX_ACROSS = 8;
 const BOX_UP = 5;
-/** Placing, sleeping (the night passes about five seconds after the body lies down; the skill waits ten) and digging the bed back. */
+/**
+ * Walking to the bed or placing one, lying down, and digging it back. The wait for the morning between them is not in it (owner, 12/1: a clock got her up before the others on the
+ * server had lain down): no clock of the body's runs while she lies there (utils/bedClock).
+ */
 export const SLEEP_SECONDS = 45;
 export const SLEEP_SECONDS_MAX = 60;
 /** A bed standing this near is used as it is (the skill's own search). */
@@ -53,8 +57,6 @@ const URGENT_HANDS: ReadonlySet<string> = new Set(['eat', 'fight', 'attack', 'sh
 const DUE_THREAT_M = 20;
 const DUE_LOW_HEALTH = 10;
 
-export const isNight = (timeOfDay: number) => timeOfDay >= NIGHT_FROM && timeOfDay <= NIGHT_TO;
-
 /** Every enemy in the box the game forbids sleep for (the threat test the floor uses everywhere else), nearest first. */
 export function enemiesInSleepBox(bot: SleepBody, now = Date.now(), across = BOX_ACROSS, up = BOX_UP): Array<{ name: string; distance: number; at: Cell }> {
   const at = bot.entity?.position;
@@ -83,7 +85,7 @@ export function enemyWords(enemies: Array<{ name: string; distance: number }>): 
 /** Ticks until the night window opens again (from day or from the morning past it). */
 const ticksToNight = (timeOfDay: number) => ((NIGHT_FROM - timeOfDay) % 24000 + 24000) % 24000;
 
-type SkillResult = { success?: boolean; result?: string; nightPassed?: boolean; bedLeft?: boolean; bedKept?: string; /** The beds left before that were taken up or named (the words, or ''). */ bedOld?: string; failureType?: string };
+type SkillResult = { success?: boolean; result?: string; nightPassed?: boolean; nightEnd?: SleepEnd; bedLeft?: boolean; bedKept?: string; /** The beds left before that were taken up or named (the words, or ''). */ bedOld?: string; failureType?: string };
 type SleepSkill = { bot: unknown; rootBot?: unknown; maxDurationMs?: number; runImpl(...args: unknown[]): Promise<SkillResult> };
 
 export interface SleepArgs { item?: string; seconds?: number; on?: boolean }
@@ -140,6 +142,9 @@ export async function sleep(ctx: StepContext, args: SleepArgs): Promise<StepOutc
   if (!skill) return none('not_slept', 'sleep-in-bed が無い');
   const bedName = args.item ?? beds[0]?.name ?? 'ベッド';
   const timeoutMs = Math.max(1000, Math.min((args.seconds ?? SLEEP_SECONDS) * 1000, ctx.deadline - Date.now()));
+  const healthBefore = Math.round(Number(bot.health ?? 20) * 10) / 10;
+  const waiting = (nightLeft: number | null) => ctx.progress?.(nightLeft === null ? 'ベッドで寝て、雷雨がやむのを待っている'
+    : `ベッドで寝て、朝を待っている（ほかの人も寝れば早く朝になる。夜明けまでは約 ${nightLeft} 秒）`);
   const native = nativeActionHost(bot), keeper = lifeOf(native), startLife = keeper?.view();
   const entity = native.entity, client = native._client, dimension = native.game?.dimension;
   let changed = false, closed = false, entered = false;
@@ -169,7 +174,7 @@ export async function sleep(ctx: StepContext, args: SleepArgs): Promise<StepOutc
       ctx.stop.addEventListener('abort', getUp, { once: true });
       owner?.controller.signal.addEventListener('abort', getUp, { once: true });
       skill.bot = port;
-      try { return await skill.runImpl(false, false, { leaveIfNight: true, noDig: true }) as never; }
+      try { return await skill.runImpl(false, false, { leaveIfNight: true, noDig: true, waiting, stopped: () => ctx.stop.aborted || !!owner?.controller.signal.aborted }) as never; }
       finally {
         ctx.stop.removeEventListener('abort', getUp);
         owner?.controller.signal.removeEventListener('abort', getUp);
@@ -196,7 +201,14 @@ export async function sleep(ctx: StepContext, args: SleepArgs): Promise<StepOutc
     : result.bedKept ? `ベッドは復活用に置いたまま${where}（ここが復活地点。拾わない）`
       : result.bedLeft ? `ベッドは置いたまま（${where}）` : 'ベッドは拾い直した';
   const old = result.bedOld ?? '';
-  if (!result.nightPassed) return none('night_went_on', `${bedName}で寝たが夜は明けなかった（起きているプレイヤーがいる）。起き上がった。${bed}${old}`);
+  if (!result.nightPassed) {
+    const health = Math.round(Number(bot.health ?? healthBefore) * 10) / 10;
+    const why = result.nightEnd === 'woken' ? `朝になる前に起こされた（体力 ${healthBefore} → ${health}）`
+      : result.nightEnd === 'out_of_time' ? `${SLEEP_MOST_MS / 60_000} 分待っても朝にならなかった。起き上がった`
+        : result.nightEnd === 'hour_stopped' ? 'ゲームの時刻が進まないので、朝にならない。起き上がった'
+          : '夜は明けなかった。起き上がった';
+    return none('night_went_on', `${bedName}で寝たが、${why}。${bed}${old}`);
+  }
   // The server's time update comes a moment after the wake: the tick in the line is the morning's, not the night's last.
   await waitUntil(ctx, () => !isNight(Number(bot.time?.timeOfDay ?? 0)), 1500).catch(() => false);
   return { ok: true, text: `${bedName}で寝て朝にした（今 ${Number(bot.time?.timeOfDay ?? 0)}）。${bed}${old}` };

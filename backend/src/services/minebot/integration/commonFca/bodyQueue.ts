@@ -203,8 +203,10 @@ export class BodyQueue {
     this.waiting.splice(0, this.waiting.length, ...survivors);
     return taken;
   }
-  /** The first waiting command whose start-by time has passed, or undefined. */
-  firstExpired(now: number): Command | undefined { return this.waiting.find(command => Date.parse(command.queue?.startBy ?? '') < now); }
+  /** The first waiting command whose start-by time has passed, or undefined. `slept`: the time slept since the command came, left out of it (utils/bedClock). */
+  firstExpired(now: number, slept: (command: Command) => number = () => 0): Command | undefined {
+    return this.waiting.find(command => Date.parse(command.queue?.startBy ?? '') < now - slept(command));
+  }
   /** Every waiting command, taken. */
   clear(): Command[] { return this.waiting.splice(0); }
   /** Every waiting command that matches, taken. */

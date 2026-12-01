@@ -11,6 +11,7 @@ import { STAND_USE_REACH } from '../utils/workstationAccess.js';
 import { hostileNear, PICKUP_SAFE_RANGE } from './craftOne.js';
 import { anchorNear, decideBedKeep, type BedKeepBot } from '../utils/bedKeep.js';
 import { BED_CARRY_NOTE } from '../utils/bedNotes.js';
+import { SLEEP_MOST_MS, sleepUntilMorning, type SleepEnd } from '../utils/morning.js';
 import { isRespawnAt, KEPT_WALK_MS, keptBedNear, leftNoteAt, oldBedsAround, ownBedsNear, REUSE_BED_M, RETAKE_BUDGET_MS, RETAKE_OLD_BED_M } from '../utils/keptBeds.js';
 
 const { goals } = pathfinder;
@@ -28,6 +29,26 @@ const BED_APPROACH_STEPS = 24;
 const BED_APPROACH_CELLS = 3000;
 /** Blocks put into a hole in the floor under a bed, in the order used (rock the body has to spare). */
 const BED_FILLERS = ['cobblestone', 'cobbled_deepslate', 'andesite', 'diorite', 'granite', 'tuff', 'dirt', 'stone', 'deepslate', 'netherrack'];
+/** The skill run by itself (not the act's sleep hand) comes back after this, still in the bed. */
+const ALONE_WAIT_MS = 10_000;
+/** How a wait in the bed that did not reach the morning ended, after 「〜眠りましたが、」. */
+const NIGHT_WENT_ON: Record<SleepEnd, string> = {
+  morning: '',
+  woken: '朝になる前に起こされました',
+  stopped: '朝になる前に止められました',
+  out_of_time: `${SLEEP_MOST_MS / 60_000} 分待っても夜は明けませんでした。起き上がりました`,
+  hour_stopped: 'ゲームの時刻が進まないので、夜は明けませんでした。起き上がりました',
+};
+/** What the act's sleep hand tells the skill (a call without them is the skill run by itself). */
+export interface BedOptions {
+  /** Get up when the wait ended before the morning (an act cannot go on from a bed). */
+  leaveIfNight?: boolean;
+  /** Dig no spot, and no tunnel to one. */
+  noDig?: boolean;
+  /** The caller's stop, and its word while the body waits (utils/morning). */
+  stopped?: () => boolean;
+  waiting?: (nightLeft: number | null) => void;
+}
 export const isFreeCell =(block: { name?: string } | null | undefined) => !!block && REPLACEABLE.has(String(block.name));
 /**
  * Foot cells where a bed did not come lately, by "x,y,z" with the time (end1109o11: the same cell was chosen four times in one night,
@@ -289,8 +310,8 @@ class SleepInBed extends InstantSkill {
    * lay down (keptBeds.leftNoteAt; after it, every bed slept in is the respawn point and looks like the body's own). One left only to be carried is judged in the morning as a bed set
    * down is (bedKeep): kept by a gate or the portal room, else taken back into the pack.
    */
-  private async ownBedSlept(bed: { name?: string; position: { x: number; y: number; z: number } }, rested: { success: boolean; result: string; nightPassed: boolean }, left: string | null)
-    : Promise<{ success: boolean; result: string; nightPassed: boolean; bedLeft?: boolean; bedKept?: string }> {
+  private async ownBedSlept(bed: { name?: string; position: { x: number; y: number; z: number } }, rested: { success: boolean; result: string; nightPassed: boolean; nightEnd?: SleepEnd }, left: string | null)
+    : Promise<{ success: boolean; result: string; nightPassed: boolean; nightEnd?: SleepEnd; bedLeft?: boolean; bedKept?: string }> {
     if (!rested.success || !left) return rested;
     const at = bed.position;
     if (left === BED_CARRY_NOTE) {
@@ -361,7 +382,21 @@ class SleepInBed extends InstantSkill {
   }
 
   /**
-   * Still asleep when the wait for morning ended (another player on the server is awake, so the night goes on): with `leaveIfNight` the body
+   * Waits in the bed for the morning itself (utils/morning), not for a time of its own (12/1: ten seconds got her up before the others on the server had lain down). The skill run by
+   * itself comes back after ALONE_WAIT_MS still in the bed, as before: nothing here gets the body up in the night.
+   */
+  private async waitInBed(options: BedOptions): Promise<SleepEnd> {
+    const end = await sleepUntilMorning(this.bot as never, {
+      ...(options.leaveIfNight ? {} : { mostMs: ALONE_WAIT_MS }),
+      stopped: () => this.shouldInterrupt() || !!options.stopped?.(),
+      waiting: options.waiting,
+    });
+    if (end === 'morning') await this.getUpIfNight(true);
+    return end;
+  }
+
+  /**
+   * Still in the bed when the wait ended (it took too long, the hour does not move, or the morning came with no wake heard): with `leaveIfNight` the body
    * gets up, so that it is not left lying in a bed it cannot act from (the act's sleep hand, utils/primitives/sleep). True when it is up.
    */
   private async getUpIfNight(leaveIfNight: boolean): Promise<boolean> {
@@ -379,7 +414,7 @@ class SleepInBed extends InstantSkill {
    * `options.noDig` (the act's sleep hand): no spot is made by digging, and the walks to a bed or a spot cut no tunnel (rockTravel off). Where
    * there is no spot it says so (`no_bed_spot`); whether to dig one is the head's.
    */
-  async runImpl(wakeUp?: boolean, isTakeBed?: boolean, options: { leaveIfNight?: boolean; noDig?: boolean } = {}) {
+  async runImpl(wakeUp?: boolean, isTakeBed?: boolean, options: BedOptions = {}) {
     try {
       // ベッドから起きる場合
       if (wakeUp) {
@@ -535,31 +570,12 @@ class SleepInBed extends InstantSkill {
           const left = leftNoteAt(this.bot, bed.position);
           await sleepPatiently(this.bot as never, bed);
 
-          // 起床を待つ
-          const rested = await new Promise<{ success: boolean; result: string; nightPassed: boolean }>((resolve) => {
-            const timeout = setTimeout(() => {
-              this.bot.removeListener('wake', onWake);
-              resolve({
-                success: true,
-                result: '既存のベッドで眠りました',
-                nightPassed: false,
-              });
-            }, 10000);
-
-            const onWake = () => {
-              clearTimeout(timeout);
-              this.bot.removeListener('wake', onWake);
-              resolve({
-                success: true,
-                result: '既存のベッドで眠り、朝になりました',
-                nightPassed: true,
-              });
-            };
-
-            this.bot.once('wake', onWake);
-          });
+          // 朝になるまで寝て待つ（決まった秒数では起きない）
+          const end = await this.waitInBed(options);
+          const rested = { success: true, nightPassed: end === 'morning', nightEnd: end,
+            result: end === 'morning' ? '既存のベッドで眠り、朝になりました' : '既存のベッドで眠りました' };
           if (!rested.nightPassed && options.leaveIfNight && await this.getUpIfNight(true)) {
-            return await this.ownBedSlept(bed, { ...rested, result: `${rested.result}が、夜は明けませんでした（ほかに起きているプレイヤーがいます）。起き上がりました` }, left);
+            return await this.ownBedSlept(bed, { ...rested, result: `${rested.result}が、${NIGHT_WENT_ON[end]}` }, left);
           }
           return await this.ownBedSlept(bed, rested, left);
         } catch (error: any) {
@@ -693,31 +709,24 @@ class SleepInBed extends InstantSkill {
         // ベッドで寝る
         await sleepPatiently(this.bot as never, placedBed);
 
-        // 起床を待つ
-        const slept = await new Promise<{ success: boolean; result: string; woke: boolean }>((resolve) => {
-          const timeout = setTimeout(() => {
-            this.bot.removeListener('wake', onWake);
-            resolve({ success: true, result: 'ベッドを設置して眠りました', woke: false });
-          }, 10000);
-
-          const onWake = () => {
-            clearTimeout(timeout);
-            this.bot.removeListener('wake', onWake);
-            resolve({ success: true, result: 'ベッドを設置して眠り、朝になりました', woke: true });
-          };
-
-          this.bot.once('wake', onWake);
-        });
+        // 朝になるまで寝て待つ（決まった秒数では起きない）
+        const end = await this.waitInBed(options);
+        const slept = { success: true, woke: end === 'morning', result: end === 'morning' ? 'ベッドを設置して眠り、朝になりました' : 'ベッドを設置して眠りました' };
         // Woken: the bed this call set down goes back into the pack (run 17 left its only bed where it slept and came to the next
         // night without one). Not while still asleep: that would wake the body.
         const at = placedBed.position ?? foot;
         const nightPassed = slept.woke;
-        // The night did not pass (another player is awake): with `leaveIfNight` the body gets up and takes its bed back all the same.
-        if (!slept.woke && options.leaveIfNight && await this.getUpIfNight(true)) slept.result += 'が、夜は明けませんでした（ほかに起きているプレイヤーがいます）。起き上がりました';
-        else if (!slept.woke || this.bot.isSleeping) return { success: slept.success, nightPassed, bedLeft: true, result: `${slept.result}。置いたベッドは(${at.x}, ${at.y}, ${at.z})にあります（起きたら dig-block-at takeEquipment=true で拾えます）` };
+        // Stopped (the head's word, a reflex): this action can take nothing up any more. The bed is remembered, to be carried on later.
+        if (end === 'stopped') {
+          this.noteBedLeft(at, 'carry');
+          return { success: true, nightPassed, nightEnd: end, bedLeft: true, result: `${slept.result}が、${NIGHT_WENT_ON.stopped}。置いたベッドは(${at.x}, ${at.y}, ${at.z})にあります` };
+        }
+        // The night did not pass: with `leaveIfNight` the body gets up and takes its bed back all the same.
+        if (!slept.woke && options.leaveIfNight && await this.getUpIfNight(true)) slept.result += `が、${NIGHT_WENT_ON[end]}`;
+        else if (!slept.woke || this.bot.isSleeping) return { success: slept.success, nightPassed, nightEnd: end, bedLeft: true, result: `${slept.result}。置いたベッドは(${at.x}, ${at.y}, ${at.z})にあります（起きたら dig-block-at takeEquipment=true で拾えます）` };
         if (hostileNear(this.bot as any, PICKUP_SAFE_RANGE)) {
           this.noteBedLeft(at, 'carry');
-          return { success: true, nightPassed, bedLeft: true, result: `${slept.result}。敵が近いので、ベッド(${at.x}, ${at.y}, ${at.z})はそのままにしました（後で dig-block-at takeEquipment=true で拾えます）` };
+          return { success: true, nightPassed, nightEnd: end, bedLeft: true, result: `${slept.result}。敵が近いので、ベッド(${at.x}, ${at.y}, ${at.z})はそのままにしました（後で dig-block-at takeEquipment=true で拾えます）` };
         }
         // 11/30: a bed by the gate or the stronghold's portal room is left as the respawn point (utils/bedKeep has the rule and what keeps run 17's night safe).
         const keep = decideBedKeep(this.bot as unknown as BedKeepBot, at);
@@ -725,11 +734,11 @@ class SleepInBed extends InstantSkill {
           this.noteBedLeft(at, 'respawn', keep.why);
           // The one before it is no longer the point: taken up when it is quick, named when it is not (so the pack does not lose a bed a night).
           const before = await this.takeOldBeds(at);
-          return { success: true, nightPassed, bedLeft: true, bedKept: keep.why ?? undefined, bedOld: before, result: `${slept.result}。ベッド(${at.x}, ${at.y}, ${at.z})は${keep.text}${before}` };
+          return { success: true, nightPassed, nightEnd: end, bedLeft: true, bedKept: keep.why ?? undefined, bedOld: before, result: `${slept.result}。ベッド(${at.x}, ${at.y}, ${at.z})は${keep.text}${before}` };
         }
         const taken = await this.takeBedBack(at, placedBed.name);
         if (!taken.success) this.noteBedLeft(at, 'carry');
-        return { success: true, nightPassed, bedLeft: !taken.success, result: `${slept.result}。${taken.success ? 'ベッドは拾い直しました' : taken.notTaken}${keep.text ? `（${keep.text}）` : ''}` };
+        return { success: true, nightPassed, nightEnd: end, bedLeft: !taken.success, result: `${slept.result}。${taken.success ? 'ベッドは拾い直しました' : taken.notTaken}${keep.text ? `（${keep.text}）` : ''}` };
       } catch (error: any) {
         // Run 6: the bed was set down and the sleep failed, and the pack had no bed for the rest of the run. Whatever failed after the
         // place, the bed goes back into the pack (not while an enemy is near, and not while the body lies in it).
