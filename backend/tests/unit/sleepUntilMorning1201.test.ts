@@ -30,11 +30,13 @@ function world(options: { x: number; standing?: boolean; hour?: number; stopped?
   };
   const beds = (within: number) => [...placed].filter(([, name]) => name.endsWith('_bed')).map(([cell]) => new Vec3(...cell.split(',').map(Number) as [number, number, number]))
     .filter(cell => cell.distanceTo(bot.entity.position) <= within);
+  /** The server's own hour, and the one it sent last (a test that sets the hour sets both). */
+  let hour = options.hour ?? NIGHT, told = hour, quietUntil = 0;
   /** When she got up by her own doing, and the hour then. */
   const gotUp: Array<{ afterMs: number; hour: number }> = [];
   const began = Date.now();
   const bot: any = Object.assign(new EventEmitter(), {
-    username: 'Shannon', health: 20, food: 20, game: { dimension: 'overworld' }, time: { timeOfDay: options.hour ?? NIGHT, day: 3 }, isSleeping: false, isRaining: false, thunderState: 0,
+    username: 'Shannon', health: 20, food: 20, game: { dimension: 'overworld' }, time: { get timeOfDay() { return told; }, set timeOfDay(value: number) { hour = told = value; }, day: 3 }, isSleeping: false, isRaining: false, thunderState: 0,
     executingSkill: false, interruptExecution: false, entities: {} as Record<string, any>,
     entity: { id: 1, name: 'player', position: new Vec3(options.x + 0.5, 64, 0.5), yaw: 0, pitch: 0, onGround: true, height: 1.8 },
     registry: { blocksByName: {}, entitiesByName: {}, itemsByName: {}, items: {} },
@@ -57,9 +59,8 @@ function world(options: { x: number; standing?: boolean; hour?: number; stopped?
     return { success: true, result: 'dug' };
   });
   bot.instantSkills = { getSkill: (name: string) => (name === 'sleep-in-bed' ? skill : undefined) };
-  /** The server's own hour, and when it sends it: what it sends after the wake is the morning's. */
-  let hour = bot.time.timeOfDay as number, quietUntil = 0;
-  const tell = () => { if (Date.now() < quietUntil) return; bot.time.timeOfDay = hour; bot.emit('time'); };
+  /** What the server sends after the wake is the morning's hour. */
+  const tell = () => { if (Date.now() < quietUntil) return; told = hour; bot.emit('time'); };
   if (!options.stopped) clock = setInterval(() => { hour = (hour + 20) % 24_000; tell(); }, 1000);
   /** The last of the others lies down: the server wakes everyone, and its new hour comes `late` ms after the wake (0.7 s; more on a slow server). */
   const othersSleepAfter = (ms: number, late = 700) => setTimeout(() => {
