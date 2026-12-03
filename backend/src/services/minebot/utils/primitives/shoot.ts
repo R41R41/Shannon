@@ -18,6 +18,7 @@ import { arrowSegmentCells, firstSolidInArrowSegment } from '../arrowSegment.js'
 import { holdShieldForDraw, msSinceShotComing } from '../shieldBlock.js';
 import { dig } from './dig.js';
 import { place } from './place.js';
+import { RELEASE_PHASE_MS, forgetLob, goalPointOf, landedIn, lobAimFor, noteLobLanding, shiftFor, spinUntil, useStartedAt, watchArrow, EYE_HEIGHT, type ArrowLanding, type LobAim } from './lobDraw.js';
 
 /**
  * shoot: a bow or a crossbow at a creature or a cell (the owner's dragon list, 2026-10-21). The aim allows for the arrow's fall (the
@@ -772,6 +773,10 @@ export async function shoot(ctx: StepContext, args: ShootArgs): Promise<StepOutc
       if (refusal) { if (shot === 0) return finish(refusal); results.push(refusal.text); break; }
     }
     let cancelled: string | null = null;
+    // 12/3: a cell behind a wall is lobbed (lobDraw.ts), and the shot's own arrow is read to the end for the next one.
+    const lobTry = !crossbow && !target && args.at ? lobAimIfBlocked(bot, args.at, speed) : null;
+    const lob = lobTry?.aim ?? null;
+    if (lob) noteShootDiagnostic(bot, () => ({ stage: 'lob-plan', shot: shot + 1, eyes: lob.eyes, goal: lob.goal, shift: lob.shift, plan: { ...lob.plan } }));
     /** The aim from where the body and the target are now: the fall allowed for, the target led by its speed over the flight. */
     const aimNow = async (): Promise<ShotAim | null> => {
       const now = target ? bot.entities?.[target.id] : null;
@@ -810,6 +815,7 @@ export async function shoot(ctx: StepContext, args: ShootArgs): Promise<StepOutc
     let aim: ShotAim | null = null;
     let shield: { release: () => void } | null = null;
     let draw: ReturnType<typeof guardDraw> | null = null;
+    let watch: ReturnType<typeof watchArrow> | null = null, usedAt = 0, landing: ArrowLanding | null = null;
     // An arrow seen leaving the body (a bow with Infinity takes none from the pack, so the count alone cannot tell).
     let arrowSeen = false;
     const onSpawn = (entity: any) => {
@@ -819,10 +825,10 @@ export async function shoot(ctx: StepContext, args: ShootArgs): Promise<StepOutc
     try {
       // A volley in flight is taken on the shield first (a blaze sends three, then rests): the draw starts in the lull.
       for (let waited = 0; waited < VOLLEY_WAIT_MS && msSinceShotComing(bot) < VOLLEY_QUIET_MS; waited += 100) await wait(ctx, 100);
-      const first = await aimNow();
+      const first = lob ? { yaw: lob.plan.yaw, pitch: lob.plan.pitch, ticks: lob.plan.flightTicks, far: 0 } : await aimNow();
       if (first && first.ticks > 0) await guard(ctx, Promise.resolve(bot.look(first.yaw, first.pitch, true)), 1000);
       // A raised shield keeps the server from starting the draw at all; it comes down first, and the reflex keeps off the hands until the release.
-      const held = holdShieldForDraw(bot, charge * 1000 + DRAW_HOLD_SPARE_MS);
+      const held = holdShieldForDraw(bot, (lob ? lob.plan.drawTicks * 50 : charge * 1000) + DRAW_HOLD_SPARE_MS);
       shield = held;
       if (held.lowered) await wait(ctx, 100);
       // end1108c S7 19:06:08: three draws let no arrow go (矢が減っていない) while the cover reflex had the hands. Something still in use
@@ -834,10 +840,22 @@ export async function shoot(ctx: StepContext, args: ShootArgs): Promise<StepOutc
         if (!again?.value.held) { results.push(`${weaponName} が手から離れていて持ち直せなかった`); break; }
       }
       draw = crossbow ? null : guardDraw(bot);
+      if (lob) {
+        // The draw is timed on the server's ticks (lobDraw.ts): the release goes in the middle of the gap before the n-th tick after the use began.
+        watch = watchArrow(bot, lob.eyes);
+        const started = useStartedAt(bot), sentAt = performance.now();
+        bot.activateItem();
+        usedAt = (await started) ?? sentAt + 22;
+        const releaseAt = usedAt + 50 * (lob.plan.drawTicks - 1) + RELEASE_PHASE_MS;
+        await wait(ctx, Math.max(0, releaseAt - 3 - performance.now()));
+        spinUntil(releaseAt);
+        aim = { yaw: lob.plan.yaw, pitch: lob.plan.pitch, ticks: lob.plan.flightTicks, far: 0 };
+      } else {
       bot.activateItem();
       await wait(ctx, charge * 1000);
       if (crossbow) { bot.deactivateItem(); await wait(ctx, 100); }
       aim = await aimNow();
+      }
       if (!aim || aim.ticks < 0) {
         // Releasing a drawn bow fires it. An unusable post-draw aim ends by the same slot cancellation;
         // the crossbow's existing load/deactivate boundary does not fire an arrow and stays unchanged.
@@ -851,8 +869,8 @@ export async function shoot(ctx: StepContext, args: ShootArgs): Promise<StepOutc
         if (blockedNow) { cancelled = `引いている間に矢の道が塞がれた（${live?.name} を${aim.label ?? '真ん中'}に狙うと (${blockedNow.x},${blockedNow.y},${blockedNow.z}) の ${blockedNow.name} に当たる）ので放さなかった`; await cancelDraw(bot, draw); }
         else if (near !== null && near < CRYSTAL_SAFE_SHOT) { cancelled = `引いている間に ${near.toFixed(1)}m まで近づいたので放さなかった（${CRYSTAL_SAFE_SHOT}m 以上で撃つ）`; await cancelDraw(bot, draw); }
         else {
-        await guard(ctx, Promise.resolve(bot.look(aim.yaw, aim.pitch, true)), 1000);
-        await lookSent(bot);
+        // A lob was aimed before the draw began (the use packet carries the look) and is released on the tick: no look is sent, no wait for it.
+        if (!lob) { await guard(ctx, Promise.resolve(bot.look(aim.yaw, aim.pitch, true)), 1000); await lookSent(bot); }
         // The last aim awaited native movement/look. Re-read the crystal's actual arrow path now,
         // with no intervening await before a bow release (or a crossbow's firing activation).
         const currentCrystal = live?.name === 'end_crystal' ? bot.entities?.[live.id] : null;
@@ -863,18 +881,21 @@ export async function shoot(ctx: StepContext, args: ShootArgs): Promise<StepOutc
         const refusal = live?.name === 'end_crystal' ? currentCrystal ? crystalShotProblem(bot, currentCrystal, speed, aim)
           : stopped(bot, 'target_not_found', '的が見えなくなったので放さなかった')
           : lastFlight?.kind === 'block' ? stopped(bot, 'line_blocked', `放す直前に矢の道が (${lastFlight.x},${lastFlight.y},${lastFlight.z}) の ${lastFlight.name} に塞がれたので放さなかった`, { x: lastFlight.x, y: lastFlight.y, z: lastFlight.z }) : null;
+        const drifted = lob && bot.entity.position.distanceTo(new Vec3(lob.eyes.x, lob.eyes.y - EYE_HEIGHT, lob.eyes.z)) > 0.15;
         if (refusal) { cancelled = refusal.text; await cancelDraw(bot, draw); }
+        else if (drifted) { cancelled = '引いている間に立ち位置が 0.15m より動いたので放さなかった（曲射の狙いは立ち位置で決まる）'; await cancelDraw(bot, draw); }
         else {
         if (crossbow) { bot.activateItem(); await wait(ctx, 50); }
         if (draw) draw.loose(); else bot.deactivateItem();
         shield?.release(); shield = null;
         noteShootDiagnostic(bot, () => ({ stage: 'released', shot: shot + 1, ...shootDiagnosticState(bot, bot.entities?.[live?.id]),
           speed, aim: { ...aim! } }));
-        await wait(ctx, aim.ticks * 50 + 500);
+        if (lob && watch) { const limit = aim.ticks * 50 + 2500; landing = (await guard(ctx, watch.landing(limit), limit + 500))?.value ?? null; }
+        else await wait(ctx, aim.ticks * 50 + 500);
         }
         }
       }
-    } finally { draw?.end(actionSignal(bot)?.aborted !== true); shield?.release(); bot.removeListener('entityHurt', onHurt); bot.removeListener('entityGone', onGone); bot.removeListener('entitySpawn', onSpawn); }
+    } finally { watch?.stop(); draw?.end(actionSignal(bot)?.aborted !== true); shield?.release(); bot.removeListener('entityHurt', onHurt); bot.removeListener('entityGone', onGone); bot.removeListener('entitySpawn', onSpawn); }
     // end1108g7 S7: a draw let down (its line blocked mid-draw, its target gone) ended the hand, and the head took 10 to 20 seconds to
     // send it again. A hand that names a kind goes on at the next one whose arrow flies clear (twice in a row at the most).
     if (cancelled || !aim) {
@@ -889,6 +910,14 @@ export async function shoot(ctx: StepContext, args: ShootArgs): Promise<StepOutc
     }
     letdowns = 0;
     if (aim.ticks < 0) { results.push(`${live ? `${live.name}` : cellText(args.at!)} は遠すぎて届かない（${aim.far.toFixed(0)}m）`); break; }
+    // A lob's arrow was followed: whether it came down in the cell, how far off, and what to take from it for the next one.
+    let lobWords = '';
+    if (lob && !cancelled) {
+      const drawn = landing?.spawnedAt != null && usedAt ? Math.round((landing.spawnedAt - usedAt + 2) / 50) : null;
+      lobWords = lobShotWords(lob, landing, drawn);
+      if (landing && landedIn(lob.cell, landing)) hurt = true;
+      if (landing) noteLobLanding(bot, lob, landing, landing.landed && (drawn === null || drawn === lob.plan.drawTicks));
+    }
     if (hurt) hits++;
     // end1108c S7: an arrow that never left the bow was told as 「外れた」, and the head aimed again three times. It is told as what it was.
     const noArrow = !hurt && !arrowSeen && before === arrowsLeft() && bot.game?.gameMode !== 'creative';
@@ -896,7 +925,7 @@ export async function shoot(ctx: StepContext, args: ShootArgs): Promise<StepOutc
     const health = live && bot.entities?.[live.id] ? entityHealth(bot, bot.entities[live.id]) : null;
     const where = aim.label && aim.label !== '真ん中' ? `、${aim.label}を狙った` : '';
     const said = noArrow ? '矢が出なかった（弓を引けていない。手が他の物を使っていた見込み）'
-      : live ? (live.name === 'end_crystal' ? (hurt ? 'クリスタルを壊した（爆発した）' : '外れた（クリスタルは残っている）') : hurt ? `当たった${health !== null ? `（残り体力 ${health}）` : ''}` : '外れた') : `${cellText(args.at!)} へ射った`;
+      : live ? (live.name === 'end_crystal' ? (hurt ? 'クリスタルを壊した（爆発した）' : '外れた（クリスタルは残っている）') : hurt ? `当たった${health !== null ? `（残り体力 ${health}）` : ''}` : '外れた') : lobWords || `${cellText(args.at!)} へ射った${lobTry?.blocked && !lob ? '（矢の道は壁などに塞がれる。山なりで届く引きと角度が見つからなかったので、真っすぐ射った）' : ''}`;
     results.push(`${shot + 1}発目: ${said}（飛ぶ時間 ${(aim.ticks / 20).toFixed(1)}秒、仰角 ${(aim.pitch * 180 / Math.PI).toFixed(1)}°${where}）`);
     if (!noArrow && live?.name === 'ender_dragon') atFlyingDragon = true;
     if (noArrows >= 2) { results.push('2 回続けて矢が出なかったので止めた'); break; }
@@ -922,6 +951,35 @@ export async function shoot(ctx: StepContext, args: ShootArgs): Promise<StepOutc
   const text = atFlyingDragon ? `${weaponName}で射った（${FLYING_DRAGON_LINE}）: ${tally}。${results.join('、')}`
     : `${weaponName}で射った: ${results.join('、')}。${tally}${kind === 'blaze' ? spawnerLine(bot) : ''}`;
   return finish({ ok: true, data: { arrowsLeft: arrowsLeft(), kills }, text });
+}
+
+/**
+ * A cell the straight shot cannot reach (the arrow meets a wall on its way) is lobbed: the draw and the arc chosen by their odds of coming down on
+ * it (lobShot.ts). Null when the straight shot is clear (it is shot as always), or nothing reaches it.
+ */
+function lobAimIfBlocked(bot: any, cell: Cell, speed: number): { aim: LobAim | null; blocked: boolean } | null {
+  const feet = bot.entity?.position;
+  if (!feet) return null;
+  const eyes = feet.offset(0, EYE - 0.1, 0), point = goalPointOf(bot, cell);
+  const direct = aimPitch(speed, Math.hypot(point.x - eyes.x, point.z - eyes.z), point.y - eyes.y);
+  if (!direct) return null;
+  const yaw = Math.atan2(-(point.x - eyes.x), -(point.z - eyes.z));
+  if (!arrowBlockedAt(bot, eyes, yaw, direct.pitch, speed, direct.ticks + 2, new Vec3(point.x, point.y, point.z))) { forgetLob(bot); return null; }
+  return { aim: lobAimFor(bot, cell, shiftFor(bot, { x: eyes.x, y: eyes.y, z: eyes.z }, cell)), blocked: true };
+}
+
+/** What a lob came to, in the words of the shot's line: the cell, the arc, and where the arrow came down against it. */
+function lobShotWords(lob: LobAim, landing: ArrowLanding | null, drawn: number | null): string {
+  const plan = lob.plan, arc = `${plan.drawTicks} tick 引いて仰角 ${(plan.pitch * 180 / Math.PI).toFixed(0)}° の山なり（見込み ${(plan.hit * 100).toFixed(0)}%）`;
+  const cellWords = cellText(lob.cell);
+  if (!landing) return `${cellWords} へ ${arc}で射った。落ちた所は見えなかった`;
+  const slip = drawn !== null && drawn !== plan.drawTicks ? `（引きが ${drawn} tick になった。計画は ${plan.drawTicks}）` : '';
+  if (landedIn(lob.cell, landing)) return `${cellWords} へ ${arc}で射って、当たった${slip}`;
+  const fx = lob.goal.x - lob.eyes.x, fz = lob.goal.z - lob.eyes.z, length = Math.hypot(fx, fz) || 1;
+  const dx = landing.x - lob.goal.x, dz = landing.z - lob.goal.z;
+  const along = (dx * fx + dz * fz) / length, across = (dx * -fz + dz * fx) / length;
+  const words = [Math.abs(along) >= 0.1 ? `${Math.abs(along).toFixed(1)}m ${along > 0 ? '奥' : '手前'}` : '', Math.abs(across) >= 0.1 ? `${Math.abs(across).toFixed(1)}m ${across > 0 ? '右' : '左'}` : ''].filter(Boolean).join('・');
+  return `${cellWords} へ ${arc}で射ったが外れた（${landing.landed ? '落ちた所' : '飛んでいる途中'}は的の真ん中から ${words || '0.1m 内'}）${slip}`;
 }
 
 /** The windows one shoot hand may open (one, and a second when the target moves round the corner). */
