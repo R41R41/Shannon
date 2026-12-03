@@ -795,7 +795,7 @@ export async function shoot(ctx: StepContext, args: ShootArgs): Promise<StepOutc
       }
       // The dragon is hit through its parts: the body's box (a 5 x 3 block at its feet), not the middle of its 16 x 8 one.
       const middle = seen?.name === 'ender_dragon' ? boxCentre(partBox({ position: seen.position, yaw: seen.yaw }, 'body')) : null;
-      const base = middle ? new Vec3(middle.x, middle.y, middle.z) : seen ? seen.position.offset(0, (seen.height ?? 1.8) * 0.5, 0) : new Vec3(args.at!.x + 0.5, args.at!.y + 0.5, args.at!.z + 0.5);
+      const base = middle ? new Vec3(middle.x, middle.y, middle.z) : seen ? seen.position.offset(0, (seen.height ?? 1.8) * 0.5, 0) : new Vec3(...pointOfCell(bot, args.at!));
       let point = base, aim: { pitch: number; ticks: number } | null = null;
       for (let round = 0; round < 3; round++) {
         aim = aimPitch(speed, Math.hypot(point.x - eyes.x, point.z - eyes.z), point.y - eyes.y);
@@ -954,8 +954,17 @@ export async function shoot(ctx: StepContext, args: ShootArgs): Promise<StepOutc
 }
 
 /**
- * A cell the straight shot cannot reach (the arrow meets a wall on its way) is lobbed: the draw and the arc chosen by their odds of coming down on
- * it (lobShot.ts). Null when the straight shot is clear (it is shot as always), or nothing reaches it.
+ * The point a shot at a cell is aimed at: the middle of its open top face when it is a solid block (an arrow coming down meets the top face a
+ * block's half height before the middle, so aimed at the middle it fell 3 m short of a block 29 m off: 12/3, eight arrows in a row), else the cell's middle.
+ */
+function pointOfCell(bot: any, cell: Cell): [number, number, number] {
+  const p = goalPointOf(bot, cell);
+  return [p.x, p.y, p.z];
+}
+
+/**
+ * A cell shot at with a bow is planned by the odds of the hit (lobShot.ts): the draw (timed on the server's ticks) and the arc, over a wall when the
+ * straight shot meets one. Null when nothing reaches it (it is shot as always).
  */
 function lobAimIfBlocked(bot: any, cell: Cell, speed: number): { aim: LobAim | null; blocked: boolean } | null {
   const feet = bot.entity?.position;
@@ -964,13 +973,16 @@ function lobAimIfBlocked(bot: any, cell: Cell, speed: number): { aim: LobAim | n
   const direct = aimPitch(speed, Math.hypot(point.x - eyes.x, point.z - eyes.z), point.y - eyes.y);
   if (!direct) return null;
   const yaw = Math.atan2(-(point.x - eyes.x), -(point.z - eyes.z));
-  if (!arrowBlockedAt(bot, eyes, yaw, direct.pitch, speed, direct.ticks + 2, new Vec3(point.x, point.y, point.z))) { forgetLob(bot); return null; }
-  return { aim: lobAimFor(bot, cell, shiftFor(bot, { x: eyes.x, y: eyes.y, z: eyes.z }, cell)), blocked: true };
+  const blocked = !!arrowBlockedAt(bot, eyes, yaw, direct.pitch, speed, direct.ticks + 2, new Vec3(point.x, point.y, point.z));
+  // 12/3 (the second try): with the wall gone the straight shot was "clear" and went by the old timed wait at a full draw: 8 of 24 in the test, the
+  // draw's one tick moving the range by metres. A cell is planned for by its odds whether or not a wall is in the way (the plan includes the low arcs).
+  if (!blocked) forgetLob(bot);
+  return { aim: lobAimFor(bot, cell, blocked ? shiftFor(bot, { x: eyes.x, y: eyes.y, z: eyes.z }, cell) : { x: 0, z: 0 }), blocked };
 }
 
 /** What a lob came to, in the words of the shot's line: the cell, the arc, and where the arrow came down against it. */
 function lobShotWords(lob: LobAim, landing: ArrowLanding | null, drawn: number | null): string {
-  const plan = lob.plan, arc = `${plan.drawTicks} tick 引いて仰角 ${(plan.pitch * 180 / Math.PI).toFixed(0)}° の山なり（見込み ${(plan.hit * 100).toFixed(0)}%）`;
+  const plan = lob.plan, arc = `${plan.drawTicks} tick 引いて仰角 ${(plan.pitch * 180 / Math.PI).toFixed(0)}°${plan.pitch > Math.PI / 4 ? ' の山なり' : ''}（見込み ${(plan.hit * 100).toFixed(0)}%）`;
   const cellWords = cellText(lob.cell);
   if (!landing) return `${cellWords} へ ${arc}で射った。落ちた所は見えなかった`;
   const slip = drawn !== null && drawn !== plan.drawTicks ? `（引きが ${drawn} tick になった。計画は ${plan.drawTicks}）` : '';
