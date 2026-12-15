@@ -40,11 +40,11 @@ describe('make: the line of a missing stop', () => {
     const first = missingContext(bot, 'iron_ingot×3');
     expect(first).toContain('かまど');
     expect(first).toContain('raw_iron×5 あと約');
-    expect(first).not.toContain('回目');
+    expect(first).not.toContain('もう一度');
     const second = missingContext(bot, 'iron_ingot×3');
-    expect(second).toContain('同じ所の 2 回目');
+    expect(second).toContain('もう一度');
     expect(second).toContain('まで別の作業を進めてから');
-    expect(missingContext(bot, 'cobblestone×3')).not.toContain('回目');
+    expect(missingContext(bot, 'cobblestone×3')).not.toContain('もう一度');
   });
   it('what the head acts on survives the 240 characters of a hand line, with the long account of what is held after it', () => {
     const bot: any = { entity: { position: new Vec3(0.5, 64, 0.5) }, game: { dimension: 'overworld' }, activeFurnaces: [{ pos: { x: 3, y: 64, z: 0 }, item: 'raw_iron', count: 5, readyAt: Date.now() + 40_000, dimension: 'overworld' }], blockAt: () => null };
@@ -55,7 +55,7 @@ describe('make: the line of a missing stop', () => {
     const line = stoppedLine('missing', text, 'air');
     expect(line.length).toBeLessThanOrEqual(240);
     expect(line).toContain('あと約');
-    expect(line).toContain('同じ所の 2 回目');
+    expect(line).toContain('焼き上がる約');
     expect(line).toContain('別の作業を進めてから');
   });
   it('says nothing when there is no furnace and no table', () => {

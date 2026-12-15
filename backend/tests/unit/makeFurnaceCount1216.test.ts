@@ -120,7 +120,7 @@ describe('the stopped line puts what the head decides on before the long strings
     expect(line).toContain('iron_ingot は今 2 個で、あと 5 個足りない');
     expect(line).toContain('うち出来上がり 1 個');
     expect(line).toContain('足りない分がかまどで出来上がるまで、あと約 40 秒（30 秒より先なので、make は待たずに止まる）');
-    expect(line).toContain('2 回目');
+    expect(line).toContain('もう一度');
   });
 
   it('a count done now, a furnace that cannot cover it, and no furnace', () => {
@@ -143,16 +143,37 @@ describe('review fixes (12/16)', () => {
     return stoppedLine('missing', text, 'cobblestone', undefined, again);
   };
 
-  it('M1: the counts, the seconds and the advice to do other work first stay in the line with the carried words and the act\'s own repeat count', () => {
-    const bot = host([{ pos: { x: 3, y: 64, z: 0 }, item: 'raw_iron', count: 9, readyAt: Date.now() + 80_000, dimension: 'overworld' }]);
-    fullLine(bot, 5, '', '');
-    const withWords = fullLine(bot, 5, 'iron_ingot×3 を取った（25 秒待った）', '（同じ所・同じ理由で3回目）');
-    expect(withWords.length).toBeLessThanOrEqual(240);
-    expect(withWords).toContain('あと 5 個足りない');
-    expect(withWords).toContain('あと約 40 秒');
-    expect(withWords).toContain('30 秒より先なので、make は待たずに止まる');
-    expect(withWords).toContain('別の作業を進めてから、もう一度');
-    expect(withWords).toContain('3回目');
+  // The line as act.ts makes it for a make: no cell (make has no `at`), the repeat count at the end (stoppedLine: 240, minus the word and the count).
+  const actLine = (bot: any, short: Array<[string, number]>, words: string, tries: number) => {
+    const lacking = short.map(([name, n]) => `${name}×${n}`).join('・');
+    const text = `${lacking}${missingContext(bot, lacking, ingotCounts(bot, new Map(short)).replace(/^。/u, ''), words ? `この make で、${words}` : '')}（作る物 iron_pickaxe×1 と途中の物の分。何も作っていない。持っている oak_log×12 stick×4 cobblestone×40 raw_iron×5）`;
+    return stoppedLine('missing', text, undefined, undefined, tries > 1 ? `（同じ所・同じ理由で${tries}回目）` : '');
+  };
+  const two = (inS: number) => [{ pos: { x: 3, y: 64, z: 0 }, item: 'raw_iron', count: 6, readyAt: Date.now() + inS * 1000, dimension: 'overworld' }, { pos: { x: -3, y: 64, z: 2 }, item: 'raw_iron', count: 6, readyAt: Date.now() + (inS + 50) * 1000, dimension: 'overworld' }];
+
+  it.each([
+    ['iron only, no take', [['iron_ingot', 4]], '', 0, 3],
+    ['a part taken once', [['iron_ingot', 4]], 'iron_ingot×3 を取った（25 秒待った）', 0, 3],
+    ['taken from two furnaces', [['iron_ingot', 4]], 'iron_ingot×3 を取った（25 秒待った）。別のかまどの iron_ingot×2 も取った（12 秒待った）', 0, 12],
+    ['raw iron held and ten short', [['iron_ingot', 12]], 'iron_ingot×3 を取った（25 秒待った）', 4, 12],
+    ['iron and cobblestone short', [['iron_ingot', 4], ['cobblestone', 13]], 'iron_ingot×3 を取った（25 秒待った）。別のかまどの iron_ingot×2 も取った（12 秒待った）', 3, 11],
+  ] as Array<[string, Array<[string, number]>, string, number, number]>)('M1: %s: the short count, the seconds and the advice stay in 240 characters with the act\'s repeat count', (_name, short, words, rawHeld, tries) => {
+    const bot = host(two(80), 2); bot.inventory = { items: () => [{ name: 'iron_ingot', count: 2 }, ...(rawHeld ? [{ name: 'raw_iron', count: rawHeld }] : [])] };
+    actLine(bot, short, words, tries - 1);   // the stop before this one at the place
+    const line = actLine(bot, short, words, tries);
+    expect(line.length).toBeLessThanOrEqual(240);
+    expect(line).toContain(`あと ${short[0][1]} 個足りない`);
+    expect(line).toContain('あと約');
+    expect(line).toContain('もう一度');
+    expect(line).toContain(`${tries}回目`);
+    expect(line.indexOf('もう一度')).toBeLessThan(line.indexOf('取った') < 0 ? 9999 : line.indexOf('取った'));   // the advice is before what was taken
+  });
+
+  it('the advice does not say "wait" when another thing is short too (a wait would not make it)', () => {
+    const bot = host(two(20), 2);
+    missingContext(bot, 'iron_ingot×4・cobblestone×3');
+    expect(missingContext(bot, 'iron_ingot×4・cobblestone×3')).toContain('ほかの足りない物を先に集めてから、もう一度');
+    expect(missingContext(bot, 'iron_ingot×4・cobblestone×3')).not.toContain('焼き上がる約');
   });
 
   it('M3: furnaces farther than the walk are said apart, and never counted in the done and short', () => {

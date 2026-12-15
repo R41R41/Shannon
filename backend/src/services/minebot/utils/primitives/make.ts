@@ -152,9 +152,10 @@ const MISSING_KEEP_MS = 600_000;
 /**
  * Run 8: a make that stops for want of materials said only what was short; the body then stood at the same table and tried again, with the iron in a furnace that was not done.
  * The ingot counts, from the second stop at the same place for the same reason what to do instead, then the furnaces the body knows of (what is in them, the seconds to the batch) and the way to a table.
- * `between`: a sentence that goes first, before the repeat advice and the places (the ingot counts and the seconds: the line is cut from the back, and the places are the long part).
+ * `between`: a sentence that goes first, then the repeat advice, then `after` (what the body took from the furnaces this time), then the places (the ingot counts and the seconds: the line is cut from the back, and the places are the long part).
+ * The advice does not count the stops (act.ts says it, "同じ所・同じ理由でN回目", at the end of the line).
  */
-export function missingContext(bot: any, lacking: string, between = ''): string {
+export function missingContext(bot: any, lacking: string, between = '', after = ''): string {
   const feet = feetCell(bot);
   const parts: string[] = [];
   const now = Date.now();
@@ -168,12 +169,12 @@ export function missingContext(bot: any, lacking: string, between = ''): string 
   }
   const table = nearestTable(bot);
   if (table && feet) places.push(`作業台 ${cellText(table)} まで ${Math.round(Math.hypot(table.x - feet.x, table.y - feet.y, table.z - feet.z))}m`);
-  // The seconds in the advice are the ones of what is lacking (the ingots' short count), the same as in the ingot counts, not of every furnace (beef, a batch that is all done much later).
+  // The seconds in the advice are the ones of what is lacking (the ingots' short count), the same as in the ingot counts (rounded up), not of every furnace (beef, a batch that is all done much later).
+  let backed = 0, unbacked = 0;
   for (const entry of lacking.split('・')) {
     const m = /^([a-z_]+)×(\d+)$/u.exec(entry.trim());
-    if (!m) continue;
-    const facts = furnaceFacts(bot, m[1], Number(m[2]), now);
-    if (facts.seconds !== null && facts.near > 0) eta = Math.max(eta, Math.round(facts.seconds));
+    const facts = m ? furnaceFacts(bot, m[1], Number(m[2]), now) : null;
+    if (facts && facts.seconds !== null && facts.near > 0) { eta = Math.max(eta, Math.ceil(facts.seconds)); backed++; } else unbacked++;
   }
   const key = `${feet ? `${feet.x},${feet.y},${feet.z}` : '-'}|${lacking}`;
   const previous = lastMissing.get(bot);
@@ -181,7 +182,8 @@ export function missingContext(bot: any, lacking: string, between = ''): string 
   lastMissing.set(bot, { key, times, at: now });
   // 12/16: what the head decides on comes first and the places (long strings of cells) last: the shoot's 28 stops were cut from the back before the repeat advice (28 of 28).
   if (between) parts.push(between);
-  if (times >= 2) parts.push(eta > 0 ? `同じ所の ${times} 回目: 焼き上がる約${eta}秒後まで別の作業を進めてから、もう一度` : `同じ所・同じ理由の ${times} 回目: 材料を先に集める（同じ make を重ねても足りないまま）`);
+  if (times >= 2) parts.push(backed > 0 && unbacked > 0 ? 'ほかの足りない物を先に集めてから、もう一度' : eta > 0 ? `焼き上がる約${eta}秒後まで別の作業を進めてから、もう一度` : '材料を先に集める（同じ make を重ねても足りないまま）');
+  if (after) parts.push(after);
   parts.push(...places);
   return parts.length ? `。${parts.join('。')}` : '';
 }
@@ -224,8 +226,8 @@ async function makeItem(ctx: StepContext, args: MakeArgs): Promise<StepOutcome> 
   if (!plan.ok) {
     const lacking = [...state.short.entries()].map(([part, n]) => `${part}×${n}`);
     const held = stacksOut(new Map([...stock.entries()].filter(([, n]) => n > 0).slice(0, 8)));
-    // The hand's line is cut from the back (actReport.stoppedLine: 240, 340 with a root cause): what the head can act on goes right after what is short, in this order: the counts of the ingots and the seconds, the repeat advice, the furnaces' places and the table, then the long account of what is held.
-    return fail(bot, 'missing', `${furnaceWords ? `${furnaceWords}が、まだ足りない。` : ''}${lacking.join('・') || '?'}${missingContext(bot, lacking.join('・'), ingotCounts(bot, state.short).replace(/^。/u, ''))}（作る物 ${name}×${count} と途中の物の分。何も作っていない${held.length ? `。持っている ${held.join(' ')}` : ''}）${woodShortWords(bot, state.short)}`);
+    // The hand's line is cut from the back (actReport.stoppedLine: 240, 340 with a root cause): what the head can act on goes right after what is short, in this order: the counts of the ingots and the seconds, the repeat advice, what was taken from the furnaces, the furnaces' places and the table, then the long account of what is held.
+    return fail(bot, 'missing', `${lacking.join('・') || '?'}${missingContext(bot, lacking.join('・'), ingotCounts(bot, state.short).replace(/^。/u, ''), furnaceWords ? `この make で、${furnaceWords}` : '')}（作る物 ${name}×${count} と途中の物の分。何も作っていない${held.length ? `。持っている ${held.join(' ')}` : ''}）${woodShortWords(bot, state.short)}`);
   }
   // Room in the pack for what comes of it: a pack with no free slot takes the item only into a stack it already has.
   if (freeSlots(bot) === 0) {

@@ -466,7 +466,7 @@ class StartSmelting extends InstantSkill {
           : '';
 
         // 部分的に燃料が足りなくても、実際に進められる分を表示する。
-        this.registerActiveFurnace(x, y, z, inputItem, fueledSmelts, estimatedSec, totalSmeltCount - fueledSmelts, queued);
+        this.registerActiveFurnace(x, y, z, inputItem, fueledSmelts, estimatedSec, totalSmeltCount - fueledSmelts, queued, secPerItem);
 
         if (fueledSmelts < totalSmeltCount) {
           const otherFuels = [...new Set(this.bot.inventory.items().map(item => item.name))]
@@ -598,7 +598,7 @@ class StartSmelting extends InstantSkill {
 
   private registerActiveFurnace(
     x: number, y: number, z: number,
-    item: string, count: number, estimatedSec: number, unfueledCount = 0, then: string[] = [],
+    item: string, count: number, estimatedSec: number, unfueledCount = 0, then: string[] = [], smeltSecondsEach?: number,
   ): void {
     if (!this.bot.activeFurnaces) this.bot.activeFurnaces = [];
     // 同一座標の古いエントリを置換
@@ -612,6 +612,7 @@ class StartSmelting extends InstantSkill {
       readyAt: Date.now() + estimatedSec * 1000,
       startedAt: Date.now(),
       dimension: String(this.bot.game?.dimension ?? 'unknown'),
+      ...(smeltSecondsEach ? { smeltSecondsEach } : {}),
       ...(unfueledCount > 0 ? { unfueledCount } : {}),
       ...(then.length ? { then } : {}),
     });

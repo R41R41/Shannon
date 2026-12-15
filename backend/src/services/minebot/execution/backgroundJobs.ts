@@ -19,6 +19,8 @@ export function backgroundJobs(bot: Pick<CustomBot, 'activeFurnaces' | 'game'>, 
     id: `smelt:${furnace.dimension ?? dimension}:${furnace.pos.x},${furnace.pos.y},${furnace.pos.z}:${furnace.startedAt}`,
     kind: 'smelting', position: furnace.pos, dimension: furnace.dimension ?? null,
     input: furnace.item, count: furnace.count, startedAt: furnace.startedAt,
+    // Seconds the furnace takes for one item (5 for a blast furnace and a smoker, else 10): what is done by now is count minus the remaining seconds over this, rounded up.
+    smeltSecondsEach: furnace.smeltSecondsEach ?? 10,
     estimatedReadyAt: furnace.readyAt, remainingEstimateMs: Math.max(0, furnace.readyAt - now),
     status: furnace.dimension && furnace.dimension !== dimension ? 'different_dimension'
       : now >= furnace.readyAt ? 'verification_due' : 'waiting_external',

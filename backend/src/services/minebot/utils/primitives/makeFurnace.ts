@@ -23,13 +23,20 @@ const SMELTS_TO: Record<string, string> = {
 };
 export const smeltsTo = (input: string): string | null => SMELTS_TO[input] ?? null;
 
-export interface BatchLike { pos: Cell; item: string; count: number; readyAt: number; dimension?: string }
+export interface BatchLike { pos: Cell; item: string; count: number; readyAt: number; dimension?: string; smeltSecondsEach?: number }
 /** `count` is how many items of the batch are counted on (the short count, at most the batch); `waitS` the seconds until those are done; `whole` that they are the whole batch. */
 export interface FurnacePick { pos: Cell; product: string; count: number; waitS: number; whole: boolean }
 
-/** Seconds a furnace takes for one item: 10, and 5 for a blast furnace and a smoker. The batch does not say which furnace it is, so the block at its place does; unknown reads as 10 (the slower: fewer items counted as done). */
+/**
+ * Seconds a furnace takes for one item: 10, and 5 for a blast furnace and a smoker. The batch says so when it was written with the number (12/16); an older one does not, and the block at its
+ * place does. Unknown reads as 10, which counts MORE items as done than a blast furnace has made (the same seconds left over a longer time each): only where the block is not read.
+ */
 export const SMELT_SEC_DEFAULT = 10;
 export const SMELT_SEC_FAST = 5;
+export function smeltSecondsOf(bot: any, batch: BatchLike): number {
+  if (Number(batch.smeltSecondsEach) > 0) return Number(batch.smeltSecondsEach);
+  return smeltSecondsAt(bot, batch.pos);
+}
 export function smeltSecondsAt(bot: any, pos: Cell): number {
   try {
     const name = String(bot?.blockAt?.(new Vec3(pos.x, pos.y, pos.z), false)?.name ?? '');
@@ -83,7 +90,7 @@ export async function takeFromFurnaces(ctx: StepContext, short: Map<string, numb
   const dimension = String(bot.game?.dimension ?? '');
   const batches = ((bot.activeFurnaces ?? []) as BatchLike[]).filter(batch => batch?.pos && (!batch.dimension || !dimension || batch.dimension === dimension));
   const started = Date.now();
-  const picks = planFurnaceTake(short, batches, started, feet, batch => smeltSecondsAt(bot, batch.pos));
+  const picks = planFurnaceTake(short, batches, started, feet, batch => smeltSecondsOf(bot, batch));
   if (!picks) return null;
   const words: string[] = [];
   let waitedS = 0;
@@ -118,8 +125,13 @@ export async function takeFromFurnaces(ctx: StepContext, short: Map<string, numb
   return { words: words.join('。'), waitedS };
 }
 
-/** How fast the body walks to a furnace, in metres a second: the walk's time is taken off a wait for part of a batch (faster than the body walks: it arrives after the wait, never before). */
+/** How fast the body walks to a furnace, in metres a second: the walk's time is taken off a wait for part of a batch (the walk is about 4.3 m/s and a sprint 5.6: the wait is a little long on a bent way, and a sprint's early arrival of under half a second is within the 0.7 s added to the wait). */
 const WALK_M_PER_S = 5;
+
+/** Whether a make short of `short` is waited for: every thing short is done in the furnaces within FURNACE_WAIT_S (planFurnaceTake finds a plan). */
+export function waitCovers(bot: any, short: Map<string, number>, now = Date.now()): boolean {
+  return !!planFurnaceTake(short, ((bot.activeFurnaces ?? []) as BatchLike[]).filter(batch => batch?.pos), now, feetCell(bot), batch => smeltSecondsOf(bot, batch));
+}
 
 /**
  * What is held and how long until `need` of `product` are done in the body's furnaces within FURNACE_WALK_M: `seconds` is when the need-th is done (null: the furnaces together
@@ -131,7 +143,7 @@ export function furnaceFacts(bot: any, product: string, need: number, now = Date
   const batches = ((bot.activeFurnaces ?? []) as BatchLike[]).filter(batch => batch?.pos && smeltsTo(batch.item) === product && (!batch.dimension || !dimension || batch.dimension === dimension));
   const isNear = (batch: BatchLike) => !feet || Math.hypot(batch.pos.x - feet.x, batch.pos.y - feet.y, batch.pos.z - feet.z) <= FURNACE_WALK_M;
   const near = batches.filter(isNear);
-  const times = near.flatMap(batch => itemReadySeconds(batch, now, smeltSecondsAt(bot, batch.pos))).sort((a, b) => a - b);
+  const times = near.flatMap(batch => itemReadySeconds(batch, now, smeltSecondsOf(bot, batch))).sort((a, b) => a - b);
   return {
     seconds: times.length >= need && times.length > 0 ? times[Math.max(0, Math.round(need) - 1)] : null,
     done: times.filter(t => t <= 0.5).length,
@@ -158,7 +170,7 @@ export function ingotCounts(bot: any, short: Map<string, number>): string {
       else {
         const seconds = Math.ceil(facts.seconds);
         // A make that is short of something else too does not wait (planFurnaceTake covers every thing short or none): the line says so, so that the seconds are not read as "wait and it can be made".
-        const covered = seconds <= FURNACE_WAIT_S && planFurnaceTake(short, ((bot.activeFurnaces ?? []) as BatchLike[]).filter(batch => batch?.pos), now, feetCell(bot), batch => smeltSecondsAt(bot, batch.pos));
+        const covered = seconds <= FURNACE_WAIT_S && waitCovers(bot, short, now);
         when = seconds <= 0 ? '。足りない分は、もうかまどで出来上がっている' : `。足りない分がかまどで出来上がるまで、あと約 ${seconds} 秒${seconds > FURNACE_WAIT_S ? `（${FURNACE_WAIT_S} 秒より先なので、make は待たずに止まる）` : !covered ? '（ほかにも足りない物があるので、make は待たずに止まる）' : ''}`;
       }
     }

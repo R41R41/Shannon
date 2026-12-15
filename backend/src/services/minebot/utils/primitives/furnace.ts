@@ -205,7 +205,7 @@ export async function furnaceWork(ctx: StepContext, args: FurnaceArgs): Promise<
     host.activeFurnaces = (host.activeFurnaces ?? []).filter(f => f !== before && !(f.pos.x === cell.x && f.pos.y === cell.y && f.pos.z === cell.z));
     if (input && (fuel || burning) && remaining !== null) {
       host.activeFurnaces.push({ pos: { ...cell }, item: input.name, count: fueled, startedAt: Date.now(), readyAt: Date.now() + Math.round(remaining * 1000),
-        dimension: String(bot.game?.dimension ?? ''), ...(unfueled > 0 ? { unfueledCount: unfueled } : {}) });
+        dimension: String(bot.game?.dimension ?? ''), smeltSecondsEach: secondsEach, ...(unfueled > 0 ? { unfueledCount: unfueled } : {}) });
     } else if (before && (output || (input && remaining === null))) {
       // 12/16: a batch kept as it was written (no burn or progress packet) is kept less what this take took out of the output: the items are no longer "done in the furnace".
       // Only as many as the record itself counts as done by now (a record written from a window read does not count the output, and nothing is taken off it for what it never counted).

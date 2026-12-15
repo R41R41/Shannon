@@ -67,6 +67,8 @@ export interface ActiveFurnace {
   unfueledCount?: number;
   /** Raw food queued behind this batch (start-smelting): put in by withdraw-from-furnace when the batch is taken out. */
   then?: string[];
+  /** Seconds the furnace takes for one item (10; 5 for a blast furnace and a smoker): the count of what is done by now is made from it. */
+  smeltSecondsEach?: number;
 }
 
 // CustomBotの定義を更新

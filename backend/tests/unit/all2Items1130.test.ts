@@ -192,11 +192,11 @@ describe('items 4 and 7: make\'s record is the body\'s, and the ingot counts and
     const host: any = furnaceBot(40_000);
     const portA: any = Object.create(host), portB: any = Object.create(host);
     motorHosts.set(portA, host); motorHosts.set(portB, host);
-    expect(missingContext(portA, 'iron_ingot×3')).not.toContain('回目');
-    expect(missingContext(portB, 'iron_ingot×3')).toContain('2 回目');
+    expect(missingContext(portA, 'iron_ingot×3')).not.toContain('もう一度');
+    expect(missingContext(portB, 'iron_ingot×3')).toContain('もう一度');
     vi.setSystemTime(Date.now() + 11 * 60_000);
     host.activeFurnaces[0].readyAt = Date.now() + 40_000;
-    expect(missingContext(portA, 'iron_ingot×3')).not.toContain('回目');
+    expect(missingContext(portA, 'iron_ingot×3')).not.toContain('もう一度');
   });
   it('with two furnaces and the second stop, the 240 characters hold the ingot counts, the seconds and the repeat advice (the places and the account follow)', () => {
     const bot: any = furnaceBot(40_000);
@@ -209,8 +209,8 @@ describe('items 4 and 7: make\'s record is the body\'s, and the ingot counts and
     expect(line.length).toBeLessThanOrEqual(240);
     expect(line).toContain('あと 3 個足りない');
     expect(line).toContain('足りない分がかまどで出来上がるまで、あと約');
-    expect(line).toContain('回目');
-    expect(line.indexOf('あと 3 個足りない')).toBeLessThan(line.indexOf('回目'));
+    expect(line).toContain('もう一度');
+    expect(line.indexOf('あと 3 個足りない')).toBeLessThan(line.indexOf('もう一度'));
   });
 });
 
