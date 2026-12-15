@@ -190,7 +190,7 @@ describe('make and the furnaces: the short count done or due within 30 s is take
     const plan = planFurnaceTake(new Map([['iron_ingot', 3]]), [batch(5, 'raw_iron', 5, 24)], now, cell(0, 64, 0));
     // 5 ingots due in 24 s, 3 short: the third is done 20 s before the last (10 s each), so 4 s; the other two are not wanted.
     expect(plan).toEqual([{ pos: cell(5, 64, 0), product: 'iron_ingot', count: 3, waitS: 4, whole: false }]);
-    expect(planFurnaceTake(new Map([['iron_ingot', 3]]), [batch(5, 'raw_iron', 5, FURNACE_WAIT_S + 5)], now, cell(0, 64, 0))).toBeNull();
+    expect(planFurnaceTake(new Map([['iron_ingot', 3]]), [batch(5, 'raw_iron', 3, FURNACE_WAIT_S + 5)], now, cell(0, 64, 0))).toBeNull();
   });
 
   it('another furnace with a finished batch is taken too (5 of the 16), both when one is not enough', () => {
