@@ -1,0 +1,131 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Vec3 } from 'vec3';
+
+// 12/16: a make waits for the furnace when the COUNT it is short of is done within 30 s, not only when the whole batch is. The numbers are scenes of the 11/29 shoot
+// (iron ingots short while a bigger batch smelted), with every cell moved to small ones.
+
+const furnaceCalls: Array<Record<string, unknown>> = [];
+let giveIngots = 0;
+vi.mock('../../src/services/minebot/utils/primitives/furnace.js', () => ({
+  furnace: vi.fn(async (_ctx: unknown, args: Record<string, unknown>) => {
+    furnaceCalls.push({ ...args, at: Date.now() });
+    packOf.iron_ingot = (packOf.iron_ingot ?? 0) + giveIngots;
+    return { ok: true, text: 'taken' };
+  }),
+}));
+vi.mock('../../src/services/minebot/utils/primitives/craftSync.js', () => ({ syncPack: vi.fn(async () => undefined), resolveWoodName: (_bot: unknown, name: string) => name }));
+
+const { ingotCounts, planFurnaceTake, takeFromFurnaces, FURNACE_WAIT_S, itemReadySeconds } = await import('../../src/services/minebot/utils/primitives/makeFurnace.js');
+const { missingContext } = await import('../../src/services/minebot/utils/primitives/make.js');
+const { stoppedLine } = await import('../../src/services/minebot/utils/actReport.js');
+
+const packOf: Record<string, number> = {};
+const cell = (x: number, y: number, z: number) => ({ x, y, z });
+const now = 5_000_000;
+const batch = (x: number, item: string, count: number, inS: number) => ({ pos: cell(x, 64, 0), item, count, readyAt: now + inS * 1000, dimension: 'overworld' });
+const here = cell(0, 64, 0);
+
+describe('the short count decides the wait, not the whole batch', () => {
+  it('the items of a batch are done one smelting time apart, back from the time it is all done', () => {
+    expect(itemReadySeconds(batch(3, 'raw_iron', 4, 35), now, 10)).toEqual([5, 15, 25, 35]);
+    expect(itemReadySeconds(batch(3, 'raw_iron', 4, 12), now, 10)).toEqual([0, 0, 2, 12]);
+    expect(itemReadySeconds(batch(3, 'raw_iron', 4, 12), now, 5)).toEqual([0, 2, 7, 12]);
+  });
+
+  // [short count, items in the batch, seconds to all done]: before the fix every one of these stopped (all done is past 30 s); now the short count is done in 30 s or less.
+  it.each([
+    [4, 9, 75, 25], [3, 8, 60, 10], [2, 6, 58, 18], [4, 5, 40, 30], [1, 3, 49, 29],
+  ])('short %i of a batch of %i that is all done in %i s: waits %i s and takes it', (short, items, allDone, wantWait) => {
+    const plan = planFurnaceTake(new Map([['iron_ingot', short]]), [batch(5, 'raw_iron', items, allDone)], now, here);
+    expect(plan).toEqual([{ pos: cell(5, 64, 0), product: 'iron_ingot', count: short, waitS: wantWait, whole: false }]);
+    expect(allDone).toBeGreaterThan(FURNACE_WAIT_S);   // the 11/30 rule would have said no
+  });
+
+  it('a count that is done later than 30 s still stops (the make is not held for it)', () => {
+    expect(planFurnaceTake(new Map([['iron_ingot', 5]]), [batch(5, 'raw_iron', 9, 75)], now, here)).toBeNull();   // the fifth is done in 35 s
+    expect(planFurnaceTake(new Map([['iron_ingot', 3]]), [batch(5, 'raw_iron', 3, 100)], now, here)).toBeNull();
+    expect(planFurnaceTake(new Map([['iron_ingot', 4]]), [batch(5, 'raw_iron', 3, 5)], now, here)).toBeNull();   // the furnace holds fewer than the short count
+  });
+
+  it('what is done already counts, and the furnaces are put together', () => {
+    const plan = planFurnaceTake(new Map([['iron_ingot', 6]]), [batch(5, 'raw_iron', 4, 22), batch(9, 'raw_iron', 3, 0)], now, here);
+    // 4 items due in 22 s are done at 0, 2, 12 and 22 s (10 s each); with the 3 done in the other furnace, the six are done when the third of these is: 12 s.
+    expect(plan?.map(pick => [pick.pos.x, pick.count, pick.waitS, pick.whole])).toEqual([[9, 3, 0, true], [5, 3, 12, false]]);
+  });
+
+  it('a blast furnace or smoker is read at 5 s an item, and a furnace out of the 24 m is not counted', () => {
+    const fast = planFurnaceTake(new Map([['iron_ingot', 4]]), [batch(5, 'raw_iron', 8, 40)], now, here, () => 5);
+    expect(fast?.[0].waitS).toBe(20);   // 8 items, 5 s each, all done in 40 s: the fourth is done 20 s before the last
+    expect(planFurnaceTake(new Map([['iron_ingot', 1]]), [batch(40, 'raw_iron', 4, 0)], now, here)).toBeNull();
+  });
+});
+
+describe('takeFromFurnaces: waits for the counted items only, and takes what is done', () => {
+  beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(now); furnaceCalls.length = 0; for (const key of Object.keys(packOf)) delete packOf[key]; });
+  afterEach(() => { vi.useRealTimers(); });
+  const world = (batches: any[]) => ({
+    entity: { position: new Vec3(0.5, 64, 0.5) }, game: { dimension: 'overworld' }, blockAt: () => ({ name: 'furnace' }),
+    inventory: { items: () => Object.entries(packOf).map(([name, count]) => ({ name, count })) }, activeFurnaces: batches,
+  });
+  const context = (bot: any) => ({ bot, stop: new AbortController().signal, deadline: Date.now() + 120_000 }) as any;
+
+  it('short 4 of a batch of 9 that is all done in 75 s: waits about 25 s (not 75), then takes the output', async () => {
+    giveIngots = 4;
+    const bot = world([batch(5, 'raw_iron', 9, 75)]);
+    const run = takeFromFurnaces(context(bot), new Map([['iron_ingot', 4]]), here);
+    await vi.advanceTimersByTimeAsync(40_000);
+    const gain = await run;
+    expect(gain?.words).toContain('25 秒待って');
+    expect(gain?.words).toContain('iron_ingot×4');
+    expect(furnaceCalls).toHaveLength(1);
+    expect(furnaceCalls[0]).toMatchObject({ take: 'output' });
+    expect(furnaceCalls[0].waitDue).toBeUndefined();   // the furnace's own wait would stand until all 9 were done
+    expect((furnaceCalls[0].at as number) - now).toBeGreaterThanOrEqual(25_000);
+    expect((furnaceCalls[0].at as number) - now).toBeLessThan(27_000);
+  });
+
+  it('a whole batch is left to the furnace\'s own wait, as before', async () => {
+    giveIngots = 3;
+    const bot = world([batch(5, 'raw_iron', 3, 12)]);
+    const gain = await takeFromFurnaces(context(bot), new Map([['iron_ingot', 3]]), here);
+    expect(gain?.words).toContain('iron_ingot×3');
+    expect(furnaceCalls[0]).toMatchObject({ take: 'output', waitDue: 13 });
+  });
+
+  it('a count that is not done within 30 s returns null at once and calls no furnace', async () => {
+    const bot = world([batch(5, 'raw_iron', 9, 95)]);
+    expect(await takeFromFurnaces(context(bot), new Map([['iron_ingot', 6]]), here)).toBeNull();
+    expect(furnaceCalls).toHaveLength(0);
+  });
+});
+
+describe('the stopped line puts what the head decides on before the long strings of cells', () => {
+  const bot = (readyIn: number, held: number): any => ({
+    entity: { position: new Vec3(0.5, 64, 0.5) }, game: { dimension: 'overworld' }, blockAt: () => null,
+    inventory: { items: () => [{ name: 'iron_ingot', count: held }, { name: 'raw_iron', count: 0 }] },
+    activeFurnaces: [{ pos: { x: 3, y: 64, z: 0 }, item: 'raw_iron', count: 9, readyAt: Date.now() + readyIn, dimension: 'overworld' }, { pos: { x: -3, y: 64, z: 2 }, item: 'beef', count: 6, readyAt: Date.now() + 20_000, dimension: 'overworld' }],
+  });
+  const lineOf = (host: any, need: number) => {
+    const lacking = `iron_ingot×${need}`;
+    const text = `make 止まった missing: ${lacking}${missingContext(host, lacking, ingotCounts(host, new Map([['iron_ingot', need]])).replace(/^。/u, ''))}（作る物 iron_pickaxe×1 と途中の物の分。何も作っていない。持っている oak_log×12 stick×4 cobblestone×40）`;
+    return stoppedLine('missing', text, 'air');
+  };
+
+  it('a count 35 s away says the number short, the number held, the number done, the seconds, and that make does not wait; the repeat advice survives the cut', () => {
+    const host = bot(80_000, 2);
+    lineOf(host, 5);   // the first stop at this place
+    const line = lineOf(host, 5);
+    expect(line.length).toBeLessThanOrEqual(240);
+    expect(line).toContain('iron_ingot は今 2 個で、あと 5 個足りない');
+    expect(line).toContain('そのうち出来上がっている分は 1 個');
+    expect(line).toContain('足りない分がかまどで出来上がるまで、あと約 40 秒（30 秒より先なので、make は待たずに止まる）');
+    expect(line).toContain('2 回目');
+  });
+
+  it('a count done now, a furnace that cannot cover it, and no furnace', () => {
+    expect(ingotCounts(bot(80_000, 0), new Map([['iron_ingot', 1]]))).toContain('もうかまどで出来上がっている');
+    expect(ingotCounts(bot(80_000, 0), new Map([['iron_ingot', 12]]))).toContain('かまどの分を全部足しても、あと 3 個足りない');
+    const none: any = { game: { dimension: 'overworld' }, activeFurnaces: [], inventory: { items: () => [] } };
+    expect(ingotCounts(none, new Map([['iron_ingot', 2]]))).not.toContain('出来上がるまで');
+  });
+});

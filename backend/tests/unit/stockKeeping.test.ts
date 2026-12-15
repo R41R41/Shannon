@@ -180,7 +180,7 @@ describe('packRoom: one slot of the lowest value, never a rod, a pearl, a bed or
   });
 });
 
-describe('make and the furnaces: a batch done or due within 30 s is taken and waited for', () => {
+describe('make and the furnaces: the short count done or due within 30 s is taken and waited for', () => {
   const now = 1_000_000;
   const batch = (x: number, item: string, count: number, inS: number) => ({ pos: cell(x, 64, 0), item, count, readyAt: now + inS * 1000 });
 
@@ -188,17 +188,21 @@ describe('make and the furnaces: a batch done or due within 30 s is taken and wa
 
   it('a due batch (the shoot: 16 of 20 makes were sent early) is waited for; the seconds are said by the plan', () => {
     const plan = planFurnaceTake(new Map([['iron_ingot', 3]]), [batch(5, 'raw_iron', 5, 24)], now, cell(0, 64, 0));
-    expect(plan).toEqual([{ pos: cell(5, 64, 0), product: 'iron_ingot', count: 5, waitS: 24 }]);
+    // 5 ingots due in 24 s, 3 short: the third is done 20 s before the last (10 s each), so 4 s; the other two are not wanted.
+    expect(plan).toEqual([{ pos: cell(5, 64, 0), product: 'iron_ingot', count: 3, waitS: 4, whole: false }]);
     expect(planFurnaceTake(new Map([['iron_ingot', 3]]), [batch(5, 'raw_iron', 5, FURNACE_WAIT_S + 5)], now, cell(0, 64, 0))).toBeNull();
   });
 
   it('another furnace with a finished batch is taken too (5 of the 16), both when one is not enough', () => {
     const plan = planFurnaceTake(new Map([['iron_ingot', 8]]), [batch(5, 'raw_iron', 5, 10), batch(15, 'raw_iron', 4, 0)], now, cell(0, 64, 0));
-    expect(plan?.map(pick => [pick.pos.x, pick.waitS])).toEqual([[15, 0], [5, 10]]);
+    // 4 ingots done in the second furnace and 4 of the first batch done already (it is due in 10 s with 5 items, 10 s each): 8 short, none to wait for.
+    expect(plan?.map(pick => [pick.pos.x, pick.count, pick.waitS])).toEqual([[5, 4, 0], [15, 4, 0]]);
+    const more = planFurnaceTake(new Map([['iron_ingot', 9]]), [batch(5, 'raw_iron', 5, 10), batch(15, 'raw_iron', 4, 0)], now, cell(0, 64, 0));
+    expect(more?.map(pick => [pick.pos.x, pick.count, pick.waitS, pick.whole])).toEqual([[15, 4, 0, true], [5, 5, 10, true]]);
   });
 
   it('what no furnace covers is not waited for: the make stops with its own count (no wait for nothing)', () => {
-    expect(planFurnaceTake(new Map([['iron_ingot', 9]]), [batch(5, 'raw_iron', 5, 10)], now, cell(0, 64, 0))).toBeNull();
+    expect(planFurnaceTake(new Map([['iron_ingot', 6]]), [batch(5, 'raw_iron', 5, 10)], now, cell(0, 64, 0))).toBeNull();
     expect(planFurnaceTake(new Map([['iron_ingot', 1], ['cobblestone', 3]]), [batch(5, 'raw_iron', 5, 10)], now, cell(0, 64, 0))).toBeNull();
     expect(planFurnaceTake(new Map([['iron_ingot', 1]]), [batch(60, 'raw_iron', 5, 10)], now, cell(0, 64, 0))).toBeNull();
     expect(planFurnaceTake(new Map([['iron_ingot', 1]]), [], now, cell(0, 64, 0))).toBeNull();

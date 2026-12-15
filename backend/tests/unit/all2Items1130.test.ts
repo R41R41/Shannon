@@ -182,7 +182,7 @@ describe('item 3: already_mined says when the pack holds less than was asked', (
   });
 });
 
-describe('items 4 and 7: make\'s record is the body\'s, and the furnace\'s seconds come before the ingot counts', () => {
+describe('items 4 and 7: make\'s record is the body\'s, and the ingot counts and seconds come before the places', () => {
   const furnaceBot = (readyIn: number) => ({
     entity: { position: new Vec3(0.5, 64, 0.5) }, game: { dimension: 'overworld' }, blockAt: () => null,
     inventory: { items: () => [{ name: 'iron_ingot', count: 2 }, { name: 'raw_iron', count: 4 }] },
@@ -198,7 +198,7 @@ describe('items 4 and 7: make\'s record is the body\'s, and the furnace\'s secon
     host.activeFurnaces[0].readyAt = Date.now() + 40_000;
     expect(missingContext(portA, 'iron_ingot×3')).not.toContain('回目');
   });
-  it('with two furnaces and the second stop, the 240 characters hold the seconds, the table and the ingot counts (the repeat advice and the account follow)', () => {
+  it('with two furnaces and the second stop, the 240 characters hold the ingot counts, the seconds and the repeat advice (the places and the account follow)', () => {
     const bot: any = furnaceBot(40_000);
     bot.activeFurnaces.push({ pos: { x: -3, y: 64, z: 2 }, item: 'raw_iron', count: 3, readyAt: Date.now() + 12_000, dimension: 'overworld' });
     const lacking = 'iron_ingot×3・stick×2';
@@ -207,9 +207,10 @@ describe('items 4 and 7: make\'s record is the body\'s, and the furnace\'s secon
     const text = `make 止まった missing: ${lacking}${missingContext(bot, lacking, ingots)}（作る物 iron_pickaxe×1 と途中の物の分。何も作っていない。持っている oak_log×12 stick×4 cobblestone×40 raw_iron×5）`;
     const line = stoppedLine('missing', text, 'air');
     expect(line.length).toBeLessThanOrEqual(240);
-    expect(line).toContain('あと約40秒');
-    expect(line.indexOf('あと約')).toBeLessThan(line.indexOf('あと 3 個足りない'));
     expect(line).toContain('あと 3 個足りない');
+    expect(line).toContain('足りない分がかまどで出来上がるまで、あと約');
+    expect(line).toContain('回目');
+    expect(line.indexOf('あと 3 個足りない')).toBeLessThan(line.indexOf('回目'));
   });
 });
 
