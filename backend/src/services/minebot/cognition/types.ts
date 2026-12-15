@@ -266,7 +266,7 @@ export interface WorldObservation {
    */
   reflexes?: { recent: Array<{ ageSec: number; kind: string; detail: string }>; counts: Record<string, number> };
   /** Said only while a furnace is working (start-smelting): status, estimated time left, input and where; `completionVerified` is always false (an estimate is not a result). */
-  jobs?: Array<{ status: string; remainingEstimateMs: number; input: unknown; count: unknown; position: WorldVector; /** Epoch ms the batch is estimated ready. */ estimatedReadyAt?: number; /** What comes out (iron_ingot×8). */ expects?: string; /** Where the furnace is from the body (東13・上5). */ from?: string; unfueledInputCount?: number; completionVerified: false }>;
+  jobs?: Array<{ status: string; remainingEstimateMs: number; input: unknown; count: unknown; position: WorldVector; /** Epoch ms the batch is estimated ready. */ estimatedReadyAt?: number; /** What comes out (iron_ingot×8). */ expects?: string; /** Where the furnace is from the body (東13・上5). */ from?: string; /** Seconds the furnace takes for one item (5 for a blast furnace and a smoker, else 10): the head counts what is done by it. */ smeltSecondsEach?: number; unfueledInputCount?: number; completionVerified: false }>;
   /** How many furnaces jobs leaves out to stay within its size (said only when some are). */
   jobsOmitted?: number;
   /** Said only while the body is near what it last built round itself (build-around-self): where, and how many of its blocks are missing. */

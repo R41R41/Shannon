@@ -64,6 +64,11 @@ describe('jobs: furnaces still working (B-6)', () => {
     expect(jobs.map(job => job.status)).toEqual(['verification_due', 'different_dimension', 'waiting_external']);
     expect(jobs[0].remainingEstimateMs).toBe(0); expect(jobs[2].unfueledInputCount).toBe(4);
   });
+  it('says the seconds one item takes, so the head counts what is done as the body does (12/16: the frame had dropped it)', () => {
+    const jobs = captureWorldObservation(common({ activeFurnaces: [furnace(1, { smeltSecondsEach: 5 }), furnace(2)] })).jobs!;
+    expect(jobs[0].smeltSecondsEach).toBe(5);
+    expect(jobs[1].smeltSecondsEach).toBe(10);
+  });
   it('stays within 900 characters however many furnaces', () => {
     const two = captureWorldObservation(common({ activeFurnaces: [furnace(1), furnace(2, { unfueledCount: 4 })] })).jobs!;
     expect(two).toHaveLength(2); expect(JSON.stringify(two).length).toBeLessThanOrEqual(900);

@@ -323,6 +323,8 @@ function jobsFrame(bot: unknown): { jobs: NonNullable<WorldObservation['jobs']>;
     // When and where, so the head can plan other work for the seconds the batch takes (it does not stand at the furnace).
     estimatedReadyAt: job.estimatedReadyAt, ...(job.expects ? { expects: job.expects } : {}),
     ...(feet && job.status !== 'different_dimension' ? { from: relativeWords(feet, { x: job.position.x, y: job.position.y, z: job.position.z }) } : {}),
+    // 12/16: the seconds one item takes, so the head counts what is done now as the body does (a blast furnace does an item in 5 s, not 10).
+    ...(typeof job.smeltSecondsEach === 'number' ? { smeltSecondsEach: job.smeltSecondsEach } : {}),
     ...(job.unfueledInputCount ? { unfueledInputCount: job.unfueledInputCount } : {}), completionVerified: false as const,
   }));
   const total = jobs.length;
