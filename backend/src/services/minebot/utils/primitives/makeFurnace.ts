@@ -40,7 +40,8 @@ export function smeltSecondsAt(bot: any, pos: Cell): number {
 /** The seconds from `now` at which each item of the batch is done, earliest first: the last at readyAt, the one before a smelting time earlier, and so on (none below 0). */
 export function itemReadySeconds(batch: BatchLike, now: number, secEach: number): number[] {
   const left = (batch.readyAt - now) / 1000;
-  return Array.from({ length: Math.max(0, Math.round(batch.count)) }, (_, index, all) => Math.max(0, left - (all.length - 1 - index) * secEach));
+  const count = Math.max(0, Math.round(batch.count));
+  return Array.from({ length: count }, (_, index) => Math.max(0, left - (count - 1 - index) * secEach));
 }
 
 /**
