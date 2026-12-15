@@ -120,6 +120,7 @@ export async function furnaceWork(ctx: StepContext, args: FurnaceArgs): Promise<
   }
   const notes: string[] = [];
   const moved = { input: 0, fuel: 0, heldBack: 0, took: 0 };
+  let outputTook = 0;   // what came out of the output slot (the batch's items taken), apart from a take of the input or fuel
   let occupiedBy: string | undefined;
   const putFuel = async () => {
     if (!args.fuel) return;
@@ -180,7 +181,7 @@ export async function furnaceWork(ctx: StepContext, args: FurnaceArgs): Promise<
         const item = slot === 'output' ? window.outputItem() : slot === 'input' ? window.inputItem() : window.fuelItem();
         if (!item) continue;
         const taken = await guard(ctx, Promise.resolve(slot === 'output' ? window.takeOutput() : slot === 'input' ? window.takeInput() : window.takeFuel()), 3000);
-        if (taken) moved.took += Number(item.count ?? 0);
+        if (taken) { moved.took += Number(item.count ?? 0); if (slot === 'output') outputTook += Number(item.count ?? 0); }
         notes.push(taken ? `${slot === 'output' ? '出来上がり' : slot === 'input' ? '材料' : '燃料'}の ${item.name}×${item.count} を取った` : `${slot} を取れなかった（時間切れ）`);
       }
     }
@@ -205,7 +206,13 @@ export async function furnaceWork(ctx: StepContext, args: FurnaceArgs): Promise<
     if (input && (fuel || burning) && remaining !== null) {
       host.activeFurnaces.push({ pos: { ...cell }, item: input.name, count: fueled, startedAt: Date.now(), readyAt: Date.now() + Math.round(remaining * 1000),
         dimension: String(bot.game?.dimension ?? ''), ...(unfueled > 0 ? { unfueledCount: unfueled } : {}) });
-    } else if (before && (output || (input && remaining === null))) host.activeFurnaces.push(before);
+    } else if (before && (output || (input && remaining === null))) {
+      // 12/16: a batch kept as it was written (no burn or progress packet) is kept less what this take took out of the output: the items are no longer "done in the furnace".
+      // Only as many as the record itself counts as done by now (a record written from a window read does not count the output, and nothing is taken off it for what it never counted).
+      const recordDone = Math.max(0, before.count - Math.ceil(Math.max(0, before.readyAt - Date.now()) / 1000 / secondsEach));
+      const left = Math.max(0, before.count - Math.min(outputTook, recordDone));
+      if (left > 0) host.activeFurnaces.push(left < before.count ? { ...before, count: left } : before);
+    }
     const timing = !input ? '' : burning === null || remaining === null ? '。燃焼・進みの通知が未確認（燃料切れとは判断できない）' : !(fuel || burning) ? '。燃料が無く、燃えてもいない（このままでは焼けない）'
       : unfueled > 0 ? `。燃料で焼けるのは約 ${fueled} 個まで（材料 ${input.count}）。あと ${unfueled} 個分の燃料が要る（${fuelNeedWords(unfueled)}）。約${Math.round(remaining)}秒で止まる`
         : `。焼き上がり 約${Math.round(remaining)}秒後`;

@@ -42,7 +42,7 @@ describe('make: the line of a missing stop', () => {
     expect(first).toContain('raw_iron×5 あと約');
     expect(first).not.toContain('回目');
     const second = missingContext(bot, 'iron_ingot×3');
-    expect(second).toContain('同じ所・同じ理由の 2 回目');
+    expect(second).toContain('同じ所の 2 回目');
     expect(second).toContain('まで別の作業を進めてから');
     expect(missingContext(bot, 'cobblestone×3')).not.toContain('回目');
   });
@@ -55,7 +55,7 @@ describe('make: the line of a missing stop', () => {
     const line = stoppedLine('missing', text, 'air');
     expect(line.length).toBeLessThanOrEqual(240);
     expect(line).toContain('あと約');
-    expect(line).toContain('同じ所・同じ理由の 2 回目');
+    expect(line).toContain('同じ所の 2 回目');
     expect(line).toContain('別の作業を進めてから');
   });
   it('says nothing when there is no furnace and no table', () => {

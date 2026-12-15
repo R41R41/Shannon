@@ -9,7 +9,7 @@ import { craftEvents } from './craftEvents.js';
 import { withWoodForms } from './woodRecipes.js';
 import { resolveWoodName, syncPack } from './craftSync.js';
 import { woodNear } from '../treeSearch.js';
-import { takeFromFurnaces, ingotCounts } from './makeFurnace.js';
+import { takeFromFurnaces, ingotCounts, furnaceFacts } from './makeFurnace.js';
 import { heldCount, wornCount } from './wornArmour.js';
 import { BodyMap } from '../../execution/motorHosts.js';
 
@@ -164,18 +164,24 @@ export function missingContext(bot: any, lacking: string, between = ''): string 
   const places: string[] = [];
   for (const f of furnaces.slice(0, 2)) {
     const seconds = Math.max(0, Math.round((Number(f.readyAt) - now) / 1000));
-    eta = Math.max(eta, seconds);
     places.push(`かまど ${cellText(f.pos)}${feet ? `（${relativeWords(feet, f.pos)}）` : ''} ${f.item}×${f.count}${seconds > 0 ? ` あと約${seconds}秒` : ' 焼き上がり済み（take で取れる）'}`);
   }
   const table = nearestTable(bot);
   if (table && feet) places.push(`作業台 ${cellText(table)} まで ${Math.round(Math.hypot(table.x - feet.x, table.y - feet.y, table.z - feet.z))}m`);
+  // The seconds in the advice are the ones of what is lacking (the ingots' short count), the same as in the ingot counts, not of every furnace (beef, a batch that is all done much later).
+  for (const entry of lacking.split('・')) {
+    const m = /^([a-z_]+)×(\d+)$/u.exec(entry.trim());
+    if (!m) continue;
+    const facts = furnaceFacts(bot, m[1], Number(m[2]), now);
+    if (facts.seconds !== null && facts.near > 0) eta = Math.max(eta, Math.round(facts.seconds));
+  }
   const key = `${feet ? `${feet.x},${feet.y},${feet.z}` : '-'}|${lacking}`;
   const previous = lastMissing.get(bot);
   const times = previous && previous.key === key && now - previous.at < MISSING_KEEP_MS ? previous.times + 1 : 1;
   lastMissing.set(bot, { key, times, at: now });
   // 12/16: what the head decides on comes first and the places (long strings of cells) last: the shoot's 28 stops were cut from the back before the repeat advice (28 of 28).
   if (between) parts.push(between);
-  if (times >= 2) parts.push(eta > 0 ? `同じ所・同じ理由の ${times} 回目: かまどの出来上がり（約${eta}秒後）まで別の作業を進めてから、もう一度` : `同じ所・同じ理由の ${times} 回目: 材料を先に集める（同じ make を重ねても足りないまま）`);
+  if (times >= 2) parts.push(eta > 0 ? `同じ所の ${times} 回目: 焼き上がる約${eta}秒後まで別の作業を進めてから、もう一度` : `同じ所・同じ理由の ${times} 回目: 材料を先に集める（同じ make を重ねても足りないまま）`);
   parts.push(...places);
   return parts.length ? `。${parts.join('。')}` : '';
 }

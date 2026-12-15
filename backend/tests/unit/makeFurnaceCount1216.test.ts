@@ -18,6 +18,7 @@ vi.mock('../../src/services/minebot/utils/primitives/craftSync.js', () => ({ syn
 const { ingotCounts, planFurnaceTake, takeFromFurnaces, FURNACE_WAIT_S, itemReadySeconds } = await import('../../src/services/minebot/utils/primitives/makeFurnace.js');
 const { missingContext } = await import('../../src/services/minebot/utils/primitives/make.js');
 const { stoppedLine } = await import('../../src/services/minebot/utils/actReport.js');
+const { furnace: furnaceMock } = await import('../../src/services/minebot/utils/primitives/furnace.js');
 
 const packOf: Record<string, number> = {};
 const cell = (x: number, y: number, z: number) => ({ x, y, z });
@@ -75,7 +76,7 @@ describe('takeFromFurnaces: waits for the counted items only, and takes what is 
     const run = takeFromFurnaces(context(bot), new Map([['iron_ingot', 4]]), here);
     await vi.advanceTimersByTimeAsync(40_000);
     const gain = await run;
-    expect(gain?.words).toContain('25 秒待って');
+    expect(gain?.words).toContain('25 秒待った');
     expect(gain?.words).toContain('iron_ingot×4');
     expect(furnaceCalls).toHaveLength(1);
     expect(furnaceCalls[0]).toMatchObject({ take: 'output' });
@@ -117,7 +118,7 @@ describe('the stopped line puts what the head decides on before the long strings
     const line = lineOf(host, 5);
     expect(line.length).toBeLessThanOrEqual(240);
     expect(line).toContain('iron_ingot は今 2 個で、あと 5 個足りない');
-    expect(line).toContain('そのうち出来上がっている分は 1 個');
+    expect(line).toContain('うち出来上がり 1 個');
     expect(line).toContain('足りない分がかまどで出来上がるまで、あと約 40 秒（30 秒より先なので、make は待たずに止まる）');
     expect(line).toContain('2 回目');
   });
@@ -127,5 +128,82 @@ describe('the stopped line puts what the head decides on before the long strings
     expect(ingotCounts(bot(80_000, 0), new Map([['iron_ingot', 12]]))).toContain('かまどの分を全部足しても、あと 3 個足りない');
     const none: any = { game: { dimension: 'overworld' }, activeFurnaces: [], inventory: { items: () => [] } };
     expect(ingotCounts(none, new Map([['iron_ingot', 2]]))).not.toContain('出来上がるまで');
+  });
+});
+
+describe('review fixes (12/16)', () => {
+  const host = (batches: any[], held = 2): any => ({
+    entity: { position: new Vec3(0.5, 64, 0.5) }, game: { dimension: 'overworld' }, blockAt: () => null,
+    inventory: { items: () => [{ name: 'iron_ingot', count: held }] }, activeFurnaces: batches,
+  });
+  const fullLine = (bot: any, need: number, words: string, again: string) => {
+    const lacking = `iron_ingot×${need}`;
+    const text = `${words ? `${words}が、まだ足りない。` : ''}${lacking}${missingContext(bot, lacking, ingotCounts(bot, new Map([['iron_ingot', need]])).replace(/^。/u, ''))}（作る物 iron_pickaxe×1 と途中の物の分。何も作っていない。持っている oak_log×12 stick×4 cobblestone×40）`;
+    // what act.ts puts after the text: the repeat count and the cell the stop was at
+    return stoppedLine('missing', text, 'cobblestone', undefined, again);
+  };
+
+  it('M1: the counts, the seconds and the advice to do other work first stay in the line with the carried words and the act\'s own repeat count', () => {
+    const bot = host([{ pos: { x: 3, y: 64, z: 0 }, item: 'raw_iron', count: 9, readyAt: Date.now() + 80_000, dimension: 'overworld' }]);
+    fullLine(bot, 5, '', '');
+    const withWords = fullLine(bot, 5, 'iron_ingot×3 を取った（25 秒待った）', '（同じ所・同じ理由で3回目）');
+    expect(withWords.length).toBeLessThanOrEqual(240);
+    expect(withWords).toContain('あと 5 個足りない');
+    expect(withWords).toContain('あと約 40 秒');
+    expect(withWords).toContain('30 秒より先なので、make は待たずに止まる');
+    expect(withWords).toContain('別の作業を進めてから、もう一度');
+    expect(withWords).toContain('3回目');
+  });
+
+  it('M3: furnaces farther than the walk are said apart, and never counted in the done and short', () => {
+    const far = { pos: { x: 60, y: 64, z: 0 }, item: 'raw_iron', count: 9, readyAt: Date.now() + 5_000, dimension: 'overworld' };
+    const words = ingotCounts(host([far]), new Map([['iron_ingot', 4]]));
+    expect(words).toContain('24 m より遠いかまどに 9 個');
+    expect(words).toContain('かまどで焼いている分は 0 個');
+    expect(words).not.toContain('出来上がるまで');
+  });
+
+  it('minor 3 and 4: the advice carries the short count\'s seconds; a second thing short says make does not wait', () => {
+    const bot = host([{ pos: { x: 3, y: 64, z: 0 }, item: 'raw_iron', count: 9, readyAt: Date.now() + 75_000, dimension: 'overworld' }, { pos: { x: -3, y: 64, z: 2 }, item: 'beef', count: 6, readyAt: Date.now() + 200_000, dimension: 'overworld' }]);
+    missingContext(bot, 'iron_ingot×4');
+    expect(missingContext(bot, 'iron_ingot×4')).toContain('約25秒後');
+    expect(ingotCounts(bot, new Map([['iron_ingot', 4], ['cobblestone', 3]]))).toContain('ほかにも足りない物があるので、make は待たずに止まる');
+    expect(ingotCounts(bot, new Map([['iron_ingot', 4]]))).not.toContain('ほかにも');
+  });
+
+  describe('takeFromFurnaces', () => {
+    beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(now); furnaceCalls.length = 0; for (const key of Object.keys(packOf)) delete packOf[key]; });
+    afterEach(() => { vi.useRealTimers(); });
+    const live = (bot: any) => { bot.inventory = { items: () => Object.entries(packOf).map(([name, count]) => ({ name, count })) }; return bot; };
+    const ctxOf = (bot: any, deadlineS = 120) => ({ bot, stop: new AbortController().signal, deadline: Date.now() + deadlineS * 1000 }) as any;
+
+    it('minor 1: the walk to a far furnace is taken off the wait for part of a batch', async () => {
+      giveIngots = 2;
+      const bot = live(host([{ pos: { x: 20, y: 64, z: 0 }, item: 'raw_iron', count: 9, readyAt: now + 75_000, dimension: 'overworld' }]));
+      const run = takeFromFurnaces(ctxOf(bot), new Map([['iron_ingot', 4]]), here);
+      await vi.advanceTimersByTimeAsync(40_000);
+      await run;
+      // 25 s to the fourth ingot, a 20 m walk (about 3.4 s at 5 m/s past the reach) is within it
+      expect((furnaceCalls[0].at as number) - now).toBeLessThan(23_000);
+    });
+
+    it('minor 2: with no time left the body does not wait, and the words say why', async () => {
+      giveIngots = 0;
+      const bot = host([{ pos: { x: 5, y: 64, z: 0 }, item: 'raw_iron', count: 9, readyAt: now + 75_000, dimension: 'overworld' }]);
+      const gain = await takeFromFurnaces(ctxOf(bot, 10), new Map([['iron_ingot', 4]]), here);
+      expect(gain?.words).toContain('時間が足りず、出来上がりを待たなかった');
+      expect(furnaceCalls).toHaveLength(1);
+    });
+
+    it('two picks: the second wait is the time left after the first, and a taken batch is told by its own words', async () => {
+      giveIngots = 2;
+      const bot = live(host([{ pos: { x: 5, y: 64, z: 0 }, item: 'raw_iron', count: 3, readyAt: now + 22_000, dimension: 'overworld' }, { pos: { x: 9, y: 64, z: 0 }, item: 'raw_iron', count: 6, readyAt: now + 40_000, dimension: 'overworld' }]));
+      const run = takeFromFurnaces(ctxOf(bot), new Map([['iron_ingot', 5]]), here);
+      await vi.advanceTimersByTimeAsync(60_000);
+      const gain = await run;
+      expect(furnaceCalls.length).toBe(2);
+      expect(gain?.words).not.toMatch(/\(\d+,\d+,\d+\)/u);
+      expect(gain?.words).toContain('別のかまどの');
+    });
   });
 });

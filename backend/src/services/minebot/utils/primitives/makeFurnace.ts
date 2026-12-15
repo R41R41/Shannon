@@ -94,20 +94,50 @@ export async function takeFromFurnaces(ctx: StepContext, short: Map<string, numb
     const leftS = Math.max(0, pick.waitS - (Date.now() - started) / 1000);
     const waitSec = Math.ceil(leftS);
     let took;
+    let noTime = false;
     if (pick.whole) took = await furnace(ctx, { at: pick.pos, take: 'output', waitDue: waitSec + 1 });
     else {
-      // Only part of the batch is wanted: the furnace's own wait would stand until the whole batch is done, so the body waits until the counted items are done and then takes what is in the output.
-      if (leftS > 0 && leftS * 1000 + 700 < ctx.deadline - Date.now()) await wait(ctx, leftS * 1000 + 700);
+      // Only part of the batch is wanted: the furnace's own wait would stand until the whole batch is done, so the body waits until the counted items are done and then takes
+      // what is in the output. The walk to the furnace is done within that wait (its time is taken off), the way the furnace's own wait is after the walk.
+      const at = feetCell(bot);
+      const walkS = at ? Math.max(0, Math.hypot(pick.pos.x - at.x, pick.pos.y - at.y, pick.pos.z - at.z) - 3) / WALK_M_PER_S : 0;
+      const standS = Math.max(0, leftS - walkS);
+      if (standS > 0) {
+        if (standS * 1000 + 700 < ctx.deadline - Date.now()) await wait(ctx, standS * 1000 + 700); else noTime = true;
+      }
       took = await furnace(ctx, { at: pick.pos, take: 'output' });
     }
     const gained = inventoryCount(bot, pick.product) - before;
     if (pick.waitS > 0.5) waitedS += waitSec;
-    if (gained > 0) words.push(pick === first ? `かまどの焼き上がりを ${pick.waitS > 0.5 ? `${waitSec} 秒待って、` : ''}${pick.product}×${gained} を取ってから作った`
-      : `別のかまど (${pick.pos.x},${pick.pos.y},${pick.pos.z}) の${pick.waitS > 0.5 ? `（${waitSec} 秒待った）` : '焼けた'} ${pick.product}×${gained} も取った`);
-    else words.push(`かまど (${pick.pos.x},${pick.pos.y},${pick.pos.z}) から ${pick.product} は取れなかった（${String(took.text ?? '').slice(0, 50)}）`);
+    // Coordinates are not in these words: the line they go in is cut from the back, and the places are in the line's own later part.
+    if (gained > 0) words.push(pick === first ? `${pick.product}×${gained} を取った${pick.waitS > 0.5 ? `（${waitSec} 秒待った）` : ''}`
+      : `別のかまどの ${pick.product}×${gained} も取った${pick.waitS > 0.5 ? `（${waitSec} 秒待った）` : ''}`);
+    else words.push(`${pick.product} は取れなかった（${noTime ? '時間が足りず、出来上がりを待たなかった' : String(took.text ?? '').slice(0, 50)}）`);
   }
   try { await syncPack(bot); } catch (error) { if (error instanceof StepStopped) throw error; }
   return { words: words.join('。'), waitedS };
+}
+
+/** How fast the body walks to a furnace, in metres a second: the walk's time is taken off a wait for part of a batch (faster than the body walks: it arrives after the wait, never before). */
+const WALK_M_PER_S = 5;
+
+/**
+ * What is held and how long until `need` of `product` are done in the body's furnaces within FURNACE_WALK_M: `seconds` is when the need-th is done (null: the furnaces together
+ * do not hold that many), `done` how many are done now, `near` and `far` the items smelting in the furnaces within and beyond the walk.
+ */
+export function furnaceFacts(bot: any, product: string, need: number, now = Date.now()): { seconds: number | null; done: number; near: number; far: number } {
+  const feet = feetCell(bot);
+  const dimension = String(bot.game?.dimension ?? '');
+  const batches = ((bot.activeFurnaces ?? []) as BatchLike[]).filter(batch => batch?.pos && smeltsTo(batch.item) === product && (!batch.dimension || !dimension || batch.dimension === dimension));
+  const isNear = (batch: BatchLike) => !feet || Math.hypot(batch.pos.x - feet.x, batch.pos.y - feet.y, batch.pos.z - feet.z) <= FURNACE_WALK_M;
+  const near = batches.filter(isNear);
+  const times = near.flatMap(batch => itemReadySeconds(batch, now, smeltSecondsAt(bot, batch.pos))).sort((a, b) => a - b);
+  return {
+    seconds: times.length >= need && times.length > 0 ? times[Math.max(0, Math.round(need) - 1)] : null,
+    done: times.filter(t => t <= 0.5).length,
+    near: times.length,
+    far: batches.filter(batch => !isNear(batch)).reduce((sum, batch) => sum + batch.count, 0),
+  };
 }
 
 /**
@@ -118,25 +148,24 @@ export async function takeFromFurnaces(ctx: StepContext, short: Map<string, numb
 export function ingotCounts(bot: any, short: Map<string, number>): string {
   const parts: string[] = [];
   const now = Date.now();
-  const feet = feetCell(bot);
   for (const [product, need] of short) {
     if (product !== 'iron_ingot' && product !== 'gold_ingot') continue;
     const raw = product === 'iron_ingot' ? 'raw_iron' : 'raw_gold';
-    const dimension = String(bot.game?.dimension ?? '');
-    const batches = ((bot.activeFurnaces ?? []) as BatchLike[]).filter(batch => batch?.pos && smeltsTo(batch.item) === product && (!batch.dimension || !dimension || batch.dimension === dimension));
-    const inFurnaces = batches.reduce((sum, batch) => sum + batch.count, 0);
-    const near = batches.filter(batch => !feet || Math.hypot(batch.pos.x - feet.x, batch.pos.y - feet.y, batch.pos.z - feet.z) <= FURNACE_WALK_M);
-    const times = near.flatMap(batch => itemReadySeconds(batch, now, smeltSecondsAt(bot, batch.pos))).sort((a, b) => a - b);
-    const doneNow = times.filter(t => t <= 0.5).length;
+    const facts = furnaceFacts(bot, product, need, now);
     let when = '';
-    if (inFurnaces > 0) {
-      if (times.length < need) when = `。かまどの分を全部足しても、あと ${need - times.length} 個足りない`;
+    if (facts.near > 0) {
+      if (facts.seconds === null) when = `。かまどの分を全部足しても、あと ${need - facts.near} 個足りない`;
       else {
-        const seconds = Math.ceil(times[Math.max(0, Math.round(need) - 1)]);
-        when = seconds <= 0 ? '。足りない分は、もうかまどで出来上がっている' : `。足りない分がかまどで出来上がるまで、あと約 ${seconds} 秒${seconds > FURNACE_WAIT_S ? `（${FURNACE_WAIT_S} 秒より先なので、make は待たずに止まる）` : ''}`;
+        const seconds = Math.ceil(facts.seconds);
+        // A make that is short of something else too does not wait (planFurnaceTake covers every thing short or none): the line says so, so that the seconds are not read as "wait and it can be made".
+        const covered = seconds <= FURNACE_WAIT_S && planFurnaceTake(short, ((bot.activeFurnaces ?? []) as BatchLike[]).filter(batch => batch?.pos), now, feetCell(bot), batch => smeltSecondsAt(bot, batch.pos));
+        when = seconds <= 0 ? '。足りない分は、もうかまどで出来上がっている' : `。足りない分がかまどで出来上がるまで、あと約 ${seconds} 秒${seconds > FURNACE_WAIT_S ? `（${FURNACE_WAIT_S} 秒より先なので、make は待たずに止まる）` : !covered ? '（ほかにも足りない物があるので、make は待たずに止まる）' : ''}`;
       }
     }
-    parts.push(`${product} は今 ${inventoryCount(bot, product)} 個で、あと ${need} 個足りない（${raw} を持っているのは ${inventoryCount(bot, raw)} 個、かまどで焼いている分は ${inFurnaces} 個、そのうち出来上がっている分は ${doneNow} 個）${when}`);
+    const rawHeld = inventoryCount(bot, raw);
+    // Zero counts are left out of the brackets but the furnaces' (a furnace that holds nothing is a fact): the line is cut from the back.
+    const inside = [rawHeld > 0 ? `${raw} を持っているのは ${rawHeld} 個` : '', `かまどで焼いている分は ${facts.near} 個`, facts.done > 0 ? `うち出来上がり ${facts.done} 個` : '', facts.far > 0 ? `${FURNACE_WALK_M} m より遠いかまどに ${facts.far} 個` : ''].filter(Boolean);
+    parts.push(`${product} は今 ${inventoryCount(bot, product)} 個で、あと ${need} 個足りない（${inside.join('、')}）${when}`);
   }
   return parts.length ? `。${parts.join('。')}` : '';
 }
