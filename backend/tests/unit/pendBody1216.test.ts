@@ -64,10 +64,10 @@ describe('B2: a go stopped at its place limit says so first', () => {
 describe('B2b: the place limit does not promise what a bigger maxPlace cannot do', () => {
   const gap = over(flat, box('air', 10, 29, 40, FLOOR + 6, -41, 41));
   it('says how many blocks are short when the pack holds fewer than the way needs', async () => {
-    const sim = makeSim(gap, { items: [{ name: 'cobblestone', count: 2 }] });
+    const sim = makeSim(gap, { items: [{ name: 'cobblestone', count: 1 }] });
     const out = await drive(sim, go(ctxOf(sim) as never, { goals: [{ x: 38, y: FLOOR, z: 0 }], canPlace: ['cobblestone'], maxPlace: 1 } as never));
     expect(out.reason).toBe('limit_place');
-    expect(out.text, out.text).toMatch(/持ち物に積める物は 2 個。積める物があと \d+ 個足りない/u);
+    expect(out.text, out.text).toMatch(/持ち物に積める物は 1 個。積める物があと \d+ 個足りない/u);
     expect(out.text).not.toContain('maxPlace を増やせば続く');
   });
 });
@@ -75,7 +75,7 @@ describe('B2b: the place limit does not promise what a bigger maxPlace cannot do
 describe('B4b: a permissions stop with only dig-hand blocks', () => {
   it('does not end on "there is a way"', async () => {
     // A small closed room: a wall of ore across it, the place beyond. Nothing outside is ground, so the search ends at once.
-    const room: Ground = (x, y, z) => (x < -3 || x > 12 || Math.abs(z) > 2 || y > FLOOR + 6 ? null : y < FLOOR ? 'stone' : x === 6 ? 'gold_ore' : 'air');
+    const room: Ground = (x, y, z) => (x < -3 || x > 12 || Math.abs(z) > 2 || y > FLOOR + 6 ? null : x === 6 ? 'gold_ore' : y < FLOOR ? 'stone' : 'air');
     const wall = room;
     const sim = makeSim(wall, { start: [0.5, FLOOR, 0.5], items: [{ name: 'stone_pickaxe', count: 1 }] });
     const out = await drive(sim, go(ctxOf(sim) as never, { goals: [{ x: 10, y: FLOOR, z: 0 }], canDig: ['stone'], seconds: 60 } as never));
