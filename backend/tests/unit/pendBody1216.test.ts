@@ -63,13 +63,13 @@ describe('B2: a go stopped at its place limit says so first', () => {
 
 describe('B4b: a permissions stop with only dig-hand blocks', () => {
   it('does not end on "there is a way"', async () => {
-    // A small closed room: a wall of ore across it, the place beyond. Nothing outside is ground, so the search ends at once.
-    const room: Ground = (x, y, z) => (x < -3 || x > 12 || Math.abs(z) > 2 || y > FLOOR + 6 ? null : x === 6 ? 'gold_ore' : y < FLOOR ? 'stone' : 'air');
+    // A small closed room: a wall of furnaces (ore is never in the lifted search) across it, the place beyond. Nothing outside is ground, so the search ends at once.
+    const room: Ground = (x, y, z) => (x < -3 || x > 12 || Math.abs(z) > 2 || y > FLOOR + 6 ? null : x === 6 ? 'furnace' : y < FLOOR ? 'stone' : 'air');
     const wall = room;
     const sim = makeSim(wall, { start: [0.5, FLOOR, 0.5], items: [{ name: 'stone_pickaxe', count: 1 }] });
     const out = await drive(sim, go(ctxOf(sim) as never, { goals: [{ x: 10, y: FLOOR, z: 0 }], canDig: ['stone'], seconds: 60, searchMs: 600_000 } as never));
     expect(out.ok, out.text).toBe(false);
-    expect(out.text).toContain('gold_ore は dig の手で掘る');
+    expect(out.text).toContain('furnace は dig の手で掘る');
     expect(out.text).not.toMatch(/道がある/u);
   });
 });
