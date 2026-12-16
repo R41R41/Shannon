@@ -70,6 +70,18 @@ for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (let dz = 
 const FACES: Array<[number, number, number]> = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
 
 const keyOf = (cell: Cell) => `${cell.x},${cell.y},${cell.z}`;
+/** What mine says when the go inside it stopped for want of something to lay: mine cannot lay (it takes no canPlace), so the way to try is told in its place. */
+export const MINE_CANNOT_PLACE = 'mine は置けない。的の隣まで go（canPlace を付ける）で行ってから mine する';
+/**
+ * 12/16: go's stop for a place up out of reach says "登るには canPlace が要る" or "登るのに置く物が無い"; the go inside mine is given no canPlace and mine takes none, so that advice cannot be followed.
+ * Returns go's reason with every sentence that advises canPlace taken out, and whether it was about laying (then mine says MINE_CANNOT_PLACE instead).
+ */
+export function mineStopReason(reason: string): { reason: string; cannotPlace: boolean } {
+  if (!/canPlace|置く物が無い|置ける物が無い/u.test(reason)) return { reason, cannotPlace: false };
+  const kept = reason.split('。').filter(part => !/canPlace/u.test(part))
+    .map(part => part.replace(/登るのに置く物が無い（[^）]*）/u, '登るのに置く物が要る'));
+  return { reason: kept.join('。'), cannotPlace: true };
+}
 /**
  * The digs go still needs after it stopped at the dig limit ("掘る所が N"). go says N in two ways: how many are LEFT to dig (the plan's words, the first check) and, when the limit is hit
  * on the way, the whole of the way's digs counting what that call had dug already ("掘る数の上限 M に着いた（この道は掘る所が N）"). What that call dug is already in the road's count, so
@@ -518,7 +530,8 @@ async function mineVein(ctx0: StepContext, args: MineArgs, result: { dug: number
     if (advice) return { fatal: false, reason: 'unreachable', text: `${advice}（${placeText(bot, cell)} へ届く道が無い）` };
     const retry = spent ? (Number.isFinite(needed) && needed > 0 ? ''
         : `。まだ遠いなら maxDig を ${roadBudget} より大きくする（ただし近くの別の鉱脈のほうが早くないか先に見る）`) : roadLeft > 0 ? '' : `。maxDig を 1 以上にすれば（既定 ${DEFAULT_MAX_DIG}）、岩（${ROCK_ROAD}）を掘って近づく（鉱石は岩の中にあるので、掘る道なら普通は届く）`;
-    return { fatal: false, reason: 'unreachable', text: `${placeText(bot, cell)} へ${allowedText}届く道が無い（${why.slice(0, 70)}）${retry}` };
+    const said = mineStopReason(why);
+    return { fatal: false, reason: 'unreachable', text: `${placeText(bot, cell)} へ${allowedText}届く道が無い（${said.reason.slice(0, 70)}）${said.cannotPlace ? `。${MINE_CANNOT_PLACE}` : ''}${retry}` };
   }
 }
 
