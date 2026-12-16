@@ -8,7 +8,7 @@ const hoglin = (at: Vec3) => ({ id: 2, name: 'hoglin', type: 'hostile', position
 const body = (extra: Record<string, unknown> = {}, health = 20): any => ({
   health, food: 20, game: { dimension: 'the_nether' }, entity: { id: 1, name: 'player', position: new Vec3(0.5, 64, 0.5), onGround: true },
   entities: { 2: hoglin(new Vec3(6.5, 64, 0.5)) }, registry: { entitiesByName: { hoglin: { type: 'hostile' } } }, inventory: { items: () => [] },
-  blockAt: () => ({ name: 'netherrack', boundingBox: 'block' }), ...extra,
+  blockAt: (p: Vec3) => (p.y < 64 ? { name: 'netherrack', boundingBox: 'block', position: p.floored() } : { name: 'air', boundingBox: 'empty', position: p.floored() }), ...extra,
 });
 
 describe('the flee after a stopIf stop for an enemy coming near', () => {
