@@ -240,6 +240,23 @@ describe('craft', () => {
     expect(short.reason).toBe('missing_material');
     expect(short.text).toContain('oak_log 2（持っている 0／要る 2）');
   });
+
+  it('says the table is missing when a table recipe has all it wants, not the hand recipe\'s shortfall (12/16, nuggets into an ingot)', async () => {
+    const bot = body([{ name: 'gold_nugget', count: 10, type: 30 }]);
+    bot.registry.itemsByName = { gold_ingot: { id: 20 } };
+    bot.registry.items = { 30: { name: 'gold_nugget' }, 31: { name: 'gold_block' } };
+    bot.world = { getColumns: () => [] };
+    bot.recipesAll = (id: number, _meta: unknown, table: unknown) => id !== 20 ? []
+      : table === true ? [{ requiresTable: true, result: { count: 1 }, delta: [{ id: 30, count: -9 }, { id: 20, count: 1 }] }]
+        : table === null ? [{ result: { count: 9 }, delta: [{ id: 31, count: -1 }, { id: 20, count: 9 }] }] : [];
+    const out = await craft(ctx(bot), { item: 'gold_ingot' });
+    expect(out.reason).toBe('no_table_in_reach');
+    expect(out.text).toContain('作業台の作り方なら材料はそろっている');
+    expect(out.text).toContain('make なら 16m 内の作業台まで歩くか');
+    expect(out.text).not.toContain('gold_block');
+    const two = await craft(ctx(bot), { item: 'gold_ingot', count: 2 });
+    expect(two.reason).toBe('missing_material');
+  });
 });
 
 describe('walk: what stops a walk on the straight line', () => {

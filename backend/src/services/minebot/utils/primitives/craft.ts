@@ -104,6 +104,13 @@ export async function craft(ctx: StepContext, input: CraftArgs): Promise<StepOut
   });
 }
 
+/** The stop for a recipe that wants a crafting table when none is in reach; `lead` follows "作業台が要る". make walks to a table within 16 m or puts down the one carried. */
+function tableNotInReach(bot: any, item: string, lead: string): StepOutcome {
+  const near = nearestTable(bot);
+  const feet = feetCell(bot)!;
+  return stopped(bot, 'no_table_in_reach', `${item} は作業台が要る${lead}。手の届く所（${USE_REACH}m）に作業台が無い${near ? `（いちばん近い作業台 ${cellText(near)} ${relativeWords(feet, near)}）` : '（48m 内に無い）'}。make なら 16m 内の作業台まで歩くか、持っている作業台を置いて作る`);
+}
+
 async function craftItem(ctx: StepContext, args: CraftArgs): Promise<StepOutcome> {
   const bot = ctx.bot;
   const item = bot.registry?.itemsByName?.[args.item];
@@ -113,15 +120,17 @@ async function craftItem(ctx: StepContext, args: CraftArgs): Promise<StepOutcome
   const all: any[] = withWoodForms(bot, args.item, [...(bot.recipesAll?.(item.id, null, null) ?? []), ...(table ? bot.recipesAll?.(item.id, null, table) ?? [] : [])]);
   if (!all.length) {
     const needsTable = (bot.recipesAll?.(item.id, null, true) ?? []).length > 0;
-    if (needsTable) {
-      const near = nearestTable(bot);
-      const feet = feetCell(bot)!;
-      return stopped(bot, 'no_table_in_reach', `${args.item} は作業台が要る。手の届く所（${USE_REACH}m）に作業台が無い${near ? `（いちばん近い作業台 ${cellText(near)} ${relativeWords(feet, near)}）` : '（48m 内に無い）'}`);
-    }
+    if (needsTable) return tableNotInReach(bot, args.item, '');
     return stopped(bot, 'no_recipe', `${args.item} の作り方が無い（かまどで焼く物か、作れない物）`);
   }
   const perCraft = (recipe: any) => Math.max(1, recipe.result?.count ?? 1);
   const ready = all.find(recipe => shortfall(bot, recipe, Math.ceil(count / perCraft(recipe))).length === 0);
+  if (!ready && !table) {
+    // 12/16 (the check run: 10 gold nuggets, craft gold_ingot with the table out of reach): only the hand recipe (a gold block into nine) was left, the stop said
+    // a gold block was short, and the head concluded nuggets make no ingot and waited. When a table recipe has all it wants in the pack, the table is what is missing.
+    const atTable: any[] = withWoodForms(bot, args.item, bot.recipesAll?.(item.id, null, true) ?? []);
+    if (atTable.some(recipe => shortfall(bot, recipe, Math.ceil(count / perCraft(recipe))).length === 0)) return tableNotInReach(bot, args.item, '（作業台の作り方なら材料はそろっている）');
+  }
   if (!ready) {
     const best = all.map(recipe => ({ recipe, short: shortfall(bot, recipe, Math.ceil(count / perCraft(recipe))) }))
       .sort((a, b) => a.short.reduce((s, x) => s + x.need - x.have, 0) - b.short.reduce((s, x) => s + x.need - x.have, 0))[0];
