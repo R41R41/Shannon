@@ -65,9 +65,10 @@ function columnFall(bot: Pick<EdgeGuardBot, 'blockAt'>, cx: number, cz: number, 
  */
 export function stepOffDrop(bot: Pick<EdgeGuardBot, 'blockAt'>, x: number, y: number, z: number): number {
   const floorY = Math.floor(y - 0.01);
-  const corners = [[x - HALF_WIDTH, z - HALF_WIDTH], [x + HALF_WIDTH, z - HALF_WIDTH], [x - HALF_WIDTH, z + HALF_WIDTH], [x + HALF_WIDTH, z + HALF_WIDTH]];
+  // The four corners of the footprint, pulled in by the margin (a touch is not a footing): both the footing below and the landing it would come down on are read there.
   const held = HALF_WIDTH - SUPPORT_MARGIN;
-  for (const [cx, cz] of [[x - held, z - held], [x + held, z - held], [x - held, z + held], [x + held, z + held]]) {
+  const corners = [[x - held, z - held], [x + held, z - held], [x - held, z + held], [x + held, z + held]];
+  for (const [cx, cz] of corners) {
     const below = bot.blockAt(new Vec3(cx, floorY, cz));
     if (!below || below.boundingBox === 'block') return 0;
   }
