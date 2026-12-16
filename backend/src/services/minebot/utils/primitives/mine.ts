@@ -116,12 +116,12 @@ function roomForDrops(bot: any, block: string): boolean {
   return drops.some((drop: any) => ((bot.inventory?.items?.() ?? []) as any[]).some(held => held.name === drop.name && held.count < Number(drop.stackSize ?? 64)));
 }
 
+/** An ore (its name ends in _ore, or ancient debris): the only block whose approach stop says 「鉱石は岩の中にある」. */
+const oreLike = (name: string | undefined): boolean => /(?:_ore|^ancient_debris)$/u.test(String(name ?? ""));
 /**
  * Continue contracts (1): progress in items (`done` the cells of the vein dug, `left` the count not yet reached). `count` keeps its meaning (how many to take, from
  * the pack as it is: a pack that holds some already is not "already"); a vein that ran out is ok with `left` above 0.
  */
-/** An ore (its name ends in _ore, or ancient debris): the only block whose approach stop says 「鉱石は岩の中にある」. */
-const oreLike = (name: string | undefined): boolean => /(?:_ore|^ancient_debris)$/u.test(String(name ?? ""));
 export async function mine(ctx0: StepContext, args: MineArgs): Promise<StepOutcome> {
   const result = { dug: 0, visited: 0, road: 0 };
   const count = clamp(Math.round(Number(args.count ?? DEFAULT_COUNT)), 1, 64);
