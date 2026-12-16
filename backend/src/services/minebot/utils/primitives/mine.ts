@@ -8,7 +8,7 @@ import { pickup } from './pickup.js';
 import { leaveDrops, startDropWatch, underWatch } from './dropWatch.js';
 import { makeRoomFor } from './packRoom.js';
 import { canWorkOn } from './getNear.js';
-import { go, sealedAtWords } from './go.js';
+import { go, isDigHandOnly, sealedAtWords } from './go.js';
 import { dugCellName, noteDugCell } from './dugCells.js';
 import { steadyInWater } from './footing.js';
 import { withProgress } from './progressUnits.js';
@@ -467,7 +467,7 @@ async function mineVein(ctx0: StepContext, args: MineArgs, result: { dug: number
     const standable = beside.filter(at => !sealedAtWords(bot, at, { names: allowed }, false));
     if (roadLeft > 0 && !standable.length) {
       const rocks = [...new Set(beside.map(at => String(blockAt(bot, at)?.name ?? '')).filter(name => name && !allowed.has(name)))];
-      return { fatal: false, reason: 'unreachable', text: `${placeText(bot, cell)} の隣はどれも canDig に無い物（${rocks.slice(0, 4).join('・')}）。掘って近づくなら canDig に ${rocks[0] ?? '岩'} を足す（鉱石は岩の中にある）` };
+      return { fatal: false, reason: 'unreachable', text: `${placeText(bot, cell)} の隣はどれも canDig に無い物（${rocks.slice(0, 4).join('・')}）。掘って近づくなら canDig に ${rocks.find(name => !isDigHandOnly(name)) ?? '岩'} を足す（鉱石は岩の中にある）` };
     }
     const goals = standable.length ? standable : beside;
     const walkOnce = async () => {

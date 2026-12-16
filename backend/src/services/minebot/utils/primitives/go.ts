@@ -292,6 +292,15 @@ const SAND = ['sand', 'red_sand', 'gravel', 'soul_sand'];
 const WOOD = /(?:_log|_wood|_stem|_hyphae|_planks|_fence)$/u;
 /** Blocks the body does not break whatever it is told: nothing mined for itself, nothing that is a village's or a player's. */
 export const NEVER_DIG = /(?:_ore$|^ancient_debris$|^obsidian$|^crying_obsidian$|^bedrock$|^spawner$|^trial_spawner$|^vault$|_door$|_fence_gate$|_trapdoor$|_bed$|^end_portal|^nether_portal$|^barrier$|^command_block|^structure_block$|^reinforced_deepslate$|^farmland$|^budding_amethyst$)/u;
+/**
+ * 12/16: what the head's guard (minecraftLlmcGoGuard.ts, NO_DIG and NO_DIG_KIND) refuses in a go's canDig: ore, containers, furnaces, beds, doors, obsidian, spawners,
+ * bedrock, liquids, a village's things. They are for the `dig` hand. The same list, so a stop here never tells the head to put one in canDig (a line it then
+ * could not send: the head read "gold cannot be mined"). Keep the two lists the same.
+ */
+const DIG_HAND_ONLY = new RegExp('^(?:bedrock|obsidian|crying_obsidian|end_portal_frame|end_portal|nether_portal|spawner|ancient_debris|hay_block|farmland|tnt|beacon'
+  + '|lava|water|barrier|command_block|ender_chest)$|(?:_ore|_bed|_door|_chest|_barrel|_furnace|_shulker_box|_sign|_banner|_portal)$'
+  + '|^(?:chest|barrel|furnace|bed|crafting_table|smoker|blast_furnace)$', 'u');
+export const isDigHandOnly = (name: string): boolean => DIG_HAND_ONLY.test(name);
 /** An ore or ancient debris: dug when named by its id in `canDig`, never as part of a category word. */
 const ORE_ID = /(?:_ore$|^ancient_debris$)/u;
 /** Blocks that fall when what holds them is gone: never laid as a bridge or a step, dug under with care. */
@@ -1182,6 +1191,11 @@ export function sealedAtWords(bot: any, cell: Cell, rule: Pick<DigRule, 'names'>
     }
     // A cell inside a village's house (a wall, a floor, a stair): not a place to dig into (go leaves the village's things standing), and the way to what lies in it is from outside.
     if (inVillageAt(bot, cell)) return `行き先 ${cellText(cell)}${dy ? `（頭の高さの ${cellText(at)}）` : ''} は ${name} の壁・床の中（村の家のマス）|${VILLAGE_OUTSIDE_HINT}`;
+    // 12/16: a block only the dig hand digs (ore, a chest, a bed, obsidian ...): the head's guard refuses it in canDig, so the way is the dig hand and a standing cell beside it.
+    if (isDigHandOnly(name)) {
+      return `行き先 ${cellText(cell)}${dy ? `（頭の高さの ${cellText(at)}）` : ''} は ${name}。go では掘れない（canDig には書けない）`
+        + `|${name} は dig の手で掘る。go の行き先は${near ? `隣の立てる所 ${cellText(near)}` : '隣の立てる所（地表の高さ）'}にする。高さが足りなければ canPlace で積む`;
+    }
     return `行き先 ${cellText(cell)}${dy ? `（頭の高さの ${cellText(at)}）` : ''} は ${name} で canDig に無い${near ? `。隣の立てる所 ${cellText(near)}` : ''}`
       + `|${near ? `隣の立てる所 ${cellText(near)} へ` : '立てる所（地表の高さ）を行き先に'}。掘り進むなら canDig に ${name}（遅い）`;
   }
@@ -2386,6 +2400,14 @@ export async function goWalk(ctx: StepContext, args: GoArgs): Promise<StepOutcom
    * over a lake, and the stop said only to raise maxPlace): the swim is named first.
    */
   const placeMore = (hint: string): string => limits.waterOk ? hint : `水・谷を渡るなら waterOk で下りて泳ぐ（橋は 1 秒に 1 個で遅い）。陸なら ${hint}`;
+  /** 12/16: how many of the blocks canPlace names are still in the pack and may be laid (the roof's kept ones left out), for the place limit's stop: the head read "足場が足りない" at a limit of 40 with 141 stones in the pack. */
+  const placeStock = (): number => Math.max(0, Math.min(place.held.reduce((sum, name) => sum + inventoryCount(bot, name), 0), roofBlocksSpendableByGo(nativeActionHost(bot), bot, place.held)));
+  /** The front of a stop at the place limit: the limit is what stopped it (not the pack), with the number and what the pack still holds. `reached` is false for a way not begun because it would go over. */
+  const placeLimitLead = (reached = true): string => {
+    const stock = placeStock();
+    return `${reached ? `置く数の上限（maxPlace ${limits.maxPlace}）に達した` : `この道は置く数の上限（maxPlace ${limits.maxPlace}）を超える`}。`
+      + (stock > 0 ? `持ち物に積める物はまだ ${stock} 個ある。maxPlace を増やせば続く` : '持ち物に積める物はもう無い。置ける物を足してから続ける');
+  };
   /** The cells a route breaks and fills against what is left of the limits: the stop, or null. A route over the limit is not begun. */
   const budgetOf = (digs: number, places: number, complete = true): { code: string; text: string } | null => {
     // 11/30: a way only a few cells over a limit (8 or fewer, or a quarter of the limit) is walked, the limit widened here and said in the line (the 11/29 shoot: 11 of 13 readable shortfalls were that small).
@@ -2401,7 +2423,7 @@ export async function goWalk(ctx: StepContext, args: GoArgs): Promise<StepOutcom
       if (by > 0) { limits.maxPlace += by; stretched.place += by; blackBoxOf(host)?.note('limit_stretched', { kind: 'place', by, now: limits.maxPlace }); }
     }
     if (state.dug + digs > limits.maxDig) return { code: 'limit_dig', text: `この道は掘る所が ${digs} あり、上限 ${limits.maxDig} の残り ${Math.max(0, limits.maxDig - state.dug)} を超える${redoWith(digs + 2)}` };
-    if (state.placed + places > limits.maxPlace) return { code: 'limit_place', text: `この道は置く所が ${places} あり、上限 ${limits.maxPlace} の残り ${Math.max(0, limits.maxPlace - state.placed)} を超える` };
+    if (state.placed + places > limits.maxPlace) return { code: 'limit_place', text: `${placeLimitLead(false)}（この道は置く所が ${places} あり、残りは ${Math.max(0, limits.maxPlace - state.placed)}）` };
     return null;
   };
   /** A look at the route the executor is given (its own drawing, not ours): over the limit, it is stopped before it digs. */
@@ -2586,7 +2608,7 @@ export async function goWalk(ctx: StepContext, args: GoArgs): Promise<StepOutcom
       [{ hazards: true }, douseWay],
       ...(state.dug >= limits.maxDig || state.placed >= limits.maxPlace ? [[{ limits: true }, (found: Plan) => state.dug >= limits.maxDig
         ? fail('limit_dig', `掘る数の上限 ${limits.maxDig} に着いた（この道は掘る所が ${[...found.digs.values()].reduce((a, b) => a + b, 0) + state.dug}）`, digAdvice('maxDig を増やすか、別の道を'))
-        : fail('limit_place', `置く数の上限 ${limits.maxPlace} に着いた（この先にも置く所がある）`, placeMore('maxPlace を増やすか、別の道を'))] as [Relax, (found: Plan) => StepOutcome]] : []),
+        : fail('limit_place', `${placeLimitLead()}（この先にも置く所がある）`, placeMore('maxPlace を増やすか、別の道を'))] as [Relax, (found: Plan) => StepOutcome]] : []),
       // 11/30: a way whose only exit is a step up a current under a roof is walked, not refused (q94: the 150 s in a water hole): the next drawings allow the step; refused only if it was allowed and the way is shut still.
       [{ upstream: true }, () => {
         if (upstreamOk) return fail('dead_end', '道は流れる水を天井の下で上流へ遡る一歩だけ（押し戻されて進めない）', '上流の水源を汲むかブロックで塞ぐか、別の道を');
@@ -2598,7 +2620,11 @@ export async function goWalk(ctx: StepContext, args: GoArgs): Promise<StepOutcom
       ...(args.canPlace?.length ? [[{ blocks: true }, (found: Plan) => fail('no_blocks',
         `置く物が足りない（置く所 ${found.places}、持っている ${place.held.map(name => `${name}×${inventoryCount(bot, name)}`).join('・') || '無し'}${place.missing.length ? `、持っていない ${place.missing.join('・')}` : ''}${place.refused.length ? `、置かない ${place.refused.join('・')}` : ''}）`,
         noBlocksHint())] as [Relax, (found: Plan) => StepOutcome]] : []),
-      [{ permissions: true }, found => fail('dead_end', `許した手では道が無い。${found.digs.size ? `canDig に ${[...found.digs.keys()].slice(0, 3).join('・')} を許せば掘 ${[...found.digs.values()].reduce((a, b) => a + b, 0)} で` : ''}${found.places ? `canPlace を許せば置 ${found.places} で` : ''}道がある${ignored}`, found.digs.size ? digAdvice('許すか、別の行き先を') : '許すか、別の行き先を')],
+      [{ permissions: true }, found => fail('dead_end', `許した手では道が無い。${(() => {
+        // 12/16: what only the dig hand digs (ore, a chest ...) is not offered for canDig (the head's guard refuses it there).
+        const only = [...found.digs.keys()].filter(isDigHandOnly), plain = [...found.digs.entries()].filter(([name]) => !isDigHandOnly(name));
+        return `${plain.length ? `canDig に ${plain.slice(0, 3).map(([name]) => name).join('・')} を許せば掘 ${plain.reduce((a, [, n]) => a + n, 0)} で` : ''}${only.length ? `${only.slice(0, 3).join('・')} は dig の手で掘る（go では掘れない）。` : ''}`;
+      })()}${found.places ? `canPlace を許せば置 ${found.places} で` : ''}道がある${ignored}`, found.digs.size ? digAdvice('許すか、別の行き先を') : '許すか、別の行き先を')],
     ];
     // The way with the rules as given was searched to its end and is shut (a search that ran out of time never comes here); a lifted search
     // that runs out only leaves the reason unnamed.
@@ -2619,7 +2645,7 @@ export async function goWalk(ctx: StepContext, args: GoArgs): Promise<StepOutcom
     const mayDig = (name: string) => hole ? HOLE_ROCK.test(name) || rule.names.has(name) : rule.names.has(name);
     while (levels < (hole ? HOLE_MAX_LEVELS : CLIMB_CHUNK) && (feetCell(bot)?.y ?? toY) < toY) {
       if (timeLeft() <= 0) break;
-      if (!hole && state.placed >= limits.maxPlace) return { levels, stop: fail('limit_place', `置く数の上限 ${limits.maxPlace} に着いた`, 'maxPlace を増やすか、別の道を') };
+      if (!hole && state.placed >= limits.maxPlace) return { levels, stop: fail('limit_place', placeLimitLead(), 'maxPlace を増やすか、別の道を') };
       const block = hole ? holeBlockHeld() : place.held.find(name => inventoryCount(bot, name) > 0);
       if (!block) return { levels, stop: fail('no_blocks', `登るのに置く物が無い（${place.missing.length ? `持っていない ${place.missing.join('・')}` : 'canPlace に置ける物が無い'}）`, noBlocksHint()) };
       // Run 44 (hold 1): the feet are read standing. The climb began while the walk before it still jumped (its last point was lifted onto a
