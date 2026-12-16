@@ -194,7 +194,7 @@ describe('go: across a gap (canPlace)', () => {
     expect(outcome.text).toContain('go 止まった limit_place:');
     // end1108h32 S9: without waterOk the stop names the swim first (39 were laid over a lake and the stop said only to raise maxPlace).
     expect(outcome.text).toContain('waterOk で下りて泳ぐ');
-    expect(outcome.text).toContain('上限 2');
+    expect(outcome.text).toContain('maxPlace 2');
     // 11/30 (the review): the part walked now ends on a floor that was there, not out on laid blocks, so the line keeps what to do next and how many were laid.
     expect(outcome.text).toContain('maxPlace を増やす');
     expect(counts(outcome)!.placed).toBeLessThanOrEqual(2);
