@@ -1471,7 +1471,7 @@ export async function go(ctx: StepContext, input: Omit<GoArgs, 'goals'> & { goal
   const reachable = Math.max(BIG_DROP_PLAIN_MAX, Math.floor(health - ALLOWED_DROP_HEALTH_LEFT) + 3);
   if (big && !isEnd(ctx.bot)) {
     if (healthLeft < ALLOWED_DROP_HEALTH_LEFT) {
-      return stopped(ctx.bot, 'drop_not_ready', `${heights?.said ? `${heights.said}。` : ''}maxDrop ${askedDrop} で降りない。${askedDrop} 段落ちると被害 ${dropDamage}（落差から 3 を引いた数）で、体力 ${Math.round(health * 10) / 10} から ${Math.round(healthLeft * 10) / 10} しか残らない（${ALLOWED_DROP_HEALTH_LEFT} 以上残る高さまで。今の体力なら ${reachable} 段まで）。エンド以外は水で着水して止められない。降り方は 3 つ: 掘って降りる（canDig で縦に掘る）・足場を逆にたどる（来た道を戻る）・待つ（体力が戻るまで）。maxDrop ${reachable} 以下の go は今まで通り`, startedAt ?? undefined);
+      return stopped(ctx.bot, 'drop_not_ready', `${heights?.said ? `${heights.said}。` : ''}maxDrop ${askedDrop} で降りない。${askedDrop} 段落ちると被害 ${dropDamage}（落差から 3 を引いた数）で、体力 ${Math.round(health * 10) / 10} ${healthLeft > 0 ? `から ${Math.round(healthLeft * 10) / 10} しか残らない` : 'では足りず尽きる'}（${ALLOWED_DROP_HEALTH_LEFT} 以上残る高さまで。今の体力なら ${reachable} 段まで）。エンド以外は水で着水して止められない。降り方は 3 つ: 掘って降りる（canDig で縦に掘る）・足場を逆にたどる（来た道を戻る）・待つ（体力が戻るまで）。maxDrop ${reachable} 以下の go は今まで通り`, startedAt ?? undefined);
     }
   } else if (big) {
     const ready = bigDropReadiness(ctx.bot, () => dragonHazards(ctx.bot));

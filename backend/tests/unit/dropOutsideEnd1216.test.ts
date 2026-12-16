@@ -31,7 +31,7 @@ describe('a go with maxDrop above 10 outside the End', () => {
   it('a go with maxDrop 24 at health 20 in the Nether says how far it falls, the damage and the health left', async () => {
     const outcome = await go({ bot: body('minecraft:the_nether', 20) } as any, goAsking(24) as any);
     expect(outcome.reason).toBe('drop_not_ready');
-    for (const part of ['24 段', '被害 21', '体力 20 から -1', '15 段まで']) expect(outcome.text).toContain(part);
+    for (const part of ['24 段', '被害 21', '体力 20 では足りず尽きる', '15 段まで']) expect(outcome.text).toContain(part);
   });
   it('the Overworld is the same as the Nether', async () => {
     const outcome = await go({ bot: body('minecraft:overworld', 12) } as any, goAsking(13) as any);
