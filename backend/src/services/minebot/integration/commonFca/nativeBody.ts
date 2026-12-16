@@ -1,4 +1,5 @@
 import { Vec3 } from 'vec3';
+import { sleepBookingFacts } from '../../utils/primitives/sleep.js';
 import { NativeGoalEvidence, GOAL_EVIDENCE_SKILL } from './goalEvidence.js';
 import { primitiveState, primitiveCandidates, executePrimitive } from './primitives.js';
 import { captureWorldObservation } from '../../cognition/worldFrame.js';
@@ -348,6 +349,8 @@ export class NativeCommonFcaBody implements CommonFcaActuator {
     };
     // 12/1: only while she lies in a bed waiting for the morning. The head's own clocks stop by it, as the body's do (utils/bedClock).
     if (liesInBed(this.bot)) facts.sleepingInBed = true;
+    // 12/16: whether the body keeps a sleep booking (and why the last one was dropped: a portal, a death, 25 minutes): the head sent sleep six times in 16 s, not knowing a portal had cleared it.
+    Object.assign(facts, sleepBookingFacts(this.bot as never));
     this.lastObservedAt = now;
     const primitives = primitiveState(this.bot); Object.assign(facts, primitives.facts);
     return { schemaVersion: 1, bodyId: `minecraft:${this.options.serverId}`, sequence: ++this.sequence,

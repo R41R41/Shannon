@@ -33,7 +33,42 @@ const BED_NEAR = 16;
 
 /** The head's booking: sleep as soon as it is dark. One at a time; the body keeps it (cleared on a sleep, a morning, a death, another dimension or a new life). */
 export interface SleepDue { item?: string; seconds?: number; since: number; misses: number; sawNight: boolean; dimension: string; life?: number; deathEpoch?: string; deathSeq?: number }
-export interface SleepDueHost { sleepDue?: SleepDue | null }
+/** 12/16: why the body dropped a booking by itself (the head sent sleep again and again, not knowing a portal had cleared it): kept for the observation, until a new booking or SLEEP_DROP_MS. */
+export type SleepDropWhy = 'dimension' | 'life' | 'expired';
+export interface SleepDueHost { sleepDue?: SleepDue | null; sleepDropped?: { why: SleepDropWhy; at: number } | null }
+export const SLEEP_DROP_MS = 10 * 60_000;
+const DROP_WORDS: Record<SleepDropWhy, string> = {
+  dimension: '次元が変わったので寝る予約を消した（地上に戻って夜が近い時に、sleep をもう一度送る）',
+  life: '死んで新しい命になったので寝る予約を消した',
+  expired: '予約から 25 分たったので寝る予約を消した',
+};
+
+/**
+ * 12/16: the booking as it stands now. A booking from another dimension, another life or older than 25 minutes is dropped here (the rule fireSleepDue always had, applied
+ * to the observation too, so the head sees "no booking" as soon as the portal is taken, not at the next hand), and the reason is kept. The word of a drop is returned once.
+ */
+export function settleSleepBooking(bot: SleepDueHost & { game?: { dimension?: unknown } }, now = Date.now()): { why: SleepDropWhy } | null {
+  const due = bot.sleepDue;
+  if (!due) return null;
+  const view = lifeOf(nativeActionHost(bot as never))?.view();
+  const why: SleepDropWhy | null = String(bot.game?.dimension ?? '') !== due.dimension ? 'dimension'
+    : view && (view.life !== due.life || view.deathEpoch !== due.deathEpoch || view.deathSeq !== due.deathSeq) ? 'life'
+      : now - due.since > DUE_MAX_MS ? 'expired' : null;
+  if (!why) return null;
+  bot.sleepDue = null;
+  bot.sleepDropped = { why, at: now };
+  return { why };
+}
+
+/** The facts the observation carries: whether a booking is kept, since when, and (for ten minutes) why the last one was dropped. A fact the body did not have before: an older head reads none of it. */
+export function sleepBookingFacts(bot: SleepDueHost & { game?: { dimension?: unknown } }, now = Date.now()): Record<string, boolean | number | string> {
+  settleSleepBooking(bot, now);
+  const due = bot.sleepDue, dropped = bot.sleepDropped;
+  const facts: Record<string, boolean | number | string> = { sleepBooked: !!due };
+  if (due) facts.sleepBookedSec = Math.max(0, Math.round((now - due.since) / 1000));
+  else if (dropped && now - dropped.at <= SLEEP_DROP_MS) { facts.sleepBookingDropped = dropped.why; facts.sleepBookingDroppedSec = Math.max(0, Math.round((now - dropped.at) / 1000)); }
+  return facts;
+}
 
 interface SleepEntity { id?: number; name?: string; type?: string; metadata?: unknown[]; position: { x: number; y: number; z: number } }
 export interface SleepBody extends ThreatBody {
@@ -121,6 +156,7 @@ export async function sleep(ctx: StepContext, args: SleepArgs): Promise<StepOutc
       if (!dark) return none('not_night', `夜まで約 ${seconds} 秒を待ったが、まだ夜にならない（今 ${Number(bot.time?.timeOfDay ?? -1)}）`);
     } else {
       const keeper = lifeOf(nativeActionHost(bot)), view = keeper?.view();
+      (bot as SleepDueHost).sleepDropped = null;
       (bot as SleepDueHost).sleepDue = { item: args.item, seconds: args.seconds, since: Date.now(), misses: 0, sawNight: false,
         dimension: String(bot.game?.dimension ?? ''), life: view?.life, deathEpoch: view?.deathEpoch, deathSeq: view?.deathSeq };
       return { ok: true, text: `夜まであと約 ${seconds} 秒。寝る予約をした（夜になり次第、体が次の手の前で寝る。wait で夜を待たず、作業の手を続ける）` };
@@ -225,11 +261,9 @@ export async function fireSleepDue(ctx: StepContext, hand: string, index: number
     inventory?: { items?: () => Array<{ name: string }> } };
   const due = bot.sleepDue;
   if (!due) return null;
-  const view = lifeOf(nativeActionHost(bot as never))?.view();
-  if (String(bot.game?.dimension ?? '') !== due.dimension || (view && (view.life !== due.life || view.deathEpoch !== due.deathEpoch || view.deathSeq !== due.deathSeq)) || Date.now() - due.since > DUE_MAX_MS) {
-    bot.sleepDue = null;
-    return null;
-  }
+  // 12/16: a booking dropped by a portal (or a death, or the 25 minutes) says so in this hand's result, the head having no other way to know it.
+  const dropped = settleSleepBooking(bot);
+  if (dropped) return DROP_WORDS[dropped.why];
   const t = Number(bot.time?.timeOfDay ?? -1);
   const dark = isNight(t) || (!!bot.isRaining && Number(bot.thunderState ?? 0) > 0);
   if (!dark) {

@@ -169,7 +169,8 @@ describe('sleep: the booking the body keeps and fires at a break between hands',
     const a = await booked();
     a.bot.game = { dimension: 'minecraft:the_nether' };
     a.bot.time.timeOfDay = NIGHT;
-    expect(await fireSleepDue(ctxOf(a.bot), 'mine', 0)).toBeNull();
+    // 12/16: the drop is said in the hand's result (the head sent sleep six times, not knowing a portal had cleared it).
+    expect(await fireSleepDue(ctxOf(a.bot), 'mine', 0)).toContain('次元が変わったので寝る予約を消した');
     expect(a.bot.sleepDue).toBeNull();
     const b = await booked();
     b.bot.time.timeOfDay = NIGHT;
