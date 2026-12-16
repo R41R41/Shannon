@@ -82,12 +82,12 @@ export function stepOffDrop(bot: Pick<EdgeGuardBot, 'blockAt'>, x: number, y: nu
  * corner sweeps over the drop while the body stays supported, and left a paid
  * run (L17) pushing at a rim until its move timed out.
  */
-export function edgeRisk(bot: Pick<EdgeGuardBot, 'blockAt'>, x: number, y: number, z: number, health: number, allowedDrop = 0): number | null {
+export function edgeRisk(bot: Pick<EdgeGuardBot, 'blockAt'>, x: number, y: number, z: number, health: number, allowedDrop = 0, clutch = true): number | null {
   const floorY = Math.floor(y - 0.01);
   const below = bot.blockAt(new Vec3(x, floorY, z));
   if (!below || below.boundingBox === 'block') return null;
   const { drop } = columnFall(bot, x, z, y, floorY);
-  if (fallIsDangerous(drop, health, allowedDrop)) return drop;
+  if (fallIsDangerous(drop, health, allowedDrop, clutch)) return drop;
   // A fall too deep for the plain rule is let past only where the ground round the step holds a landing too: at an island's rim the water would be poured over the void.
   if (allowedDrop > BIG_ALLOWED_MIN && drop > ALLOWED_DROP_PLAIN) {
     for (const [dx, dz] of [[BIG_DROP_DRIFT, 0], [-BIG_DROP_DRIFT, 0], [0, BIG_DROP_DRIFT], [0, -BIG_DROP_DRIFT]]) {
@@ -101,7 +101,7 @@ const ALLOWED_DROP_PLAIN = 10;
 
 /** What a drop the mover asked for (`allowedDrop`) must leave the body: a landing at fewer points than this is refused all the same. */
 export const ALLOWED_DROP_HEALTH_LEFT = 8;
-/** `allowedDrop` is the go's maxDrop + 1: above this a go asked more than the plain 10, which go lets through only for the End's water-bucket clutch (fallClutch `bigDropReadiness`). */
+/** `allowedDrop` is the go's maxDrop + 1: above this a go asked more than the plain 10. In the End go lets it through for the water-bucket clutch (fallClutch `bigDropReadiness`); elsewhere (`clutch` false) the fall is let by its damage alone (ALLOWED_DROP_HEALTH_LEFT). */
 const BIG_ALLOWED_MIN = 11;
 const BIG_DROP_HEALTH = 18;
 /** How far round the step the ground must also hold a landing for such a fall (the body's drift in the air, and the water's reach). */
@@ -112,17 +112,17 @@ const BIG_DROP_DRIFT = 2;
  * and 10 to the floor of a Nether valley beside a fortress, health 20) was planned over a 6-block rim by the route
  * search and held back at it by this guard 30 times in ten minutes; three points of damage was the whole cost.
  */
-export function fallIsDangerous(drop: number, health: number, allowedDrop = 0): boolean {
+export function fallIsDangerous(drop: number, health: number, allowedDrop = 0, clutch = true): boolean {
   if (!Number.isFinite(drop)) return drop > 0;
   // A go that was given a drop above the plain ones (the End, with the water-bucket clutch ready: go's check at its start) is let fall what it asked at a health that the landing that fails leaves alive.
-  if (allowedDrop > BIG_ALLOWED_MIN && drop <= allowedDrop && health >= BIG_DROP_HEALTH) return false;
+  if (clutch && allowedDrop > BIG_ALLOWED_MIN && drop <= allowedDrop && health >= BIG_DROP_HEALTH) return false;
   const damage = Math.max(0, Math.ceil(drop - 3));
   if (drop <= allowedDrop && health - damage >= ALLOWED_DROP_HEALTH_LEFT) return false;
   return damage >= 3 || damage >= health;
 }
 
 /** Exposed on the bot as `bot.edgeGuard`; `enabled` can be cleared by a mover that means to drop. */
-export interface EdgeGuardState { enabled: boolean; stops: number; refusedCells: Map<string, number>; /** set by a go given maxDrop, for as long as it runs */ allowedDrop?: number }
+export interface EdgeGuardState { enabled: boolean; stops: number; refusedCells: Map<string, number>; /** set by a go given maxDrop, for as long as it runs */ allowedDrop?: number; /** set with allowedDrop: false when the fall is let by its damage alone (outside the End: no water clutch to count on) */ clutch?: boolean }
 
 /** Extra path cost, per step, of a cell the guard recently refused, and how long the memory lasts. */
 export const REFUSED_CELL_COST = 20;
@@ -162,7 +162,7 @@ const CLIP_STEPS = 20;
  * once airborne, so the whole arc is judged at take-off.
  */
 export function predictJumpFall(engine: PhysicsEngine, world: unknown, bot: EdgeGuardBot,
-  controls: Record<string, boolean>, startY: number, health = bot.health ?? 20, allowedDrop = 0): number {
+  controls: Record<string, boolean>, startY: number, health = bot.health ?? 20, allowedDrop = 0, clutch = true): number {
   const state = new PlayerState(bot, controls) as SimulatedState;
   let peak = Math.max(startY, state.pos.y);
   for (let tick = 0; tick < JUMP_HORIZON_TICKS; tick++) {
@@ -173,7 +173,7 @@ export function predictJumpFall(engine: PhysicsEngine, world: unknown, bot: Edge
     // The engine resolves the vertical move at the old footprint first, so a
     // descending arc can report ground while the body has already passed the
     // rim; judge the landing by what is under the footprint, with margin.
-    if (state.onGround) return edgeRisk(bot, state.pos.x, state.pos.y, state.pos.z, health, allowedDrop) ?? Math.max(0, peak - state.pos.y);
+    if (state.onGround) return edgeRisk(bot, state.pos.x, state.pos.y, state.pos.z, health, allowedDrop, clutch) ?? Math.max(0, peak - state.pos.y);
   }
   const below = stepOffDrop(bot, state.pos.x, state.pos.y, state.pos.z);
   return Number.isFinite(below) ? peak - state.pos.y + below : Infinity;
@@ -222,7 +222,7 @@ function releaseHorizontal(bot: EdgeGuardBot): void {
  * deliberately (at most a point of damage). Returns the refused drop, or null.
  */
 export function judgeAppliedTick(bot: EdgeGuardBot, before: { position: Vec3; onGround: boolean; inLava?: boolean },
-  jumpFall: (() => number) | null, allowedDrop = 0): number | null {
+  jumpFall: (() => number) | null, allowedDrop = 0, clutch = true): number | null {
   const entity = bot.entity;
   // end1109s12 S9: a body afloat in a pool at a ravine rim swam out over the 33-block drop on a fight's chase (forward and jump held)
   // and died; with no footing the guard below never looked. A tick of its own that takes a swimming body out of the water to a place
@@ -263,7 +263,7 @@ export function judgeAppliedTick(bot: EdgeGuardBot, before: { position: Vec3; on
   if (entity.velocity.y > 0) {
     if (!bot.getControlState('jump') || !jumpFall) return null;
     const fall = jumpFall();
-    if (!fallIsDangerous(fall, health, allowedDrop)) return null;
+    if (!fallIsDangerous(fall, health, allowedDrop, clutch)) return null;
     entity.position.set(before.position.x, before.position.y, before.position.z);
     entity.velocity.set(0, 0, 0);
     entity.onGround = true;
@@ -281,11 +281,11 @@ export function judgeAppliedTick(bot: EdgeGuardBot, before: { position: Vec3; on
   // drop it never got there, and held the pose for the whole move with the
   // bridge not begun (paid run L50).
   const atBrink = bot.getControlState('sneak')
-    || edgeRisk(bot, before.position.x, before.position.y, before.position.z, health, allowedDrop) !== null;
+    || edgeRisk(bot, before.position.x, before.position.y, before.position.z, health, allowedDrop, clutch) !== null;
   const unsafe = (x: number, z: number): number | null => {
-    if (!atBrink) return edgeRisk(bot, x, after.y, z, health, allowedDrop);
+    if (!atBrink) return edgeRisk(bot, x, after.y, z, health, allowedDrop, clutch);
     const drop = stepOffDrop(bot, x, after.y, z);
-    return fallIsDangerous(drop, health, allowedDrop) ? drop : null;
+    return fallIsDangerous(drop, health, allowedDrop, clutch) ? drop : null;
   };
   const drop = unsafe(after.x, after.z);
   if (drop === null) return null;
@@ -341,8 +341,9 @@ export function installEdgeGuard(bot: EdgeGuardBot & { physics?: PhysicsEngine; 
       let drop: number | null = null;
       try {
         const allowed = state.allowedDrop ?? 0;
+        const clutch = state.clutch !== false;
         drop = judgeAppliedTick(bot, before, bot.controlState
-          ? () => predictJumpFall(lookahead, world, bot, bot.controlState!, before.position.y, bot.health ?? 20, allowed) : null, allowed);
+          ? () => predictJumpFall(lookahead, world, bot, bot.controlState!, before.position.y, bot.health ?? 20, allowed, clutch) : null, allowed, clutch);
       } catch { /* never break the physics tick */ }
       if (drop === null) return;
       state.stops++;

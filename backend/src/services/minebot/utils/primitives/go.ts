@@ -12,6 +12,7 @@ import { chooseTool, canHarvest, nearlyBroken, handDigForWay } from '../toolChoi
 import { floorOf, installDoorRules, isDoorlike, isPortal, mapBlockOf, nodeCell, NO_ENTER, standable, standableBeside } from '../walkRules.js';
 import { clip, LINE_MAX } from '../actReport.js';
 import { BIG_DROP_MAX, BIG_DROP_PLAIN_MAX, bigDropReadiness } from '../fallClutch.js';
+import { ALLOWED_DROP_HEALTH_LEFT } from '../edgeGuard.js';
 import { dragonHazards } from '../dragonDanger.js';
 import { landingClearance } from '../dragonLandingZone.js';
 import { blockAt, cellText, fullPackWatch, inventoryCount, NETHERRACK_PACK_CAP, isAirLike, letGo, stopped, StepStopped, wait, waitUntil, type StepContext, type StepOutcome } from './common.js';
@@ -1464,7 +1465,15 @@ export async function go(ctx: StepContext, input: Omit<GoArgs, 'goals'> & { goal
   const askedDrop = Math.floor(moved.maxDrop ?? GO_DEFAULTS.maxDrop);
   const big = askedDrop > BIG_DROP_PLAIN_MAX;
   const health = ctx.bot.health ?? 20;
-  if (big) {
+  // 12/16: outside the End a drop above the plain ones is let by its damage alone (vanilla: a point per block beyond three): it starts when the landing leaves ALLOWED_DROP_HEALTH_LEFT points, and the edge guard holds the same measure at each step.
+  const dropDamage = Math.max(0, askedDrop - 3);
+  const healthLeft = health - dropDamage;
+  const reachable = Math.max(BIG_DROP_PLAIN_MAX, Math.floor(health - ALLOWED_DROP_HEALTH_LEFT) + 3);
+  if (big && !isEnd(ctx.bot)) {
+    if (healthLeft < ALLOWED_DROP_HEALTH_LEFT) {
+      return stopped(ctx.bot, 'drop_not_ready', `${heights?.said ? `${heights.said}。` : ''}maxDrop ${askedDrop} で降りない。${askedDrop} 段落ちると被害 ${dropDamage}（落差から 3 を引いた数）で、体力 ${Math.round(health * 10) / 10} から ${Math.round(healthLeft * 10) / 10} しか残らない（${ALLOWED_DROP_HEALTH_LEFT} 以上残る高さまで。今の体力なら ${reachable} 段まで）。エンド以外は水で着水して止められない。降り方は 3 つ: 掘って降りる（canDig で縦に掘る）・足場を逆にたどる（来た道を戻る）・待つ（体力が戻るまで）。maxDrop ${reachable} 以下の go は今まで通り`, startedAt ?? undefined);
+    }
+  } else if (big) {
     const ready = bigDropReadiness(ctx.bot, () => dragonHazards(ctx.bot));
     if (!ready.ok) {
       return stopped(ctx.bot, 'drop_not_ready', `${heights?.said ? `${heights.said}。` : ''}maxDrop ${askedDrop} で降りない。欠けた条件: ${ready.missing.join('・')}。降り方は 3 つ: 掘って降りる（canDig で縦に掘る）・足場を逆にたどる（来た道を戻る）・待つ（条件がそろうまで）。maxDrop ${BIG_DROP_PLAIN_MAX} 以下の go は今まで通り`, startedAt ?? undefined);
@@ -1533,12 +1542,14 @@ export async function go(ctx: StepContext, input: Omit<GoArgs, 'goals'> & { goal
 }
 
 async function goOnce(ctx: StepContext, args: GoArgs): Promise<StepOutcome> {
-  const edge = (ctx.bot as { edgeGuard?: { allowedDrop?: number } }).edgeGuard;
+  const edge = (ctx.bot as { edgeGuard?: { allowedDrop?: number; clutch?: boolean } }).edgeGuard;
   const asked = Math.min(BIG_DROP_MAX, Math.max(0, Math.floor(args.maxDrop ?? GO_DEFAULTS.maxDrop)));
   if (!edge || asked <= GO_DEFAULTS.maxDrop || strandedPack(ctx.bot, placeNamesOf(ctx.bot, args.canPlace).held)) return goPlanned(ctx, args);
   const was = edge.allowedDrop;
+  const wasClutch = edge.clutch;
   edge.allowedDrop = asked + 1; // the route search drops maxDrop + 1 (goMovements)
-  try { return await goPlanned(ctx, args); } finally { edge.allowedDrop = was; }
+  edge.clutch = isEnd(ctx.bot); // only the End has the water to count on; elsewhere the fall is let by its damage alone
+  try { return await goPlanned(ctx, args); } finally { edge.allowedDrop = was; edge.clutch = wasClutch; }
 }
 
 /**
