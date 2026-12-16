@@ -104,6 +104,12 @@ function packCounts(bot: any): Map<string, number> {
   return out;
 }
 /** What the pack holds more of now than at `before`: "raw_iron×4". */
+/** How many items the pack holds more than before, in all (the count of what was picked up, not of the blocks broken). */
+function gainedTotal(bot: any, before: Map<string, number>): number {
+  let total = 0;
+  for (const [name, count] of packCounts(bot)) total += Math.max(0, count - (before.get(name) ?? 0));
+  return total;
+}
 function gainedText(bot: any, before: Map<string, number>): string {
   const gained: string[] = [];
   for (const [name, count] of packCounts(bot)) if (count > (before.get(name) ?? 0)) gained.push(`${name}×${count - (before.get(name) ?? 0)}`);
@@ -423,6 +429,9 @@ async function mineVein(ctx0: StepContext, args: MineArgs, result: { dug: number
   if (lastWalk === 'full') return problem('inventory_full', '拾った物で持ち物が満杯になった', feetCell(bot) ?? undefined);
 
   const got = gainedText(bot, packBefore);
+  // 12/16: "done 14" was the cells broken and the pack held 2 more: said apart, so that the broken ones that fell or were left are not read as taken.
+  const gotCount = gainedTotal(bot, packBefore);
+  const brokenNote = result.dug > 0 && gotCount < result.dug ? `・壊したのは ${result.dug} 個で、拾えたのは ${gotCount} 個（${result.dug - gotCount} 個ぶんは拾えていない）` : '';
   const road = `${result.road ? `・道を ${result.road} マス掘った` : ''}${pocketDug ? `・落とし物へ岩を ${pocketDug} マス掘って近づいた` : ''}${footNote ? `・${footNote}` : ''}${roomNote ? `・${roomNote}` : ''}${roadBudget > roadAsked ? `・道を掘る上限を ${roadAsked} から ${roadBudget} に延ばした` : ''}${wetDeferred ? `・周りに水が多い鉱石 ${wetDeferred} マスは後回しにした` : ''}${wetNote ? `・${wetNote}` : ''}${startNote}`;
   const avoided = skipped.filter(entry => entry.kind === 'liquid' || entry.kind === 'footing' || entry.kind === 'other');
   // The place it fell to goes first: after a long pick-up reason the act's cut (160 characters then, 240 now) took it (in the middle of a number).
@@ -430,7 +439,7 @@ async function mineVein(ctx0: StepContext, args: MineArgs, result: { dug: number
   const aside = avoided.length ? `。掘らなかった: ${avoided.slice(0, 3).map(entry => entry.why).join('／')}${avoided.length > 3 ? ` ほか${avoided.length - 3}` : ''}` : '';
   const last = dugCells[dugCells.length - 1] ?? starts[0];
   if (result.dug >= count) {
-    return { ok: true, at: last, text: `mine 済 ${block} ${result.dug} 個（${got ? `${got} を得た` : '拾っていない'}）・たどった ${result.visited} マス${treesHopped ? `・${treesHopped + 1} 本の木` : ''}${road}${keptNote}${lost}${aside}` };
+    return { ok: true, at: last, text: `mine 済 ${block} ${result.dug} 個（${got ? `${got} を得た` : '拾っていない'}）・たどった ${result.visited} マス${treesHopped ? `・${treesHopped + 1} 本の木` : ''}${brokenNote}${road}${keptNote}${lost}${aside}` };
   }
   const unreached = skipped.filter(entry => entry.kind === 'unreachable');
   if (unreached.length) {
@@ -442,7 +451,7 @@ async function mineVein(ctx0: StepContext, args: MineArgs, result: { dug: number
     return problem('no_block', avoided.length ? `掘れるマスが無い: ${avoided[0].why}` : `${block} のつながりに掘れるマスが無い`, starts[0]);
   }
   // The vein ran out before the count: that is an end, not a failure.
-  return { ok: true, at: last, text: `mine 済 ${block} ${result.dug} 個（${got ? `${got} を得た` : '拾っていない'}）・たどった ${result.visited} マス・${capped ? `${MAX_TRACE} マスたどって止めた（つながりがまだ続く）` : 'つながりが尽きた'}${asked ? `（ほしい ${count} 個に足りない）` : ''}${isLogKind && asked && !hopFound ? `・${HOP_M}m 以内に他の ${block} なし` : ''}${treesHopped ? `・${treesHopped + 1} 本の木` : ''}${road}${keptNote}${lost}${aside}` };
+  return { ok: true, at: last, text: `mine 済 ${block} ${result.dug} 個（${got ? `${got} を得た` : '拾っていない'}）・たどった ${result.visited} マス${brokenNote}・${capped ? `${MAX_TRACE} マスたどって止めた（つながりがまだ続く）` : 'つながりが尽きた'}${asked ? `（ほしい ${count} 個に足りない）` : ''}${isLogKind && asked && !hopFound ? `・${HOP_M}m 以内に他の ${block} なし` : ''}${treesHopped ? `・${treesHopped + 1} 本の木` : ''}${road}${keptNote}${lost}${aside}` };
 
   /**
    * What a stop at the way's dig limit says: the maxDig that covers everything dug so far in this mine and the way still to dig (go's count is only the way still
