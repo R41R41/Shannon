@@ -124,7 +124,18 @@ export function spawnerRetreatZone(bot: FloorBody, at = Date.now()): Vec3 | null
   return read.position && read.position.distanceTo(feet) <= SPAWNER_NEAR_M ? read.position : null;
 }
 /** The health at or under which the flee runs now: FLEE_HEALTH, or SPAWNER_RETREAT_HEALTH in the room of a blaze spawner. */
-export const fleeHealthLimit = (bot: FloorBody): number => spawnerRetreatZone(bot) ? SPAWNER_RETREAT_HEALTH : dynamicFleeHealth(bot);
+/**
+ * 12/16 (a through run, 61 min: a go the head had stopped at 10 m of hoglins ended, and the head's next hand came 12.6 seconds later; for those seconds the body had no hand, three hoglins struck it ten times and
+ * it was pushed off a ledge over lava): after an act's stopIf stopped it for an enemy coming near (`stop_if_hostile`), the body gets away from the enemy by the flee it already has, at any health, until the head's next act
+ * begins (which clears the mark: the head's word is first) or STOP_GUARD_MS has passed. The flee's own look at the ground is kept (it never runs toward an edge, lava or a drop; with no safe way it does not run).
+ * No new move: only the health line the flee starts at is raised for this time.
+ */
+export const STOP_GUARD_MS = 15_000;
+export const stopGuardActive = (bot: object, now = Date.now()): boolean => {
+  const at = (bot as { stopGuardAt?: number }).stopGuardAt;
+  return typeof at === 'number' && now - at >= 0 && now - at < STOP_GUARD_MS;
+};
+export const fleeHealthLimit = (bot: FloorBody): number => spawnerRetreatZone(bot) ? SPAWNER_RETREAT_HEALTH : stopGuardActive(bot) ? 20 : dynamicFleeHealth(bot);
 const FLEE_RANGE = 8;
 const FLEE_RANGE_SHOOTER = 16;
 const FLEE_KEEP_RANGE = 12;
@@ -1168,7 +1179,7 @@ function strikeLeftToHead(bot: FloorBody, name: string, health: number, t: numbe
 export function fleeThreat(bot: FloorBody, keeping = false): FleeThreat | null {
   const health = bot.health ?? 20, at = bot.entity?.position;
   const spawner = at ? spawnerRetreatZone(bot) : null;
-  if (!at || !(health > 0 && health <= (spawner ? SPAWNER_RETREAT_HEALTH : dynamicFleeHealth(bot))) || bot.entity?.isInLava) return null;
+  if (!at || !(health > 0 && health <= (spawner ? SPAWNER_RETREAT_HEALTH : stopGuardActive(bot) ? 20 : dynamicFleeHealth(bot))) || bot.entity?.isInLava) return null;
   const found: Array<{ distance: number; position: Vec3 }> = [];
   let blade: boolean | undefined;
   for (const entity of others(bot)) {

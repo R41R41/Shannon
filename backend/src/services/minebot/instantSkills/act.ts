@@ -597,10 +597,13 @@ export async function runAct(bot: any, hands: ActHand[], stopIf?: ActStopIf, fac
   const holdsDone = () => { try { return !!doneWhen && conditionHolds(bot, doneWhen); } catch { return false; } };
   let doneMet = false, pass = 1, completedPasses = 0, dug = 0;
   const control = new AbortController();
+  // A hand of the head begins: the mark a stopIf stop left for the floor's flee (floorReflexes `stopGuardActive`) is over, the head's word is first.
+  (bot as { stopGuardAt?: number }).stopGuardAt = undefined;
   /** Stops the act from outside its hands: the contract's stoppedBy and stoppedWhy, and the code for the receipt. */
   const stopWith = (why: string, code: string) => {
     if (control.signal.aborted) return;
     report.stoppedBy = stoppedByOf(code); report.stoppedWhy = clip(why, 200); report.failureType = code; control.abort(code);
+    if (code === 'stop_if_hostile') (bot as { stopGuardAt?: number }).stopGuardAt = Date.now();
   };
   /** The act's own end: the `done` condition holds (ok, not a stop): what holds is told with its values. */
   const finishDone = () => {
