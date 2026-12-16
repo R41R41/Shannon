@@ -20,8 +20,8 @@ export const models = {
   /** Content generation: reply to comments, fortune, etc. */
   contentGeneration: 'gpt-5.5',
 
-  /** Scheduled posting agents (weather, news, about-today) */
-  scheduledPost: 'gpt-5-mini',
+  /** Scheduled posting agents (weather). gpt-5-mini was shut down on 2026-12-11; gpt-6.1-terra is its named successor. */
+  scheduledPost: 'gpt-6.1-terra',
 
   /** Auto-tweet: exploration phase (tool-calling agent) */
   autoTweetExplore: 'gpt-4.1-mini',
@@ -38,8 +38,8 @@ export const models = {
   /** Vision / image description (gpt-4.1-mini: no thinking tokens, good vision support) */
   vision: 'gpt-4.1-mini',
 
-  /** Image generation */
-  imageGeneration: 'gpt-image-1.5',
+  /** Image generation. gpt-image-1.5 was shut down on 2026-12-01; gpt-image-2.6-flare is a named successor. */
+  imageGeneration: 'gpt-image-2.6-flare',
 
   /** Blueprint creation (minebot) */
   blueprint: 'gpt-4.1-mini',

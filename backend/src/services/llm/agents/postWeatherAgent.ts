@@ -189,8 +189,9 @@ export class PostWeatherAgent {
 
   private getTemperature(forecastData: WeatherApiForecastItem): string {
     const temperatureData = forecastData.temperature;
-    const min = temperatureData.min.celsius;
-    const max = temperatureData.max.celsius;
+    // 気象庁の発表の時間帯によっては null が来る（そのまま書くと「null-12℃」になる）。
+    const min = temperatureData.min?.celsius ?? '--';
+    const max = temperatureData.max?.celsius ?? '--';
     return `${min}-${max}℃`;
   }
 
@@ -317,54 +318,46 @@ export class PostWeatherAgent {
     } catch (error) {
       logger.error('Error getting weather comment:', error);
 
-      // エラーが発生した場合、基本的な天気予報を返す
-      const defaultResult: WeatherResult = {
-        date: this.getTomorrowDate(),
-        overview: "天気情報の取得に失敗しました。",
-        regions: [
-          {
-            region: "仙台",
-            weather: "情報取得エラー",
-            temperature: "不明",
-            chanceOfRain: "不明",
-            hourlyEmojis: ["❓", "❓", "❓", "❓"]
-          },
-          {
-            region: "東京",
-            weather: "情報取得エラー",
-            temperature: "不明",
-            chanceOfRain: "不明",
-            hourlyEmojis: ["❓", "❓", "❓", "❓"]
-          },
-          {
-            region: "名古屋",
-            weather: "情報取得エラー",
-            temperature: "不明",
-            chanceOfRain: "不明",
-            hourlyEmojis: ["❓", "❓", "❓", "❓"]
-          },
-          {
-            region: "大阪",
-            weather: "情報取得エラー",
-            temperature: "不明",
-            chanceOfRain: "不明",
-            hourlyEmojis: ["❓", "❓", "❓", "❓"]
-          },
-          {
-            region: "福岡",
-            weather: "情報取得エラー",
-            temperature: "不明",
-            chanceOfRain: "不明",
-            hourlyEmojis: ["❓", "❓", "❓", "❓"]
-          }
-        ],
-        advice: "天気情報の取得がうまくいかなかったみたい…別の情報源で確認してみてね",
-        closing: "ごめんね〜また次はちゃんと取れるといいな",
-        imagePrompt: "photorealistic, high quality photograph of a cloudy sky over a Japanese city, overcast weather, no people, no characters, no anime, no illustration, no text, no letters, no words, no watermarks",
-      };
-
-      return defaultResult;
+      // 文を書くモデルが使えない時も、天気 API から取れた数字で表を出す（12/12〜16 は
+      // モデルの廃止で「取得に失敗しました」だけが投稿されていた）。
+      return this.plainResult();
     }
+  }
+
+  /** モデルを通さず、取れた予報だけで作る投稿。表示する都市は displayCities の順。 */
+  private plainResult(): WeatherResult {
+    const forecasts = this.displayCities
+      .map(city => this.cityForecasts?.find(item => item.city === city))
+      .filter((item): item is CityForecast => item !== undefined);
+    const maxRain = (chanceOfRain: string) => {
+      const values = chanceOfRain.split('%').map(Number).filter(value => !isNaN(value));
+      return values.length ? Math.max(...values) : null;
+    };
+    const regions = forecasts.map(item => {
+      const rain = maxRain(item.chanceOfRain);
+      return {
+        region: item.city,
+        weather: item.telop,
+        temperature: item.temperature,
+        chanceOfRain: rain === null ? '--' : `${rain}%`,
+        hourlyEmojis: null,
+      };
+    });
+    const rainy = forecasts.filter(item => (maxRain(item.chanceOfRain) ?? 0) >= 50).map(item => item.city);
+    const tokyo = forecasts.find(item => item.city === '東京')?.telop ?? forecasts[0]?.telop ?? '';
+    const sky = /雪/u.test(tokyo) ? 'snowy winter sky, light snowfall'
+      : /雨/u.test(tokyo) ? 'rainy day, wet streets, grey clouds'
+        : /晴/u.test(tokyo) && !/曇/u.test(tokyo) ? 'clear sunny sky'
+          : /晴/u.test(tokyo) ? 'partly cloudy sky with some sun' : 'overcast cloudy sky';
+    return {
+      date: this.getTomorrowDate(),
+      overview: regions.length ? '明日の各地の天気だよ。' : '明日の天気をうまく読めなかったよ。',
+      regions,
+      advice: rainy.length > 1 && rainy.length === regions.length ? 'どこも雨が降りそうだから、傘を持っていってね。'
+        : rainy.length ? `${rainy.join('・')}は雨が降りそうだから、傘を持っていってね。` : '大きく崩れる所は少なそうだよ。',
+      closing: 'いい一日になりますように。',
+      imagePrompt: `photorealistic, high quality photograph of a Japanese city, ${sky}, no people, no characters, no anime, no illustration, no text, no letters, no words, no watermarks`,
+    };
   }
 
   private async setForecasts(date: string, forecast: string, weatherData?: WeatherResult): Promise<void> {
