@@ -2403,10 +2403,18 @@ export async function goWalk(ctx: StepContext, args: GoArgs): Promise<StepOutcom
   /** 12/16: how many of the blocks canPlace names are still in the pack and may be laid (the roof's kept ones left out), for the place limit's stop: the head read "足場が足りない" at a limit of 40 with 141 stones in the pack. */
   const placeStock = (): number => Math.max(0, Math.min(place.held.reduce((sum, name) => sum + inventoryCount(bot, name), 0), roofBlocksSpendableByGo(nativeActionHost(bot), bot, place.held)));
   /** The front of a stop at the place limit: the limit is what stopped it (not the pack), with the number and what the pack still holds. `reached` is false for a way not begun because it would go over. */
-  const placeLimitLead = (reached = true): string => {
-    const stock = placeStock();
-    return `${reached ? `置く数の上限（maxPlace ${limits.maxPlace}）に達した` : `この道は置く数の上限（maxPlace ${limits.maxPlace}）を超える`}。`
-      + (stock > 0 ? `持ち物に積める物はまだ ${stock} 個ある。maxPlace を増やせば続く` : '持ち物に積める物はもう無い。置ける物を足してから続ける');
+  const placeLimitLead = (reached = true, need?: number): string => {
+    const stock = placeStock(), cap = 100;
+    const head = reached ? `置く数の上限（maxPlace ${limits.maxPlace}）に達した` : `この道は置く数の上限（maxPlace ${limits.maxPlace}）を超える`;
+    // The way's size is known (a way over the limit): the numbers side by side, and whether a bigger maxPlace (the hand takes 100 at most) or more blocks is what is short.
+    if (need !== undefined) {
+      const total = state.placed + need;
+      if (total > cap) return `${head}。この道は置く数が ${total} 個で、置く数の上限（最大 ${cap}）をいくら増やしても届かない。別の道を`;
+      if (stock < need) return `${head}。この道に要るのは ${need} 個で、持ち物に積める物は ${stock} 個。積める物があと ${need - stock} 個足りない`;
+      return `${head}。この道に要るのは ${need} 個で、持ち物に積める物は ${stock} 個ある。maxPlace を ${total} にすれば続く`;
+    }
+    if (limits.maxPlace >= cap) return `${head}。置く数の上限はもう一番大きい（${cap}）。別の道を`;
+    return `${head}。` + (stock > 0 ? `持ち物に積める物はまだ ${stock} 個ある。maxPlace を増やせば続く` : '持ち物に積める物はもう無い。置ける物を足してから続ける');
   };
   /** The cells a route breaks and fills against what is left of the limits: the stop, or null. A route over the limit is not begun. */
   const budgetOf = (digs: number, places: number, complete = true): { code: string; text: string } | null => {
@@ -2423,7 +2431,7 @@ export async function goWalk(ctx: StepContext, args: GoArgs): Promise<StepOutcom
       if (by > 0) { limits.maxPlace += by; stretched.place += by; blackBoxOf(host)?.note('limit_stretched', { kind: 'place', by, now: limits.maxPlace }); }
     }
     if (state.dug + digs > limits.maxDig) return { code: 'limit_dig', text: `この道は掘る所が ${digs} あり、上限 ${limits.maxDig} の残り ${Math.max(0, limits.maxDig - state.dug)} を超える${redoWith(digs + 2)}` };
-    if (state.placed + places > limits.maxPlace) return { code: 'limit_place', text: `${placeLimitLead(false)}（この道は置く所が ${places} あり、残りは ${Math.max(0, limits.maxPlace - state.placed)}）` };
+    if (state.placed + places > limits.maxPlace) return { code: 'limit_place', text: `${placeLimitLead(false, places)}（この道は置く所が ${places} あり、残りは ${Math.max(0, limits.maxPlace - state.placed)}）` };
     return null;
   };
   /** A look at the route the executor is given (its own drawing, not ours): over the limit, it is stopped before it digs. */
@@ -2624,7 +2632,7 @@ export async function goWalk(ctx: StepContext, args: GoArgs): Promise<StepOutcom
         // 12/16: what only the dig hand digs (ore, a chest ...) is not offered for canDig (the head's guard refuses it there).
         const only = [...found.digs.keys()].filter(isDigHandOnly), plain = [...found.digs.entries()].filter(([name]) => !isDigHandOnly(name));
         return `${plain.length ? `canDig に ${plain.slice(0, 3).map(([name]) => name).join('・')} を許せば掘 ${plain.reduce((a, [, n]) => a + n, 0)} で` : ''}${only.length ? `${only.slice(0, 3).join('・')} は dig の手で掘る（go では掘れない）。` : ''}`;
-      })()}${found.places ? `canPlace を許せば置 ${found.places} で` : ''}道がある${ignored}`, found.digs.size ? digAdvice('許すか、別の行き先を') : '許すか、別の行き先を')],
+      })()}${found.places ? `canPlace を許せば置 ${found.places} で` : ''}${found.digs.size > 0 && ![...found.digs.keys()].some(name => !isDigHandOnly(name)) ? `go の許しだけでは道は開かない（dig の手で掘ってから通る）` : '道がある'}${ignored}`, found.digs.size ? digAdvice('許すか、別の行き先を') : '許すか、別の行き先を')],
     ];
     // The way with the rules as given was searched to its end and is shut (a search that ran out of time never comes here); a lifted search
     // that runs out only leaves the reason unnamed.

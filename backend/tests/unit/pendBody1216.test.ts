@@ -54,10 +54,32 @@ describe('B2: a go stopped at its place limit says so first', () => {
     const out = await drive(sim, go(ctxOf(sim) as never, { goals: [{ x: 38, y: FLOOR, z: 0 }], canPlace: ['cobblestone'], maxPlace: 4 } as never));
     expect(out.reason).toBe('limit_place');
     expect(out.text).toContain('置く数の上限（maxPlace 4）');
-    expect(out.text).toContain('持ち物に積める物はまだ 64 個ある');
-    expect(out.text).toContain('maxPlace を増やせば続く');
+    // The way's size is known: the numbers side by side, and the maxPlace that would do (100 at most).
+    expect(out.text).toMatch(/この道に要るのは (\d+) 個で、持ち物に積める物は 64 個ある。maxPlace を \d+ にすれば続く/u);
     // The facts that say why come before the hint (a line may be cut at its end).
     expect(out.text.indexOf('持ち物に積める物'), out.text).toBeLessThan(120);
+  });
+});
+
+describe('B2b: the place limit does not promise what a bigger maxPlace cannot do', () => {
+  const gap = over(flat, box('air', 10, 29, 40, FLOOR + 6, -41, 41));
+  it('says how many blocks are short when the pack holds fewer than the way needs', async () => {
+    const sim = makeSim(gap, { items: [{ name: 'cobblestone', count: 3 }] });
+    const out = await drive(sim, go(ctxOf(sim) as never, { goals: [{ x: 38, y: FLOOR, z: 0 }], canPlace: ['cobblestone'], maxPlace: 2 } as never));
+    expect(out.reason).toBe('limit_place');
+    expect(out.text).toMatch(/持ち物に積める物は 3 個。積める物があと \d+ 個足りない/u);
+    expect(out.text).not.toContain('maxPlace を増やせば続く');
+  });
+});
+
+describe('B4b: a permissions stop with only dig-hand blocks', () => {
+  it('does not end on "there is a way"', async () => {
+    const wall = over(flat, box('gold_ore', 10, 10, FLOOR - 3, FLOOR + 6, -41, 41));
+    const sim = makeSim(wall, { start: [0.5, FLOOR, 0.5], items: [{ name: 'stone_pickaxe', count: 1 }] });
+    const out = await drive(sim, go(ctxOf(sim) as never, { goals: [{ x: 20, y: FLOOR, z: 0 }], canDig: ['stone'], seconds: 60 } as never));
+    expect(out.ok).toBe(false);
+    expect(out.text).toContain('gold_ore は dig の手で掘る');
+    expect(out.text).not.toMatch(/道がある/u);
   });
 });
 
