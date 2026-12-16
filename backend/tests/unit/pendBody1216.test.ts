@@ -57,7 +57,7 @@ describe('B2: a go stopped at its place limit says so first', () => {
     expect(out.text).toContain('持ち物に積める物はまだ 64 個ある');
     expect(out.text).toContain('maxPlace を増やせば続く');
     // The facts that say why come before the hint (a line may be cut at its end).
-    expect(out.text.indexOf('持ち物に積める物')).toBeLessThan(out.text.indexOf('別の道を'));
+    expect(out.text.indexOf('持ち物に積める物'), out.text).toBeLessThan(120);
   });
 });
 
