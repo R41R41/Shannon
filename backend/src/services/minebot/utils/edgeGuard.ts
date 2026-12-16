@@ -9,6 +9,12 @@ const { Physics, PlayerState } = createRequire(import.meta.url)('prismarine-phys
 
 /** Half-width of the player hitbox: a player stays up while any part of it overlaps a block. */
 const HALF_WIDTH = 0.3;
+/**
+ * 12/17 (a through run, 49 min: a body crouched and backing along a ledge slid flush against a block it had laid at foot height; the box's edge lay exactly
+ * on the block line, `floor` of that line counted the block beyond as under the foot, and neither the engine's crouch hold nor this guard saw that the box
+ * overlapped nothing: it stepped off the ledge into lava). A support counts only when the box overlaps it by more than this: a touch is not a footing.
+ */
+export const SUPPORT_MARGIN = 0.001;
 const SCAN_DEPTH = 72;
 const HORIZONTAL_CONTROLS = ['forward', 'back', 'left', 'right', 'sprint'] as const;
 
@@ -60,7 +66,8 @@ function columnFall(bot: Pick<EdgeGuardBot, 'blockAt'>, cx: number, cz: number, 
 export function stepOffDrop(bot: Pick<EdgeGuardBot, 'blockAt'>, x: number, y: number, z: number): number {
   const floorY = Math.floor(y - 0.01);
   const corners = [[x - HALF_WIDTH, z - HALF_WIDTH], [x + HALF_WIDTH, z - HALF_WIDTH], [x - HALF_WIDTH, z + HALF_WIDTH], [x + HALF_WIDTH, z + HALF_WIDTH]];
-  for (const [cx, cz] of corners) {
+  const held = HALF_WIDTH - SUPPORT_MARGIN;
+  for (const [cx, cz] of [[x - held, z - held], [x + held, z - held], [x - held, z + held], [x + held, z + held]]) {
     const below = bot.blockAt(new Vec3(cx, floorY, cz));
     if (!below || below.boundingBox === 'block') return 0;
   }
@@ -300,6 +307,20 @@ export function judgeAppliedTick(bot: EdgeGuardBot, before: { position: Vec3; on
 }
 
 /**
+ * 12/17 (the same run): the path executor leans out to lay a block by crouching and pressing `back` (`moveToEdge`, which presses it again on every tick it is still needed),
+ * and a redraw for a changed block keeps the keys. The route drawn next laid nothing, nobody pressed `back` again and nobody let it go: the body walked backward, crouched, for
+ * 1.5 s while the route was worked out, and off its ledge. When a route is dropped or being drawn, `back` is let go if the body is crouched (the lean's mark); the crouch is left, and a lean
+ * still wanted presses `back` again on the next tick.
+ */
+export function releaseLeanBack(bot: Pick<EdgeGuardBot, 'getControlState' | 'setControlState'>): boolean {
+  try {
+    if (!bot.getControlState('back') || !bot.getControlState('sneak')) return false;
+    bot.setControlState('back', false);
+    return true;
+  } catch { return false; }
+}
+
+/**
  * Wrap the bot's physics engine so every real tick, whoever pressed the keys
  * and from whatever timer, is judged after it is applied and before it is
  * sent. Path simulations reuse the same engine but never apply their states,
@@ -309,7 +330,7 @@ export function judgeAppliedTick(bot: EdgeGuardBot, before: { position: Vec3; on
  */
 interface PathfinderLike { movements?: { exclusionAreasStep?: Array<(block: any) => number> }; setMovements?(movements: any): void }
 
-export function installEdgeGuard(bot: EdgeGuardBot & { physics?: PhysicsEngine; registry?: unknown; controlState?: Record<string, boolean>; pathfinder?: PathfinderLike }): void {
+export function installEdgeGuard(bot: EdgeGuardBot & { physics?: PhysicsEngine; registry?: unknown; controlState?: Record<string, boolean>; pathfinder?: PathfinderLike; on?: (event: string, listener: (...args: unknown[]) => void) => unknown }): void {
   const marked = bot as typeof bot & { edgeGuard?: EdgeGuardState };
   if (marked.edgeGuard || !bot.physics?.simulatePlayer) return;
   const state: EdgeGuardState = marked.edgeGuard = { enabled: true, stops: 0, refusedCells: new Map() };
@@ -324,6 +345,8 @@ export function installEdgeGuard(bot: EdgeGuardBot & { physics?: PhysicsEngine; 
     const setMovements = pathfinder.setMovements.bind(pathfinder);
     pathfinder.setMovements = (movements: any) => { attach(movements); return setMovements(movements); };
   }
+  // A route dropped, and a route being worked out (it is drawn in slices): either way the lean is over until the executor wants it again.
+  for (const event of ['path_reset', 'path_update']) bot.on?.(event, () => releaseLeanBack(bot));
   const world = { getBlock: (pos: Vec3) => (bot.blockAt as (pos: Vec3, extra?: boolean) => unknown)(pos, false) };
   // A separate engine for look-ahead, so predictions never re-enter the wrapper.
   const lookahead: PhysicsEngine = Physics(bot.registry, world);

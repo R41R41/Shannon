@@ -1266,7 +1266,9 @@ export function fleeStart(bot: FloorBody, state: FloorState, now: number): FleeS
     if ((bot.health ?? 20) <= dynamicFleeHealth(bot)) state.lastStandWanted = true;
     if (now - (state.fleeRefusedNotedAt ?? -Infinity) >= FLEE_REFUSAL_NOTE_GAP_MS) {
       state.fleeRefusedNotedAt = now;
-      try { bot.reflexLedger?.note('flee', '低体力だが安全な逃げ道が無く走れなかった', 'failed'); } catch { /* a report must not change what the reflex did */ }
+      // The line is read by the head: "low health" is said only when the health is at or under the flee's usual line; a flee begun by a stopIf stop (`stopGuardActive`) runs at any health.
+      const lowHealth = (bot.health ?? 20) <= dynamicFleeHealth(bot);
+      try { bot.reflexLedger?.note('flee', lowHealth ? '低体力だが安全な逃げ道が無く走れなかった' : '敵が近いので離れようとしたが、安全な逃げ道が無く走らなかった', 'failed'); } catch { /* a report must not change what the reflex did */ }
     }
     return null;
   }
