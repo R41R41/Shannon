@@ -36,4 +36,16 @@ describe('mine: the cells beside an ore that the hand may not dig', () => {
     expect(outcome.text).toContain('andesite');
     expect(outcome.text).toContain('canDig');
   }, 200_000);
+
+  // 12/16: the closing 「（鉱石は岩の中にある）」 was said for a log walled in by leaves too, and the head read it as the wrong scene.
+  it('says 「鉱石は岩の中にある」 only when the block to mine is an ore', async () => {
+    const g = build();
+    for (const [dx, dy, dz] of [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, 0, -1]]) g.set(ORE.x + dx, ORE.y + dy, ORE.z + dz, 'andesite');
+    const ore = await mine(stepContext(g.bot, undefined, 90), { block: 'iron_ore', at: [ORE], count: 1, canDig: ['stone', 'dirt'], seconds: 90 });
+    expect(ore.text).toContain('鉱石は岩の中にある');
+    g.set(ORE.x, ORE.y, ORE.z, 'oak_log');
+    const log = await mine(stepContext(g.bot, undefined, 90), { block: 'oak_log', at: [ORE], count: 1, canDig: ['stone', 'dirt'], seconds: 90 });
+    expect(log.text).toContain('canDig');
+    expect(log.text).not.toContain('鉱石は岩の中にある');
+  }, 200_000);
 });
