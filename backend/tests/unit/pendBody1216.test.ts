@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
 import { makeSim, type Ground, type Sim, type Stack } from '../helpers/physicsBody.js';
-import { go, isDigHandOnly, sealedAtWords } from '../../src/services/minebot/utils/primitives/go.js';
+import { go, isDigHandOnly, permissionWords, sealedAtWords } from '../../src/services/minebot/utils/primitives/go.js';
 import { make } from '../../src/services/minebot/utils/primitives/make.js';
 import { bedNameWords } from '../../src/services/minebot/utils/primitives/bedWords.js';
 import { fireSleepDue, settleSleepBooking, sleep, sleepBookingFacts } from '../../src/services/minebot/utils/primitives/sleep.js';
@@ -62,15 +62,18 @@ describe('B2: a go stopped at its place limit says so first', () => {
 });
 
 describe('B4b: a permissions stop with only dig-hand blocks', () => {
-  it('does not end on "there is a way"', async () => {
-    // A small closed room: a wall of furnaces (ore is never in the lifted search) across it, the place beyond. Nothing outside is ground, so the search ends at once.
-    const room: Ground = (x, y, z) => (x < -3 || x > 12 || Math.abs(z) > 2 || y > FLOOR + 6 ? null : x === 6 ? 'furnace' : y < FLOOR ? 'stone' : 'air');
-    const wall = room;
-    const sim = makeSim(wall, { start: [0.5, FLOOR, 0.5], items: [{ name: 'stone_pickaxe', count: 1 }] });
-    const out = await drive(sim, go(ctxOf(sim) as never, { goals: [{ x: 10, y: FLOOR, z: 0 }], canDig: ['stone'], seconds: 60, searchMs: 600_000 } as never));
-    expect(out.ok, out.text).toBe(false);
-    expect(out.text).toContain('furnace は dig の手で掘る');
-    expect(out.text).not.toMatch(/道がある/u);
+  it('does not end on "there is a way" when only dig-hand blocks would open it', () => {
+    const text = permissionWords(new Map([['furnace', 2], ['gold_ore', 1]]), 0);
+    expect(text).toContain('furnace・gold_ore は dig の手で掘る');
+    expect(text).not.toContain('道がある');
+    expect(text).toContain('go の許しだけでは道は開かない');
+  });
+  it('keeps "there is a way" when canDig or canPlace opens it, and offers canDig only what the go may be given', () => {
+    const mixed = permissionWords(new Map([['stone', 5], ['chest', 1]]), 0);
+    expect(mixed).toContain('canDig に stone を許せば掘 5 で');
+    expect(mixed).toContain('chest は dig の手で掘る');
+    expect(mixed).toMatch(/道がある$/u);
+    expect(permissionWords(new Map(), 3)).toBe('許した手では道が無い。canPlace を許せば置 3 で道がある');
   });
 });
 

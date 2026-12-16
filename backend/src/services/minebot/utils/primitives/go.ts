@@ -301,6 +301,15 @@ const DIG_HAND_ONLY = new RegExp('^(?:bedrock|obsidian|crying_obsidian|end_porta
   + '|lava|water|barrier|command_block|ender_chest)$|(?:_ore|_bed|_door|_chest|_barrel|_furnace|_shulker_box|_sign|_banner|_portal)$'
   + '|^(?:chest|barrel|furnace|bed|crafting_table|smoker|blast_furnace)$', 'u');
 export const isDigHandOnly = (name: string): boolean => DIG_HAND_ONLY.test(name);
+
+/** 12/16: the stop for a way the given hands do not open: what canDig or canPlace would open, and what only the dig hand digs (said apart, and then "a way exists" is not said: go cannot be given it). */
+export function permissionWords(digs: ReadonlyMap<string, number>, places: number, ignored = ''): string {
+  const only = [...digs.keys()].filter(isDigHandOnly), plain = [...digs.entries()].filter(([name]) => !isDigHandOnly(name));
+  return `許した手では道が無い。${plain.length ? `canDig に ${plain.slice(0, 3).map(([name]) => name).join('・')} を許せば掘 ${plain.reduce((a, [, n]) => a + n, 0)} で` : ''}`
+    + `${only.length ? `${only.slice(0, 3).join('・')} は dig の手で掘る（go では掘れない）。` : ''}${places ? `canPlace を許せば置 ${places} で` : ''}`
+    + `${only.length && !plain.length ? 'go の許しだけでは道は開かない（dig の手で掘ってから通る）' : '道がある'}${ignored}`;
+}
+
 /** An ore or ancient debris: dug when named by its id in `canDig`, never as part of a category word. */
 const ORE_ID = /(?:_ore$|^ancient_debris$)/u;
 /** Blocks that fall when what holds them is gone: never laid as a bridge or a step, dug under with care. */
@@ -2628,11 +2637,7 @@ export async function goWalk(ctx: StepContext, args: GoArgs): Promise<StepOutcom
       ...(args.canPlace?.length ? [[{ blocks: true }, (found: Plan) => fail('no_blocks',
         `置く物が足りない（置く所 ${found.places}、持っている ${place.held.map(name => `${name}×${inventoryCount(bot, name)}`).join('・') || '無し'}${place.missing.length ? `、持っていない ${place.missing.join('・')}` : ''}${place.refused.length ? `、置かない ${place.refused.join('・')}` : ''}）`,
         noBlocksHint())] as [Relax, (found: Plan) => StepOutcome]] : []),
-      [{ permissions: true }, found => fail('dead_end', `許した手では道が無い。${(() => {
-        // 12/16: what only the dig hand digs (ore, a chest ...) is not offered for canDig (the head's guard refuses it there).
-        const only = [...found.digs.keys()].filter(isDigHandOnly), plain = [...found.digs.entries()].filter(([name]) => !isDigHandOnly(name));
-        return `${plain.length ? `canDig に ${plain.slice(0, 3).map(([name]) => name).join('・')} を許せば掘 ${plain.reduce((a, [, n]) => a + n, 0)} で` : ''}${only.length ? `${only.slice(0, 3).join('・')} は dig の手で掘る（go では掘れない）。` : ''}`;
-      })()}${found.places ? `canPlace を許せば置 ${found.places} で` : ''}${found.digs.size > 0 && ![...found.digs.keys()].some(name => !isDigHandOnly(name)) ? `go の許しだけでは道は開かない（dig の手で掘ってから通る）` : '道がある'}${ignored}`, found.digs.size ? digAdvice('許すか、別の行き先を') : '許すか、別の行き先を')],
+      [{ permissions: true }, found => fail('dead_end', permissionWords(found.digs, found.places, ignored), found.digs.size ? digAdvice('許すか、別の行き先を') : '許すか、別の行き先を')],
     ];
     // The way with the rules as given was searched to its end and is shut (a search that ran out of time never comes here); a lifted search
     // that runs out only leaves the reason unnamed.
