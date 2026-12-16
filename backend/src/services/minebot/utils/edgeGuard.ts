@@ -347,7 +347,8 @@ export function installEdgeGuard(bot: EdgeGuardBot & { physics?: PhysicsEngine; 
     pathfinder.setMovements = (movements: any) => { attach(movements); return setMovements(movements); };
   }
   // A route dropped, and a route being worked out (it is drawn in slices): either way the lean is over until the executor wants it again.
-  bot.on?.('path_reset', () => releaseLeanBack(bot));
+  console.log('DBG install edgeGuard', new Error().stack?.split('\n').slice(2,5).join(' | '));
+  bot.on?.('path_reset', () => { console.log('DBG path_reset'); releaseLeanBack(bot); });
   const world = { getBlock: (pos: Vec3) => (bot.blockAt as (pos: Vec3, extra?: boolean) => unknown)(pos, false) };
   // A separate engine for look-ahead, so predictions never re-enter the wrapper.
   const lookahead: PhysicsEngine = Physics(bot.registry, world);
