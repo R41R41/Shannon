@@ -4,6 +4,7 @@ import { cellText, freeSlots, guard, inventoryCount, stopped, StepStopped, wait,
 import { nearestTable, ROUND_SETTLE_MS, tableInReach } from './craft.js';
 import { placeNearby } from './placeSpot.js';
 import { go } from './go.js';
+import { bedNameWords } from './bedWords.js';
 import { withProgress } from './progressUnits.js';
 import { craftEvents } from './craftEvents.js';
 import { withWoodForms } from './woodRecipes.js';
@@ -203,7 +204,7 @@ async function makeItem(ctx: StepContext, args: MakeArgs): Promise<StepOutcome> 
   const bot = ctx.bot;
   const name = String(args.item ?? '');
   const item = bot.registry?.itemsByName?.[name];
-  if (!item) return fail(bot, 'no_recipe', `${name} は物の名前ではない`);
+  if (!item) return fail(bot, 'no_recipe', `${name} は物の名前ではない${bedNameWords(bot, name) ?? ''}`);
   const count = Math.max(1, Math.min(64, Math.round(args.count ?? 1)));
   if (!recipesFor(bot, name).length) return fail(bot, 'no_recipe', `${name} の作り方が無い（かまどで焼く物・掘る物・取引で得る物かもしれない）`);
   const planFromPack = () => {

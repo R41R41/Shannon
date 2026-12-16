@@ -1,3 +1,4 @@
+import { bedNameWords } from './bedWords.js';
 import { scanLoadedBlocks } from '../loadedBlockScan.js';
 import { feetCell, relativeWords, type Cell } from '../localMap.js';
 import { cellText, eyeDistance, guard, inventoryCount, stopped, StepStopped, USE_REACH, wait, type StepContext, type StepOutcome } from './common.js';
@@ -106,7 +107,7 @@ export async function craft(ctx: StepContext, input: CraftArgs): Promise<StepOut
 async function craftItem(ctx: StepContext, args: CraftArgs): Promise<StepOutcome> {
   const bot = ctx.bot;
   const item = bot.registry?.itemsByName?.[args.item];
-  if (!item) return stopped(bot, 'invalid_item', `${args.item} は物の名前ではない`);
+  if (!item) return stopped(bot, 'invalid_item', `${args.item} は物の名前ではない${bedNameWords(bot, args.item) ?? ''}`);
   const count = Math.max(1, Math.min(64 * 9, Math.round(args.count ?? 1)));
   const table = tableInReach(bot);
   const all: any[] = withWoodForms(bot, args.item, [...(bot.recipesAll?.(item.id, null, null) ?? []), ...(table ? bot.recipesAll?.(item.id, null, table) ?? [] : [])]);
