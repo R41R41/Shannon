@@ -45,3 +45,13 @@ export function lastSteadyNode<N>(path: readonly N[], from: number, steady: (nod
   for (let i = Math.min(from, path.length - 1); i >= 0; i--) if (steady(path[i]!)) return i;
   return -1;
 }
+
+/**
+ * 12/16 (a through run in the Nether: a go given 100 widened itself to 119 and one given 17 to 24, past the 32 blocks the head's line says to keep, `NETHER_BRIDGE_KEPT` in the head's minecraftLlmcDetour.ts: the same number is held in
+ * two places): in the Nether a widening of the place limit is made only when the pack still holds this many blocks after laying all that the limit allows and the widening.
+ */
+export const NETHER_PLACE_KEPT = 32;
+/** `by` (a widening of the place limit) in the Nether: all of it when `stock` less what the limit still allows (`remaining`) and `by` leaves NETHER_PLACE_KEPT, else none. */
+export function netherStretch(by: number, stock: number, remaining: number): number {
+  return stock - remaining - by >= NETHER_PLACE_KEPT ? by : 0;
+}

@@ -50,7 +50,7 @@ import { dropsBelowLeg } from '../longRoute.js';
 import { holdForDig } from '../holdForDig.js';
 import { shoreControls } from '../shoreExit.js';
 import { searchWeight, weightedGoal } from '../goSearchWeight.js';
-import { lastNodeWithin, lastSteadyNode, stretchBy } from '../goBudget.js';
+import { lastNodeWithin, lastSteadyNode, netherStretch, stretchBy } from '../goBudget.js';
 import { dropFoeCost, EDGE_COST, EDGE_COST_HOLE_NETHER, edgeStepCost, EDGE_FOE_M, foesOf, foeWithin } from '../goStepCosts.js';
 import { isThreatEntity } from '../hostileMobHints.js';
 import { AROUND_XZ_M, filledHeightWords, NETHER_ROOF_Y, openHeightWords, pickNearbyStand } from '../goHeights.js';
@@ -2447,7 +2447,9 @@ export async function goWalk(ctx: StepContext, args: GoArgs): Promise<StepOutcom
     }
     const placeShort = state.placed + places - limits.maxPlace;
     if (complete && stretchOk && placeShort > 0) {
-      const by = Math.min(stretchBy(placeShort, original.place, stretched.place), Math.max(0, spendable - limits.maxPlace));
+      let by = Math.min(stretchBy(placeShort, original.place, stretched.place), Math.max(0, spendable - limits.maxPlace));
+      // 12/16: in the Nether the widening does not take the pack under the blocks the head keeps (the head's line says 32 and the limit it gives is held to it; the widening was not).
+      if (by > 0 && isNether(bot)) by = netherStretch(by, placeStock(), Math.max(0, limits.maxPlace - state.placed));
       if (by > 0) { limits.maxPlace += by; stretched.place += by; blackBoxOf(host)?.note('limit_stretched', { kind: 'place', by, now: limits.maxPlace }); }
     }
     if (state.dug + digs > limits.maxDig) return { code: 'limit_dig', text: `この道は掘る所が ${digs} あり、上限 ${limits.maxDig} の残り ${Math.max(0, limits.maxDig - state.dug)} を超える${redoWith(digs + 2)}` };
