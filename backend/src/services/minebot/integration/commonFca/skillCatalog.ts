@@ -101,6 +101,23 @@ export function isDragonGoal(goal: unknown): boolean {
 export const OFFERED_TOOLS: readonly string[] = ['act', 'view', 'probe', 'find-blocks', 'check-recipe', 'recall-places', 'find-structure',
   'list-nearby-entities', 'check-container', 'check-furnace', 'get-entity-look-direction', 'trade-with-villager', 'enchant-item',
   'brew-potion', 'repair-item', 'use-stonecutter', 'set-movement-pace', 'accept-threat', 'get-advancements'];
+/** A hand whose input has the wrong shape: nothing was run. `words` says, in plain words, which field was wrong and how (the head fixes it in its next hand). */
+export class SkillInputError extends Error {
+  constructor(readonly words: string) { super('BODY_SKILL_INPUT'); this.name = 'SkillInputError'; }
+}
+/** The fields a schema refused, one phrase each (the field's path, then what was wrong with it). Null when `error` is not a schema error. */
+export function skillInputWords(skill: string, error: unknown): string | null {
+  const issues = (error as { issues?: unknown } | null)?.issues;
+  if (!Array.isArray(issues) || !issues.length) return null;
+  const phrases = issues.slice(0, 6).map((issue: { code?: string; path?: unknown[]; expected?: string; received?: string; keys?: string[]; message?: string }) => {
+    const where = Array.isArray(issue.path) && issue.path.length ? `「${issue.path.join('.')}」` : '入力全体';
+    if (issue.code === 'unrecognized_keys') return `${where}に、この手が知らない欄（${(issue.keys ?? []).join('・')}）がある。消す`;
+    if (issue.code === 'invalid_type' && issue.received === 'undefined') return `${where}が足りない（${issue.expected ?? '値'}で入れる）`;
+    if (issue.code === 'invalid_type') return `${where}の型が違う（${issue.expected ?? '別の型'}で入れる。今は ${issue.received ?? '別の型'}）`;
+    return `${where}が正しくない（${String(issue.message ?? '').slice(0, 80)}）`;
+  });
+  return `${skill} の入力の形が正しくなかったので、何も実行していません（手は動いていない）。直す所: ${phrases.join('。')}。直して同じ手をもう一度出してください`;
+}
 export function bodySkillCatalog(skills: readonly BodySkill[], bot: object) {
   const entries = skills.filter(skill => skill.isToolForLLM && /^[a-z][a-z0-9-]{0,58}$/.test(skill.skillName)
     && !forbidden.test(skill.skillName) && Number.isFinite(skill.maxDurationMs) && skill.maxDurationMs > 0)
@@ -123,7 +140,9 @@ export function bodySkillCatalog(skills: readonly BodySkill[], bot: object) {
     resolve(name: string, input: unknown): { skill: BodySkill; args: unknown[] } {
       const entry = entries.find(e => e.definition.name === name);
       if (!entry || JSON.stringify(input).length > 32_000) throw Error('BODY_SKILL_NOT_ALLOWED');
-      const data = entry.schema.parse(input);
+      let data: Record<string, any>;
+      try { data = entry.schema.parse(input); }
+      catch (error) { const words = skillInputWords(name, error); throw words ? new SkillInputError(words) : error; }
       return { skill: entry.skill, args: entry.skill.params.map(param => {
         const value = data[param.name] ?? param.default;
         return param.type === 'Vec3' && value ? new Vec3(value.x, value.y, value.z) : value;

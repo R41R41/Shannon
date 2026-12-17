@@ -9,7 +9,7 @@ import { linkWatchOf } from '../../utils/linkWatch.js';
 import type { ReflexLedger } from '../../utils/reflexLedger.js';
 import { activeActionCapabilities, cancelIdleActions, currentAction, cancelNonSurvivalActions, createMotorPort, executeAction,
   hasActiveSafetyLease, physicalActionBusy, safetyLeaseCapabilities, withActionSignal } from '../../execution/ActionExecution.js';
-import { bodySkillCatalog, isDragonGoal, type BodySkill } from './skillCatalog.js';
+import { bodySkillCatalog, isDragonGoal, SkillInputError, type BodySkill } from './skillCatalog.js';
 import type { BodyCandidateDraft, BodyObservation, BodyTaskContext, BodyValue } from './bodyControlContract.js';
 import type { MinecraftControlCommand as Command, MinecraftControlReceipt as Receipt, MinecraftQueueProgress } from './minecraftControlContract.js';
 import { conditionHolds, conditionUndecidable, conditionWords, type ActCondition } from '../../utils/actConditions.js';
@@ -452,7 +452,13 @@ export class NativeCommonFcaBody implements CommonFcaActuator {
       let capability: string, work: () => Promise<{ success: boolean; result: string; failureType?: string; recoverable?: boolean }>;
       let args: unknown[] = [];
       if (command.kind === 'skill') {
-        const resolved = this.catalog.resolve(command.skill ?? '', command.arguments ?? {});
+        let resolved: ReturnType<typeof this.catalog.resolve>;
+        try { resolved = this.catalog.resolve(command.skill ?? '', command.arguments ?? {}); }
+        catch (error) {
+          // A hand whose input has the wrong shape ran nothing: a known failure the body is not held by, and the words say which field to mend.
+          if (error instanceof SkillInputError) { this.notRun(command); return this.receipt(command, 'failed', true, error.words, undefined, { failureType: 'invalid_input', recoverable: true }); }
+          throw error;
+        }
         // `args` is read when the skill runs: a go cut by a reflex is run again with the hands left (goResume, below).
         capability = resolved.skill.skillName; args = resolved.args; work = () => resolved.skill.run(...args);
       } else if (command.kind === 'reflex' && command.operation) {
