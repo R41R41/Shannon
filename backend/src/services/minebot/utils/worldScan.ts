@@ -3,6 +3,7 @@ import { LoopSlicer, SCAN_SLICE_MS, scanLoadedCategories, type ScanCategory, typ
 import { lavaSourceInfo, POOL_CAP, type LavaSourceInfo, type PoolWorld } from './lavaPools.js';
 import { spawnerKind } from './mapMarks.js';
 import { bodyReader, type BlockReader } from './localMap.js';
+import { compassDirection } from './landmarks.js';
 import { wayWords, type ScanTrigger, type WorldScanState } from './worldScanState.js';
 import { inspectLogCandidates, LOG_SAMPLE_LIMIT, type LogCandidates } from './logCandidates.js';
 
@@ -107,6 +108,29 @@ export function netherRegionWords(x: number, z: number): string {
   return `x ${rx * NETHER_REGION_BLOCKS}〜${rx * NETHER_REGION_BLOCKS + NETHER_REGION_BLOCKS - 1}・z ${rz * NETHER_REGION_BLOCKS}〜${rz * NETHER_REGION_BLOCKS + NETHER_REGION_BLOCKS - 1}`;
 }
 
+/**
+ * The Nether's bastion marks (blackstone bricks) are not always a bastion: a ruined portal is built of them too (12/16, run 3: one ruined portal was counted
+ * as a bastion, and the region of a real fortress was told "a bastion, no fortress here"). A small count (under BASTION_SURE) whose nearest marks all stand
+ * beside obsidian, crying obsidian or a portal is a ruined portal. A real bastion has hundreds of such blocks; a large count is never put down as a portal.
+ */
+export const BASTION_SURE = 32;
+const RUIN_BLOCKS = new Set(['obsidian', 'crying_obsidian', 'nether_portal']);
+const RUIN_REACH = 8;
+export function isRuinedPortalMark(read: BlockReader, hit: { x: number; y: number; z: number }): boolean {
+  for (let dx = -RUIN_REACH; dx <= RUIN_REACH; dx++) for (let dy = -RUIN_REACH; dy <= RUIN_REACH; dy++) for (let dz = -RUIN_REACH; dz <= RUIN_REACH; dz++) {
+    const block = read(hit.x + dx, hit.y + dy, hit.z + dz);
+    if (block && RUIN_BLOCKS.has(block.name)) return true;
+  }
+  return false;
+}
+/** A structure's start decides its region, but a mark is only a block of it: a mark nearer than this to the region's edge may be the next region's structure's end. */
+export const REGION_EDGE_M = 60;
+const edgeDistance = (x: number, z: number): number => {
+  const rx = regionOf(x), rz = regionOf(z);
+  return Math.min(x - rx * NETHER_REGION_BLOCKS, rx * NETHER_REGION_BLOCKS + NETHER_REGION_BLOCKS - 1 - x, z - rz * NETHER_REGION_BLOCKS, rz * NETHER_REGION_BLOCKS + NETHER_REGION_BLOCKS - 1 - z);
+};
+const REGION_NAMES: Record<string, string> = { '-1,-1': '北西', '0,-1': '北', '1,-1': '北東', '-1,0': '西', '1,0': '東', '-1,1': '南西', '0,1': '南', '1,1': '南東' };
+
 export function summarizeScan(bot: ScanBody, scan: SlicedScanResult & { coverage?: number; preliminary?: boolean }, centre: { x: number; y: number; z: number }, read: BlockReader, reads: ScanReads = readScanNow(bot, scan, read)): WorldScanSummary {
   const dimension = String(bot.game?.dimension ?? 'overworld');
   const nether = dimension.includes('nether'), end = dimension.includes('end');
@@ -209,7 +233,10 @@ export function summarizeScan(bot: ScanBody, scan: SlicedScanResult & { coverage
   const fortress = get('fortress');
   if (fortress.count >= 4) { row(4, 'ネザー要塞のレンガ', fortress.count, fortress.hits[0]); structures.push(`ネザー要塞 ${wayWords(centre, fortress.hits[0])}`); }
   else if (nether) absent.push('ネザー要塞のブロック');
-  const bastion = get('bastion');
+  const bastion0 = get('bastion');
+  // A small cluster of blackstone bricks beside obsidian is a ruined portal, not a bastion.
+  const ruinedPortal = bastion0.count >= 8 && bastion0.count < BASTION_SURE && bastion0.hits.length > 0 && bastion0.hits.every(hit => isRuinedPortalMark(read, hit));
+  const bastion = ruinedPortal ? { count: 0, hits: [] as ScanCellHit[] } : bastion0;
   if (bastion.count >= 8) { row(4, '砦の遺跡（bastion）', bastion.count, bastion.hits[0], bastion.hits.some(hit => hit.name === 'gilded_blackstone') ? '金のブラックストーンあり' : ''); structures.push(`砦の遺跡 ${wayWords(centre, bastion.hits[0])}`); }
   const frames = get('end_frame'), stronghold = get('stronghold');
   if (frames.count) {
@@ -238,12 +265,33 @@ export function summarizeScan(bot: ScanBody, scan: SlicedScanResult & { coverage
   // S8: the Nether's regions (one fortress or one bastion each): what was seen in the body's region and in the others the scan reached. A bastion's region has no
   // fortress (at a region's edge a structure may be the next region's).
   if (nether) {
-    const here = `${regionOf(centre.x)},${regionOf(centre.z)}`;
-    const seen = new Map<string, string>();
-    for (const hit of fortress.count >= 4 ? fortress.hits : []) seen.set(`${regionOf(hit.x)},${regionOf(hit.z)}`, '要塞');
-    for (const hit of bastion.count >= 8 ? bastion.hits : []) { const key = `${regionOf(hit.x)},${regionOf(hit.z)}`; if (!seen.has(key)) seen.set(key, '砦（この区画に要塞は無い）'); }
-    const others = [...seen.entries()].filter(([key]) => key !== here).map(([key, what]) => { const [rx, rz] = key.split(',').map(Number); return `${netherRegionWords(rx * NETHER_REGION_BLOCKS, rz * NETHER_REGION_BLOCKS)} は${what}`; });
-    rows.push({ order: 4, line: `ネザーの区画（432m 四方に要塞か砦のどちらか 1 つ）: 今の区画 ${netherRegionWords(centre.x, centre.z)} は${seen.get(here) ?? '未確認'}${others.length ? `。${others.join('。')}` : ''}` });
+    const hx = regionOf(centre.x), hz = regionOf(centre.z);
+    const here = `${hx},${hz}`;
+    // Per region: a fortress mark; a bastion mark well inside the region; a bastion mark only near its edge (it may be the next region's bastion's end).
+    const marks = new Map<string, { fortress: boolean; inner: boolean; edge: boolean }>();
+    const markOf = (x: number, z: number) => { const k = `${regionOf(x)},${regionOf(z)}`; let m = marks.get(k); if (!m) { m = { fortress: false, inner: false, edge: false }; marks.set(k, m); } return m; };
+    for (const hit of fortress.count >= 4 ? fortress.hits : []) markOf(hit.x, hit.z).fortress = true;
+    for (const hit of bastion.count >= 8 ? bastion.hits : []) { const m = markOf(hit.x, hit.z); if (edgeDistance(hit.x, hit.z) >= REGION_EDGE_M) m.inner = true; else m.edge = true; }
+    const answerOf = (key: string, short: boolean): string | null => {
+      const m = marks.get(key);
+      if (!m) return null;
+      if (m.fortress) return '要塞';
+      if (m.inner) return short ? '砦' : '砦（この区画に要塞は無い）';
+      return short ? '未確認（砦の印が境に近い）' : '未確認（砦の印が境に近い。隣の区画の砦の端かもしれない）';
+    };
+    const others = [...marks.keys()].filter(key => key !== here).map(key => { const [rx, rz] = key.split(',').map(Number); return `${netherRegionWords(rx * NETHER_REGION_BLOCKS, rz * NETHER_REGION_BLOCKS)} は${answerOf(key, false)}`; });
+    if (marks.get(here) && !marks.get(here)!.fortress && !marks.get(here)!.inner) facts.push('砦の印が区画の境に近い。隣の区画の砦の端かもしれないので、この区画はまだ分からない');
+    rows.push({ order: 4, line: `ネザーの区画（432m 四方に要塞か砦のどちらか 1 つ）: 今の区画 ${netherRegionWords(centre.x, centre.z)} は${answerOf(here, false) ?? '未確認'}${others.length ? `。${others.join('。')}` : ''}` });
+    // The eight regions round this one, the nearest first, each with its answer and the way and distance to its nearest edge (the head need not work them out from ranges).
+    const neighbours = Object.entries(REGION_NAMES).map(([offset, name]) => {
+      const [ox, oz] = offset.split(',').map(Number); const rx = hx + ox, rz = hz + oz;
+      const px = Math.min(Math.max(centre.x, rx * NETHER_REGION_BLOCKS), rx * NETHER_REGION_BLOCKS + NETHER_REGION_BLOCKS - 1);
+      const pz = Math.min(Math.max(centre.z, rz * NETHER_REGION_BLOCKS), rz * NETHER_REGION_BLOCKS + NETHER_REGION_BLOCKS - 1);
+      const across = Math.hypot(px - centre.x, pz - centre.z);
+      return { across, text: `${name}の区画：${answerOf(`${rx},${rz}`, true) ?? '未確認'}・${across < 0.75 ? 'すぐ隣' : `${compassDirection(centre, { x: px, z: pz })} ${Math.round(across)}m`}` };
+    }).sort((a, b) => a.across - b.across);
+    rows.push({ order: 4, line: `ネザーの隣の区画（近い順 1〜4）: ${neighbours.slice(0, 4).map(n => n.text).join('、')}` });
+    rows.push({ order: 4, line: `ネザーの隣の区画（近い順 5〜8）: ${neighbours.slice(4).map(n => n.text).join('、')}` });
   }
   const lines = rows.sort((a, b) => a.order - b.order).slice(0, MAX_ROWS).map(entry => entry.line);
   // S8 (2026-11-05): a scan of a view not yet loaded (the login's scan read 25-39% of it) says how much it read, and never that a thing is not in the area.
