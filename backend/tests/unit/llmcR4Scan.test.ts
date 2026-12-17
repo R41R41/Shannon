@@ -160,6 +160,8 @@ describe.skipIf(!L)('the scan of the loaded chunks', () => {
     expect(scan.text).toContain('3 個で鉄のツルハシ');
     expect(all).toMatch(/スポナー 最寄り \(6,30,-40\) 北 \d+m・下 34 近くに zombie/u);
     expect(all).toContain('ネザーポータル ×6');
+    // The summary line names what the nearest spawner spawns (the rows had it; the line did not).
+    expect(scan.text).toMatch(/スポナー \d+（最寄り [^）]*・近くに zombie）/u);
     expect(scan.text).toMatch(/^読み込み済みの 81 チャンク（約 \d+m 先まで）を調べた。原木は oak が 東 13m・同じ高さ。/u);
     expect(scan.text).toContain('構造物：廃坑');
   });

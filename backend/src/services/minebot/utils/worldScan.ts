@@ -226,7 +226,9 @@ export function summarizeScan(bot: ScanBody, scan: SlicedScanResult & { coverage
   // Spawners (what they spawn), portals.
   const spawners = get('spawner');
   spawners.hits.slice(0, 2).forEach((hit, index) => row(5, 'スポナー', '', hit, reads.spawnerKinds[index] || '種類は見えない'));
-  if (spawners.count) facts.push(`スポナー ${spawners.count}（最寄り ${wayWords(centre, spawners.hits[0])}）`);
+  // The nearest one's kind goes into the summary line too (the head read the line only, and took a spawner of magma cubes for a blaze's).
+  const nearestKind = reads.spawnerKinds[0] ? `・${reads.spawnerKinds[0]}` : '';
+  if (spawners.count) facts.push(`スポナー ${spawners.count}（最寄り ${wayWords(centre, spawners.hits[0])}${nearestKind}）`);
   const portal = get('nether_portal');
   if (portal.count) { row(5, 'ネザーポータル', portal.count, portal.hits[0]); facts.push(`ネザーポータルが ${wayWords(centre, portal.hits[0])}`); }
   const endPortal = get('end_portal');

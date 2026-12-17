@@ -228,6 +228,9 @@ describe('runProbe on a body', () => {
     expect(around.creatures[0]).toMatchObject({ id: 7, hostile: true, facing: true });
     const path = JSON.parse((await runProbe(bot, { kind: 'path', to: { x: 4, y: 64, z: 0 } })).result);
     expect(path).toMatchObject({ kind: 'path', reachable: true, steps: 4 });
+    // A `to` with no y (the head often knows only x and z): the feet's height stands in, and the answer is the same.
+    const noY = JSON.parse((await runProbe(bot, { kind: 'path', to: { x: 4, z: 0 } as any })).result);
+    expect(noY).toMatchObject({ kind: 'path', reachable: true, steps: 4 });
     expect((await runProbe(bot, { kind: 'path' })).failureType).toBe('invalid_input');
     expect((await runProbe(bot, { kind: 'look' })).failureType).toBe('invalid_input');
     expect((await runProbe(bot, { kind: 'sight', target: '#99' })).failureType).toBe('not_found');
