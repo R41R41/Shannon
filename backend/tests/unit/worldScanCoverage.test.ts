@@ -40,7 +40,7 @@ describe('the Nether regions', () => {
     const hit = (x: number, z: number, name: string) => ({ x, y: 70, z, name, distance: Math.hypot(x, z) });
     const seen = summarizeScan(nether, scanOf({
       fortress: { count: 30, hits: [hit(140, 75, 'nether_bricks')] },
-      bastion: { count: 40, hits: [hit(-100, 20, 'polished_blackstone_bricks')] },
+      bastion: { count: 40, hits: [hit(-100, 200, 'polished_blackstone_bricks')] },
     }, { coverage: 1 }), { x: 15, y: 110, z: 12 }, () => null, reads);
     const row = seen.rows.find(line => line.startsWith('ネザーの区画'))!;
     expect(row).toMatch(/今の区画 x 0〜431・z 0〜431 は要塞/u);

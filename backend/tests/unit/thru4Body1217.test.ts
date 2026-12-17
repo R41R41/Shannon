@@ -86,3 +86,37 @@ describe('thru 4: a held body can be freed by a cleanup of another lease', () =>
     done(); await tick(); await f.loop.stop();
   });
 });
+
+describe('thru 4: a check before running that refuses a command holds nothing', () => {
+  const make = () => {
+    const run = vi.fn(async () => ({ success: true, result: 'health 20' }));
+    const query = { skillName: 'get-health', description: 'test skill', isToolForLLM: true, maxDurationMs: 1000, params: [], run };
+    const bot: any = Object.assign(new EventEmitter(), { entity: { id: 1, position: new Vec3(0, 65, 0), yaw: 0, pitch: 0, onGround: true },
+      health: 20, food: 20, oxygenLevel: 20, game: { dimension: 'overworld' }, entities: {}, inventory: { items: () => [] }, controlState: {},
+      instantSkills: { getSkills: () => [query] }, executingSkill: false, interruptExecution: false,
+      clearControlStates: vi.fn(), setControlState: vi.fn(), look: vi.fn(async () => {}), attack: vi.fn() });
+    const body = new NativeCommonFcaBody(bot, { serverId: 'home', capture: async () => ({ dataUrl: 'data:image/jpeg;base64,YQ==', capturedAt: new Date().toISOString() }) });
+    body.bindConnection('connection1');
+    return { body, run };
+  };
+  const cmd = (fields: object) => ({ schemaVersion: 1, id: 'one', serverId: 'home', connectionId: 'connection1', kind: 'skill', context,
+    lease: { id: 'lease1', generation: 1, holder: 'task1' }, deadlineAt: new Date(Date.now() + 2000).toISOString(), skill: 'get-health', arguments: {}, ...fields }) as any;
+  it('an unknown skill name and a deadline already past are known failures, released', async () => {
+    const { body, run } = make();
+    const unknown = await body.execute(cmd({ skill: 'no-such-hand' }), new AbortController().signal);
+    expect(unknown).toMatchObject({ outcome: 'failed', inputsReleased: true, failureType: 'invalid_input' });
+    const late = await body.execute(cmd({ deadlineAt: new Date(Date.now() - 1000).toISOString() }), new AbortController().signal);
+    expect(late).toMatchObject({ outcome: 'failed', inputsReleased: true, failureType: 'deadline' });
+    expect(run).not.toHaveBeenCalled();
+  });
+});
+
+describe('thru 4: a control loop made for a bot that had ended', () => {
+  it('stopped at once, it does not hold the body even when nothing can be released', async () => {
+    const f = fixture(); f.actuator.release = vi.fn(async () => false);
+    expect(await f.loop.stop('bot_end', true)).toBe(true);
+    expect(f.loop.leaseHeld).toBe(false);
+    const g = fixture(); g.actuator.release = vi.fn(async () => false);
+    expect(await g.loop.stop('bot_end')).toBe(false);
+  });
+});
