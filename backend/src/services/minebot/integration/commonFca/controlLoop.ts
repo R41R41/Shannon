@@ -303,12 +303,15 @@ export class CommonFcaControlLoop {
     const busy = envelope ? otherActive : (this.active.size > 0 || this.queue.busy) && !beside;
     if (!valid || (!cleanup && (this.closedSessions.has(sessionKey) || this.held || busy || this.owner !== null && this.owner !== key
         || command.lease.generation < (this.leaseGenerations.get(command.lease.id) ?? -1)))
-      || cleanup && this.owner !== null && this.owner !== key && !this.closedSessions.has(sessionKey)) {
+      || cleanup && !this.held && this.owner !== null && this.owner !== key && !this.closedSessions.has(sessionKey)) {
       // A command refused for its own shape (stale connection, a deadline out of reach) never took the body: say so, so the
       // API can treat it as a known failure. One refused because the body is held or another owner has it says not released.
       const refused: Receipt = { id: command.id, connectionId: this.connectionId, outcome: 'failed',
         inputsReleased: !cleanup && !valid && !this.held && this.active.size === 0 && !this.queue.busy, observedAt: new Date(now).toISOString(), result: 'BODY_COMMAND_REFUSED' };
       if (command.kind === 'skill' && command.skill === 'act') refused.unit = { goal: 'not_started', end: 'not_run', released: refused.inputsReleased };
+      // A stop or release that is refused says so in its own field (the head reads that field, not the outcome): it was not carried out, and why.
+      if (cleanup && command.stop) refused.stop = { bodyId: command.context?.bodyId, sessionId: command.context?.sessionId, generation: command.context?.generation,
+        requestId: command.stop.requestId, state: 'unknown', inputsReleased: false, observedAt: refused.observedAt } as NonNullable<Receipt['stop']>;
       refused.bodyTimes = { acceptedAt: new Date(now).toISOString(), endedAt: new Date(now).toISOString() };
       this.receipts.set(command.id, refused);
       this.hurry(true);
@@ -498,6 +501,8 @@ export class CommonFcaControlLoop {
       this.dropWaiting('捨てた: 止める命令が来た。手は動いていない', { code: 'operator_stop', unitCode: 'cleanup_stop' });
       for (const item of this.active.values()) item.controller.abort('owner_release');
     }
+    // A cleanup of another lease on a held body (its owner's hand left the inputs unconfirmed) takes the body over: once it releases, the old owner is let go too.
+    const takesOver = cleanup && this.held && this.owner !== null && this.owner !== key;
     const readOnly = command.kind === 'skill' && this.isReadOnly(command.skill);
     if (readOnly && !envelope && this.owner === key) this.beside.add(command.id);
     if (envelope) this.queue.begin(command);
@@ -548,7 +553,7 @@ export class CommonFcaControlLoop {
       // An item that ended: what waits is judged by what it says it depends on (a death has already dropped it all; there is nothing left to bring back here).
       if (envelope) this.afterEnd(envelope, unit, key, command);
       // (Not while another command of this owner still runs or waits beside it: the last one to end gives the owner back.)
-      if (!historicalCleanup && !this.held && receipt.inputsReleased && this.owner === key && ![...this.active.keys()].some(id => id !== command.id) && !this.queue.busy) this.owner = null;
+      if (!historicalCleanup && !this.held && receipt.inputsReleased && (this.owner === key || takesOver) && ![...this.active.keys()].some(id => id !== command.id) && !this.queue.busy) this.owner = null;
     }).finally(() => {
       clearLimit(); this.active.delete(command.id); this.beside.delete(command.id);
       // Two commands of the owner that end together: the one that ends last gives the owner back (the other was still in `active` when the first ended).
