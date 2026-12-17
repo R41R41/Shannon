@@ -78,7 +78,7 @@ export class MinecraftClient extends BaseClient {
 
   public async startServer(
     serverName: MinecraftServerName
-  ): Promise<{ success: boolean; message: string }> {
+  ): Promise<{ success: boolean; message: string; code?: string }> {
     // 現在のステータスを確認
     const currentStatus = await this.getServerStatus(serverName);
     if (currentStatus === 'running') {
@@ -88,18 +88,29 @@ export class MinecraftClient extends BaseClient {
       return { success: false, message: 'サーバーの停止状態を確認できないため起動しません' };
     }
 
-    try {
-      const serverPath = `${this.SERVER_BASE_PATH}/${serverName}`;
-      const startArgs = SERVER_START_ARGS[serverName] || '';
-      logger.info(`Starting server at ${serverPath}`);
-      await execAsync(`cd ${serverPath} && ./start.sh ${startArgs}`);
-      this.serverStatuses.set(serverName, true);
-      return { success: true, message: `${serverName}を起動しました` };
-    } catch (error: any) {
-      return {
-        success: false,
-        message: `サーバー起動エラー: ${error.message}`,
-      };
+    const serverPath = `${this.SERVER_BASE_PATH}/${serverName}`;
+    const startArgs = SERVER_START_ARGS[serverName] || '';
+    // The start script answers a refusal with a code of its own (HOME_*). It is kept in the record and in the result. Only a request that expired in the
+    // queue (HOME_REQUEST_EXPIRED: nobody took it in its short time) is put again, once: nothing was started, and the state is read again before it.
+    for (let attempt = 0; ; attempt++) {
+      try {
+        logger.info(`Starting server at ${serverPath}`);
+        await execAsync(`cd ${serverPath} && ./start.sh ${startArgs}`);
+        this.serverStatuses.set(serverName, true);
+        return { success: true, message: `${serverName}を起動しました` };
+      } catch (error: any) {
+        const code = /HOME_[A-Z_]+/.exec(`${error?.stderr ?? ''}\n${error?.message ?? ''}`)?.[0];
+        if (code) logger.warn(`サーバー起動が断られた: ${code}（${attempt + 1} 回目）`);
+        if (code === 'HOME_REQUEST_EXPIRED' && attempt === 0 && serverName === 'shannon-home' && await this.getServerStatus(serverName) === 'stopped') {
+          logger.warn('起動の依頼が時間切れになったので、1 回だけ置き直す');
+          continue;
+        }
+        return {
+          success: false,
+          message: `サーバー起動エラー${code ? `（${code}）` : ''}: ${error.message}`,
+          ...(code ? { code } : {}),
+        };
+      }
     }
   }
 

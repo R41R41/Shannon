@@ -54,7 +54,11 @@ export async function startConfiguredMinecraftLifecycle(): Promise<void> {
       signal.throwIfAborted();
       // Existing registered service implementation owns the fixed start script/table. No caller controls a path or shell.
       const result = await minecraft.startServer('shannon-home');
-      if (!result.success) throw Error('LIFECYCLE_START_UNKNOWN');
+      if (!result.success) {
+        // The start script's own refusal (HOME_*) is kept in the body's record and in the error (the receipt to the head keeps its fixed, content-free codes).
+        logger.warn(`ホームの起動が済まなかった: ${result.code ?? '(コード無し)'} ${result.message.slice(0, 200)}`);
+        throw Error(result.code ? `LIFECYCLE_START_UNKNOWN:${result.code}` : 'LIFECYCLE_START_UNKNOWN');
+      }
     },
     // A fresh-world start (options.freshWorld): the native has just proven the server stopped; this re-checks the listeners, writes
     // <server dir>/world-id, moves the level-name directory of this server aside (rename, kept under another name, no delete), and

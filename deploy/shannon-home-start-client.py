@@ -95,5 +95,7 @@ def main():
 if __name__ == '__main__':
     try:
         main()
-    except Exception:
-        raise SystemExit('HOME_START_UNCONFIRMED')
+    except Exception as error:
+        # A refusal of this script names itself (HOME_*): the caller keeps it in its record. Anything else stays the one word.
+        code = str(error)
+        raise SystemExit(code if code.startswith('HOME_') and code.replace('_', '').isalnum() and code.isupper() else 'HOME_START_UNCONFIRMED')
