@@ -14,6 +14,7 @@ import { logger } from '../../utils/logger.js';
 import { shannonHomeProcessStatus } from './serverProcessStatus.js';
 import { shannonHomeShutdown } from './shutdownWindow.js';
 
+const SECOND_TRY_MS = 75_000;
 const execAsync = promisify(exec);
 
 // サーバー名とtmuxセッション名のマッピング
@@ -77,7 +78,8 @@ export class MinecraftClient extends BaseClient {
   }
 
   public async startServer(
-    serverName: MinecraftServerName
+    serverName: MinecraftServerName,
+    options: { deadlineAt?: number } = {},
   ): Promise<{ success: boolean; message: string; code?: string }> {
     // 現在のステータスを確認
     const currentStatus = await this.getServerStatus(serverName);
@@ -101,7 +103,9 @@ export class MinecraftClient extends BaseClient {
       } catch (error: any) {
         const code = /HOME_[A-Z_]+/.exec(`${error?.stderr ?? ''}\n${error?.message ?? ''}`)?.[0];
         if (code) logger.warn(`サーバー起動が断られた: ${code}（${attempt + 1} 回目）`);
-        if (code === 'HOME_REQUEST_EXPIRED' && attempt === 0 && serverName === 'shannon-home' && await this.getServerStatus(serverName) === 'stopped') {
+        // A second try waits at most 60 s for the server to come up, and the head's command lapses at its deadline: it is put again only when that much time is left.
+        const timeLeft = options.deadlineAt === undefined || Number.isNaN(options.deadlineAt) ? Infinity : options.deadlineAt - Date.now();
+        if (code === 'HOME_REQUEST_EXPIRED' && attempt === 0 && serverName === 'shannon-home' && timeLeft >= SECOND_TRY_MS && await this.getServerStatus(serverName) === 'stopped') {
           logger.warn('起動の依頼が時間切れになったので、1 回だけ置き直す');
           continue;
         }

@@ -50,10 +50,10 @@ export async function startConfiguredMinecraftLifecycle(): Promise<void> {
     // Shared with MinecraftClient.stopServer (stop.sh): no RCON connection is opened while the server shuts itself down.
     shutdown: shannonHomeShutdown,
     command: (text, signal) => rconCommand({ port: rconPort, password }, text, signal),
-    async start(signal) {
+    async start(signal, deadlineAt) {
       signal.throwIfAborted();
       // Existing registered service implementation owns the fixed start script/table. No caller controls a path or shell.
-      const result = await minecraft.startServer('shannon-home');
+      const result = await minecraft.startServer('shannon-home', { deadlineAt });
       if (!result.success) {
         // The start script's own refusal (HOME_*) is kept in the body's record and in the error (the receipt to the head keeps its fixed, content-free codes).
         logger.warn(`ホームの起動が済まなかった: ${result.code ?? '(コード無し)'} ${result.message.slice(0, 200)}`);

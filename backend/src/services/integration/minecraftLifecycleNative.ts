@@ -109,7 +109,8 @@ export interface LifecycleNativePorts {
   /** Exact configured process identity, not a cached Web status. Error maps to unknown, never stopped. */
   processState(): Promise<'running' | 'stopped' | 'unknown'>;
   command(text: string, signal?: AbortSignal): Promise<string>;
-  start(signal: AbortSignal): Promise<void>;
+  /** `deadlineAt`: when the head's command lapses (ms), so a start may decide whether a second try of its request still fits. */
+  start(signal: AbortSignal, deadlineAt?: number): Promise<void>;
   /**
    * Fresh world (optional port): called only for a `start` with `options.freshWorld`, after a fresh read proved the server stopped
    * and the final authority recheck passed, immediately before `start`. The old world is kept under another name, never deleted:
@@ -244,7 +245,7 @@ export class MinecraftLifecycleNative {
           catch (error) { if (error instanceof FreshWorldRefused) return receipt('refused', 'error'); throw error; }
           signal.throwIfAborted();
         }
-        await this.ports.start(signal);
+        await this.ports.start(signal, Date.parse(c.deadlineAt));
       }
       else if (c.action === 'login') await this.ports.login(signal);
       else await this.ports.logout(signal);
