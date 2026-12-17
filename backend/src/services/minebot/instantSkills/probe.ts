@@ -48,6 +48,8 @@ function walkWords(site: { walk?: { comers: number; of: number } }): string {
  */
 export const PROBE_KINDS = ['path', 'sight', 'column', 'around', 'history', 'scan', 'worksite', 'frames', 'camp', 'lane', 'den', 'bedsite', 'roofsite', 'route', 'gaze', 'shotspot'] as const;
 const Pos = z.object({ x: z.number(), y: z.number(), z: z.number() }).strict();
+/** A place whose height may be left out (the head often knows only x and z): the body's own feet height stands in for it. */
+const PosOptionalY = z.object({ x: z.number(), y: z.number().optional(), z: z.number() }).strict();
 
 const DESCRIPTION = '調べる（読むだけ・決まった計算）。kind: path（to へ掘らず置かずに歩いて行けるか。行けるなら道の点、行けないなら切れ目と立てる所）/ '
   + 'sight（target のブロックか生き物 #id が目から見えるか・届くか・間のブロック）/ column（x,z の縦の列。yFrom・yTo。落差・水・溶岩・砂利）/ '
@@ -76,8 +78,8 @@ class Probe extends InstantSkill {
     this.maxDurationMs = 30_000;
     this.params = [
       { name: 'kind', type: 'json', schema: z.enum(PROBE_KINDS), description: 'path・sight・column・around・history・scan・worksite・frames・camp・lane・den・bedsite・roofsite・route・gaze・shotspot', required: true },
-      { name: 'to', type: 'json', schema: Pos, description: 'path: 行きたいマス' },
-      { name: 'from', type: 'json', schema: Pos, description: 'path・route・sight・lane: 出発・目の位置の足のマス（既定は足）' },
+      { name: 'to', type: 'json', schema: PosOptionalY, description: 'path: 行きたいマス（y は省略できる。省くと今の足の高さ）' },
+      { name: 'from', type: 'json', schema: PosOptionalY, description: 'path・route・sight・lane: 出発・目の位置の足のマス（既定は足）' },
       { name: 'target', type: 'json', schema: z.union([Pos, z.string().max(64), z.number()]), description: 'sight・shotspot: ブロック {x,y,z} か生き物 "#id"' },
       { name: 'x', type: 'number', description: 'column: 列の x（既定は足）/ frames: 探す中心の x' },
       { name: 'z', type: 'number', description: 'column: 列の z（既定は足）/ frames: 探す中心の z' },
@@ -171,6 +173,9 @@ export async function runProbe(bot: any, input: ProbeInput): Promise<{ success: 
   const feet = feetCell(bot);
   if (!feet) return { success: false, result: '体が無い（接続が切れた）', failureType: 'disconnected' };
   const read = bodyReader(bot);
+  // A `to` or `from` without its height stands at the feet's height (the schema lets y go; a direct call may leave it out too).
+  const withY = (point: any) => point && typeof point === 'object' && point.y === undefined ? { ...point, y: feet.y } : point;
+  input = { ...input, ...(input.to ? { to: withY(input.to) } : {}), ...(input.from ? { from: withY(input.from) } : {}) };
   // The sentence first (the contract), then the fields. Large four-direction lane plans with footings
   // can exceed the caller's 16,000-character receipt; never silently omit their required build columns here.
   const answer = (value: { v: 1; kind: string; text: string }) => {
