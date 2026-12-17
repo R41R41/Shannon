@@ -42,13 +42,13 @@ export function createCommonFcaBody(bot: any, settings: { url: string; serverId:
   const loop = new CommonFcaControlLoop({ baseUrl: settings.url, token, serverId: settings.serverId, actuator, observer });
   // Idle work (the idle pickup) asks this before it starts: a body with a command, an owner or a hold is not idle.
   bot.fcaLeaseHeld = () => loop.leaseHeld;
-  const end = () => {
-    void loop.stop('bot_end');
+  const end = (connectionGone = false) => {
+    void loop.stop('bot_end', connectionGone);
     forgetLoop(settings.serverId, loop);
   };
   // A bot that ended before this body was made never says 'end' again: a loop bound to it would poll on a dead connection for ever.
-  if ((bot as any).minebotEnded === true) { logger.warn('common FCA: the bot had already ended; the control loop is stopped at once'); end(); }
-  else bot.once('end', end);
+  if ((bot as any).minebotEnded === true) { logger.warn('common FCA: the bot had already ended; the control loop is stopped at once'); end(true); }
+  else bot.once('end', () => end());
   retirePrevious(settings.serverId, loop);
   return loop;
 }

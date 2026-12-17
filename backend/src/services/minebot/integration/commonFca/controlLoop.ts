@@ -607,7 +607,8 @@ export class CommonFcaControlLoop {
     try { return { op, id, ...(await run.call(this.options.actuator, id)) }; }
     catch (error) { return { op, id, done: false, hold: null, unfreeze: `failed:${String((error as Error)?.message ?? error).slice(0, 60)}` }; }
   }
-  async stop(reason = 'body_disconnected'): Promise<boolean> {
+  /** `connectionGone`: the bot's connection was over before the loop was made, so there is nothing to release and the body is not held by a release that cannot be confirmed. */
+  async stop(reason = 'body_disconnected', connectionGone = false): Promise<boolean> {
     if (this.closed) return !this.held;
     log.warn(`制御のループを止める: ${reason}（実行中 ${this.active.size}件、待ち ${this.queue.waiting.length}件）`);
     this.closed = true; this.lifetime.abort('body_disconnected');
@@ -616,8 +617,8 @@ export class CommonFcaControlLoop {
     this.dropWaiting('捨てた: 体が切れた。手は動いていない', { code: 'connection_changed' });
     for (const value of this.active.values()) value.controller.abort('body_disconnected');
     const released = await this.options.actuator.release(AbortSignal.timeout(3000)).catch(() => false);
-    this.held = !released;
+    this.held = connectionGone ? false : !released;
     await this.options.actuator.dispose?.();
-    return released;
+    return released || connectionGone;
   }
 }
