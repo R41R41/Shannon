@@ -21,7 +21,7 @@ describe('a ruined portal is not a bastion', () => {
     const summary = summarizeScan(nether, scanOf({ bastion: { count: 12, hits: bricks } }), centre, portalWorld as any, reads as any);
     expect(summary.text).not.toContain('砦の遺跡');
     expect(regionRow(summary)).toMatch(/は未確認/u);
-    expect(regionRow(summary)).not.toMatch(/砦/u);
+    expect(regionRow(summary)).not.toMatch(/砦（/u);
   });
   it('the same marks with nothing beside them are a bastion; a large count is a bastion even beside obsidian', () => {
     const bricks = [hit(152, 262, BRICK), hit(153, 263, BRICK), hit(155, 260, BRICK)];

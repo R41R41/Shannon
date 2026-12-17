@@ -22,6 +22,7 @@ function fixture() {
 }
 import { z } from 'zod';
 import { EventEmitter } from 'node:events';
+import { madeCommand } from './helpers/madeFor.js';
 import { Vec3 } from 'vec3';
 import { NativeCommonFcaBody } from '../../src/services/minebot/integration/commonFca/nativeBody.js';
 import { skillInputWords, SkillInputError } from '../../src/services/minebot/integration/commonFca/skillCatalog.js';
@@ -103,9 +104,9 @@ describe('thru 4: a check before running that refuses a command holds nothing', 
     lease: { id: 'lease1', generation: 1, holder: 'task1' }, deadlineAt: new Date(Date.now() + 2000).toISOString(), skill: 'get-health', arguments: {}, ...fields }) as any;
   it('an unknown skill name and a deadline already past are known failures, released', async () => {
     const { body, run } = make();
-    const unknown = await body.execute(cmd({ skill: 'no-such-hand' }), new AbortController().signal);
+    const unknown = await body.execute(madeCommand(body, cmd({ skill: 'no-such-hand' })), new AbortController().signal);
     expect(unknown).toMatchObject({ outcome: 'failed', inputsReleased: true, failureType: 'invalid_input' });
-    const late = await body.execute(cmd({ deadlineAt: new Date(Date.now() - 1000).toISOString() }), new AbortController().signal);
+    const late = await body.execute(madeCommand(body, cmd({ deadlineAt: new Date(Date.now() - 1000).toISOString() })), new AbortController().signal);
     expect(late).toMatchObject({ outcome: 'failed', inputsReleased: true, failureType: 'deadline' });
     expect(run).not.toHaveBeenCalled();
   });

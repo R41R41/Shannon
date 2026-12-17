@@ -245,8 +245,8 @@ describe('task-bound native Minecraft goal evidence', () => {
     await body.execute(madeCommand(body, command({ skill: 'attack-entity' })), new AbortController().signal);
     receipt = await body.execute(command({ id: 'fresh-query' }), new AbortController().signal);
     expect(receipt).toMatchObject({ outcome: 'completed', inputsReleased: true }); expect(JSON.parse(receipt.result!).boss.verified).toBe(true);
-    await expect(body.execute(command({ arguments: { verified: true } }), new AbortController().signal)).rejects.toThrow('EVIDENCE_ARGUMENTS');
-    await expect(body.execute(command({ deadlineAt: new Date(f.now() - 1).toISOString() }), new AbortController().signal)).rejects.toThrow('BODY_DEADLINE');
+    expect(await body.execute(command({ arguments: { verified: true } }), new AbortController().signal)).toMatchObject({ outcome: 'failed', inputsReleased: true, failureType: 'invalid_input' });
+    expect(await body.execute(command({ deadlineAt: new Date(f.now() - 1).toISOString() }), new AbortController().signal)).toMatchObject({ outcome: 'failed', inputsReleased: true, failureType: 'deadline' });
     // The goal evidence's own listener is gone with the body. The one that stays is the connection's death ledger (utils/deathLedger: the deaths this connection
     // saw, kept for the attack hand's `already`; it belongs to the connection and is emptied at its `end`), which the body now starts with it (continue contracts 1).
     // So does its kill record (utils/killRecord, 11/30: the deaths the body caused, one per connection).

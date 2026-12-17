@@ -104,9 +104,10 @@ describe('common FCA native body', () => {
     const candidate = { ...draft, id: 'candidate1', sessionId: context.sessionId, generation: 1, taskRevision: 1, observationSequence: observation.sequence };
     const operation = { schemaVersion: 1, operationId: 'op1', context: carried, candidate, observationSequence: observation.sequence, deadlineAt: new Date(Date.now() + 1500).toISOString() };
     bot.entity.yaw = 0.1;
-    await expect(body.execute(command({ kind: 'reflex', operation, context: carried }), new AbortController().signal)).rejects.toThrow('PRECONDITION');
+    // A check before running that refuses the command is a known failure that holds nothing (thru 4), not a thrown error.
+    expect(await body.execute(command({ kind: 'reflex', operation, context: carried }), new AbortController().signal)).toMatchObject({ outcome: 'failed', inputsReleased: true, failureType: 'stale' });
     bot.entity.yaw = 0; operation.candidate.arguments = { control: 'forward', milliseconds: 99_999 };
-    await expect(body.execute(command({ kind: 'reflex', operation, context: carried }), new AbortController().signal)).rejects.toThrow('NOT_SUPPORTED');
+    expect(await body.execute(command({ kind: 'reflex', operation, context: carried }), new AbortController().signal)).toMatchObject({ outcome: 'failed', inputsReleased: true, failureType: 'invalid_input' });
     expect(bot.setControlState).not.toHaveBeenCalled(); await body.dispose();
   });
   it('keeps an unreturned physical action held after cancellation until actual native work settles', async () => {
