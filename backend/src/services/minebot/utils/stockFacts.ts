@@ -120,11 +120,14 @@ export function stockFacts(items: StackLike[], options: { tableAtHand?: boolean 
   const tail = (kit.canMake > 0 && tableUsable) ? `（${tableWords}、丸石と棒もある）`
     : `（足りない物：${[...(tableUsable ? [] : ['作業台']), ...kit.short].join('・') || '無し'}）`;
   const head = pickaxes.groups.length ? `ツルハシ：${have}。` : `${have}。`;
+  // What is missing is wood (sticks, planks, logs): the next hand is said too, so that the spare is not left unmade until the last pickaxe breaks (12/17: 15 minutes of bare hands).
+  const woodShort = spareNow !== 'yes' && kit.short.some(entry => entry.startsWith('棒'));
+  const woodNext = woodShort ? '。次に木のそばを通る時に原木を取る' : '';
   if (pickaxes.usesLeftTotal < STONE_PICKAXE_USES) {
     lines.push(spareNow === 'yes' ? `${head}残りの合計が ${STONE_PICKAXE_USES} 回を切ったので、今、石のツルハシの予備を作る${tail}。`
-      : `${head}残りの合計が ${STONE_PICKAXE_USES} 回を切った。予備の石のツルハシはまだ作れない${tail}。`);
-  } else lines.push(spareNow === 'yes' ? `${head}予備は今作れる${tail}。` : `${head}予備はまだ作れない${tail}。`);
+      : `${head}残りの合計が ${STONE_PICKAXE_USES} 回を切った。予備の石のツルハシはまだ作れない${tail}${woodNext}。`);
+  } else lines.push(spareNow === 'yes' ? `${head}予備は今作れる${tail}。` : `${head}予備はまだ作れない${tail}${woodNext}。`);
   const detail = `原木 ${wood.logs}・板 ${wood.planks}・棒 ${wood.sticks}`;
   lines.push(`木は原木換算で ${wood.equivalent} 本ぶん（${detail}）。`);
-  return { tables, woodLogEquivalent: wood.equivalent, pickaxes: pickaxes.groups, usesLeftTotal: pickaxes.usesLeftTotal, spareNow, spareDue: due, words: lines.join('').slice(0, 240) };
+  return { tables, woodLogEquivalent: wood.equivalent, pickaxes: pickaxes.groups, usesLeftTotal: pickaxes.usesLeftTotal, spareNow, spareDue: due, words: lines.join('').slice(0, 300) };
 }
