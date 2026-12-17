@@ -2,8 +2,8 @@ import { EventEmitter } from 'node:events';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 // Any setting the client's imports read at load answers an empty value.
-const deep = (): any => new Proxy(function () {}, { get: (_t, key) => key === Symbol.toPrimitive ? () => '' : deep(), apply: () => deep() });
-vi.mock('../../src/config/env.js', () => ({ config: deep() }));
+const stub = vi.hoisted(() => { const deep = (): any => new Proxy(function () {}, { get: (_t, key) => key === Symbol.toPrimitive ? () => '' : deep(), apply: () => deep() }); return { config: deep() }; });
+vi.mock('../../src/config/env.js', () => stub);
 import { MinebotClient } from '../../src/services/minebot/client.js';
 
 /** A bot that is only an emitter: the client reads its `entity`, `player`, `quit` and the 'spawn' and 'end' events. */
