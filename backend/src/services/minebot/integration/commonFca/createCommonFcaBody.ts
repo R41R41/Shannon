@@ -46,7 +46,9 @@ export function createCommonFcaBody(bot: any, settings: { url: string; serverId:
     void loop.stop('bot_end');
     forgetLoop(settings.serverId, loop);
   };
-  bot.once('end', end);
+  // A bot that ended before this body was made never says 'end' again: a loop bound to it would poll on a dead connection for ever.
+  if ((bot as any).minebotEnded === true) { logger.warn('common FCA: the bot had already ended; the control loop is stopped at once'); end(); }
+  else bot.once('end', end);
   retirePrevious(settings.serverId, loop);
   return loop;
 }

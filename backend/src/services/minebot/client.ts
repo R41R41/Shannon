@@ -93,6 +93,9 @@ export class MinebotClient extends BaseClient {
   /** 直前の接続パラメータ（自動再接続用） */
   private lastBotData: MinebotInput | null = null;
   private autoReconnecting = false;
+  /** True from the moment an automatic re-login starts the new connection until it is judged; an end that comes in this time is kept (pendingReconnect), not dropped. */
+  private reconnectStarting = false;
+  private pendingReconnect: { kind: ReconnectKind; why: string } | null = null;
   /** How often the body goes back in by itself after the connection ended (utils/reconnectPolicy). */
   private readonly reconnectBudget = new ReconnectBudget();
   private lifecycleBusy = false;
@@ -181,7 +184,8 @@ export class MinebotClient extends BaseClient {
     installSpawnScan(connectedBot as any, { log: line => log.info(`🗺️ ${line}`) });
     connectedBot.on('spawn', () => this.reconnectBudget.noteSpawned(Date.now()));
     bindMinecraftMemory(connectedBot, memoryIdentity);
-    connectedBot.once('end', () => revokeMinecraftMemory(connectedBot));
+    // The bot's own mark that its connection is over: a body made for a bot that ended before it was made (createCommonFcaBody) must not run on it.
+    connectedBot.once('end', () => { (connectedBot as any).minebotEnded = true; revokeMinecraftMemory(connectedBot); });
     connectedBot.once('kicked', () => revokeMinecraftMemory(connectedBot));
 
     this.bot.loadPlugin(pathfinder);
@@ -463,6 +467,12 @@ export class MinebotClient extends BaseClient {
    * 間隔は広げ、窓の中の回数には上限がある（reconnectPolicy）。止められた時（stop・logout）は入り直さない。
    */
   private scheduleAutoReconnect(kind: ReconnectKind, why: string): void {
+    if (this.autoReconnecting && this.reconnectStarting && this.lastBotData && !this.explicitlyDisconnected) {
+      // The new connection ended while the re-login was still being judged: it is not a success, and it is taken up again when this one is over.
+      this.pendingReconnect = { kind, why };
+      log.warn(`🔄 再接続の最中に、新しい接続が切れました（${kind}: ${why}）。この再接続が終わったら、もう一度入り直します`);
+      return;
+    }
     if (this.autoReconnecting || !this.lastBotData) return;
     const plan = this.reconnectBudget.next(Date.now(), kind);
     if (!plan.allowed) {
@@ -491,19 +501,40 @@ export class MinebotClient extends BaseClient {
         }
         await new Promise(r => setTimeout(r, 2_000));
         if (epoch !== this.reconnectEpoch || this.explicitlyDisconnected || !this.lastBotData) return;
-        const ok = await this.startBot(this.lastBotData!);
+        this.pendingReconnect = null;
+        this.reconnectStarting = true;
+        // A start-up that came back is not a login: only a body that has joined (spawned) and is still connected is a success.
+        const started = await this.startBot(this.lastBotData!);
+        const ok = started && await this.joinedOrEnded(this.bot);
         if (ok) {
           log.info('✅ 自動再接続に成功しました');
           void logToWeb('minecraft', 'green', `Auto-reconnected after ${kind}`);
         } else {
-          log.error('❌ 自動再接続に失敗しました');
+          log.error(started ? '❌ 自動再接続に失敗しました（入室を確かめられなかった）' : '❌ 自動再接続に失敗しました');
         }
       } catch (e) {
         log.error('❌ 自動再接続エラー', e);
       } finally {
+        this.reconnectStarting = false;
         this.autoReconnecting = false;
+        const again = this.pendingReconnect as { kind: ReconnectKind; why: string } | null;
+        this.pendingReconnect = null;
+        if (again && epoch === this.reconnectEpoch && !this.explicitlyDisconnected) this.scheduleAutoReconnect(again.kind, again.why);
       }
     }, plan.delayMs);
+  }
+
+  /** True when the bot has joined (it spawned) and its connection is still up; false when it ended first or did not join within the time. */
+  private joinedOrEnded(bot: CustomBot | null, timeoutMs = 45_000): Promise<boolean> {
+    if (!bot || (bot as any).minebotEnded === true || this.connectionEnded) return Promise.resolve(false);
+    if (bot.entity && (bot as any).player?.uuid) return Promise.resolve(true);
+    return new Promise<boolean>(resolve => {
+      const done = (value: boolean) => { clearTimeout(timer); bot.removeListener('spawn', onSpawn); bot.removeListener('end', onEnd); resolve(value); };
+      const onSpawn = () => done(true);
+      const onEnd = () => done(false);
+      const timer = setTimeout(() => done(false), timeoutMs);
+      bot.once('spawn', onSpawn); bot.once('end', onEnd);
+    });
   }
 
   private async startBot(data: MinebotInput) {
@@ -574,7 +605,17 @@ export class MinebotClient extends BaseClient {
     this.lifecycleBusy = true;
     this.reconnectEpoch++;
     try {
-      if (this.bot && !await this.stopBot(this.lastBotData!)) throw Error('LIFECYCLE_BODY_CLEANUP_UNKNOWN');
+      if (this.bot && !await this.stopBot(this.lastBotData!)) {
+        // A connection that has ended holds no input: its release cannot be confirmed any more, and waiting for it would keep the home from ever being entered
+        // (the same forced clean-up as the automatic re-login). A live connection whose release is unknown still refuses.
+        if (!this.connectionEnded && (this.bot as any)?.minebotEnded !== true) throw Error('LIFECYCLE_BODY_CLEANUP_UNKNOWN');
+        log.warn('🔄 古い体の停止を確認できませんでしたが、接続は切れているので、強制的に片づけて入ります');
+        try { await this.skillAgent?.getHttpServer().stop(); } catch { /* the port may already be free */ }
+        try { this.skillAgent?.getTaskRuntime()?.forceStop(); } catch { /* ignore */ }
+        this.skillAgent = null;
+        this.bot = null;
+        this.connectionEnded = true;
+      }
       signal.throwIfAborted();
       if (!await this.startBot({ serverName, serviceCommand: 'start' } as MinebotInput)) throw Error('LIFECYCLE_LOGIN_UNKNOWN');
     } finally { this.lifecycleBusy = false; }
