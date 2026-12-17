@@ -126,6 +126,20 @@ function failureOf(result: { failureType?: string; recoverable?: boolean }): Pic
   if (!type && typeof result.recoverable !== 'boolean') return undefined;
   return { ...(type ? { failureType: type } : {}), ...(typeof result.recoverable === 'boolean' ? { recoverable: result.recoverable } : {}) };
 }
+/** A check before anything runs refused the command: no hand moved, so the receipt is a known failure that holds nothing (like an input of the wrong shape). */
+class NotRunError extends Error {
+  constructor(readonly code: string) { super(code); }
+}
+const NOT_RUN_WORDS: Record<string, { words: string; type: string }> = {
+  BODY_SKILL_NOT_ALLOWED: { words: 'その名前の手は無いか、入力が大きすぎる', type: 'invalid_input' },
+  BODY_DEADLINE: { words: '期限が過ぎていて、始められない', type: 'deadline' },
+  BODY_EVIDENCE_ARGUMENTS: { words: '入力の形が正しくない（この手は入力を取らない）', type: 'invalid_input' },
+  BODY_EVENTS_ARGUMENTS: { words: '入力の形が正しくない', type: 'invalid_input' },
+  BODY_STALE_CANDIDATE: { words: '候補の期限か世代が古い', type: 'stale' },
+  BODY_PRECONDITION: { words: '候補の前提が今は合わない', type: 'stale' },
+  BODY_CANDIDATE_NOT_SUPPORTED: { words: 'その候補は実行できない', type: 'invalid_input' },
+  BODY_COMMAND_UNSUPPORTED: { words: 'その種類の命令は実行できない', type: 'invalid_input' },
+};
 export class NativeCommonFcaBody implements CommonFcaActuator {
   private readonly catalog;
   /** What the planner is offered (the same for every task). */
@@ -379,6 +393,12 @@ export class NativeCommonFcaBody implements CommonFcaActuator {
     this.timings.set(command.id, timing);
     if (this.movesBody(command)) this.tags.set(command.id, { command: command.id, ...(command.queue?.item ? { item: command.queue.item } : {}), life: Number(command.context?.life ?? this.life.number), since: this.now() });
     try { return this.finish(command, await this.executeCommand(command, signal, timing), timing); }
+    catch (error) {
+      if (!(error instanceof NotRunError)) throw error;
+      const known = NOT_RUN_WORDS[error.code] ?? { words: '実行前の確かめで断られた', type: 'invalid_input' };
+      this.notRun(command);
+      return this.finish(command, this.receipt(command, 'failed', true, `${command.skill ?? command.kind} は${known.words}ので、何も実行していません（手は動いていない）`, undefined, { failureType: known.type, recoverable: true }), timing);
+    }
     finally {
       this.running--; this.idleSince = this.now();
       this.timings.delete(command.id); this.tags.delete(command.id); this.waits.delete(command.id); this.units.delete(command.id);
@@ -430,7 +450,7 @@ export class NativeCommonFcaBody implements CommonFcaActuator {
     const sleptBefore = sleptMs(this.bot);
     const dueBy = (): number => givenUntil + sleptMs(this.bot) - sleptBefore;
     const milliseconds = Math.min(limit, dueBy() - this.now());
-    if (!Number.isFinite(milliseconds) || milliseconds <= 0) throw Error('BODY_DEADLINE');
+    if (!Number.isFinite(milliseconds) || milliseconds <= 0) throw new NotRunError('BODY_DEADLINE');
     // r10: a read-only command that runs beside another (a probe beside an act) is no part of the goal's evidence: its start would stamp
     // the evidence with its id, and its cancel would clear the attacks the act made.
     const beside = this.running > 1 && command.kind === 'skill' && this.runnable.find(skill => skill.name === command.skill)?.readOnly === true;
@@ -439,14 +459,14 @@ export class NativeCommonFcaBody implements CommonFcaActuator {
     signal.addEventListener('abort', cancelled, { once: true });
     try {
       if (command.kind === 'skill' && command.skill === GOAL_EVIDENCE_SKILL.name) {
-        if (!command.arguments || typeof command.arguments !== 'object' || Array.isArray(command.arguments) || Object.keys(command.arguments).length) throw Error('BODY_EVIDENCE_ARGUMENTS');
+        if (!command.arguments || typeof command.arguments !== 'object' || Array.isArray(command.arguments) || Object.keys(command.arguments).length) throw new NotRunError('BODY_EVIDENCE_ARGUMENTS');
         return this.receipt(command, 'completed', true, JSON.stringify(this.goalEvidence.snapshot()));
       }
       // Continue contracts (3): the internal reader of the inventory events a receipt could not carry. It changes nothing and asks nothing of the lock.
       if (command.kind === 'skill' && command.skill === EVENTS_SKILL.name) {
         const input = command.arguments as { command?: unknown; fromSeq?: unknown; max?: unknown } | undefined;
         if (!input || typeof input.command !== 'string' || !Number.isInteger(input.fromSeq) || (input.fromSeq as number) < 0
-          || (input.max !== undefined && (!Number.isInteger(input.max) || (input.max as number) < 1))) throw Error('BODY_EVENTS_ARGUMENTS');
+          || (input.max !== undefined && (!Number.isInteger(input.max) || (input.max as number) < 1))) throw new NotRunError('BODY_EVENTS_ARGUMENTS');
         return this.receipt(command, 'completed', true, JSON.stringify(this.eventStore.page(input.command, input.fromSeq as number, input.max as number | undefined)));
       }
       let capability: string, work: () => Promise<{ success: boolean; result: string; failureType?: string; recoverable?: boolean }>;
@@ -457,6 +477,7 @@ export class NativeCommonFcaBody implements CommonFcaActuator {
         catch (error) {
           // A hand whose input has the wrong shape ran nothing: a known failure the body is not held by, and the words say which field to mend.
           if (error instanceof SkillInputError) { this.notRun(command); return this.receipt(command, 'failed', true, error.words, undefined, { failureType: 'invalid_input', recoverable: true }); }
+          if (error instanceof Error && error.message === 'BODY_SKILL_NOT_ALLOWED') throw new NotRunError('BODY_SKILL_NOT_ALLOWED');
           throw error;
         }
         // `args` is read when the skill runs: a go cut by a reflex is run again with the hands left (goResume, below).
@@ -465,20 +486,20 @@ export class NativeCommonFcaBody implements CommonFcaActuator {
         const operation = command.operation, candidate = operation.candidate;
         if (JSON.stringify(operation.context) !== JSON.stringify(command.context) || candidate.sessionId !== command.context.sessionId
           || candidate.generation !== command.context.generation || candidate.taskRevision !== command.context.taskRevision
-          || Date.parse(candidate.expiresAt) <= this.now() || Date.parse(operation.deadlineAt) <= this.now()) throw Error('BODY_STALE_CANDIDATE');
+          || Date.parse(candidate.expiresAt) <= this.now() || Date.parse(operation.deadlineAt) <= this.now()) throw new NotRunError('BODY_STALE_CANDIDATE');
         const observation = this.observe();
-        if (candidate.preconditions.some(item => observation.facts[item.key] !== item.value)) throw Error('BODY_PRECONDITION');
+        if (candidate.preconditions.some(item => observation.facts[item.key] !== item.value)) throw new NotRunError('BODY_PRECONDITION');
         // Only arguments generated by this adapter are admitted; no provider authored operation is executable.
         const current = this.candidates(observation).find(item => item.kind === candidate.kind && item.operation === candidate.operation
           && JSON.stringify(item.arguments) === JSON.stringify(candidate.arguments));
         if (!current || current.preconditions.some(required => !candidate.preconditions.some(p => p.key === required.key && p.value === required.value))
-          || candidate.kind !== 'action' || candidate.maxDurationMs > 5000) throw Error('BODY_CANDIDATE_NOT_SUPPORTED');
+          || candidate.kind !== 'action' || candidate.maxDurationMs > 5000) throw new NotRunError('BODY_CANDIDATE_NOT_SUPPORTED');
         capability = 'common-fca-reflex';
         work = async () => {
           await executePrimitive(this.bot, createMotorPort(this.bot), candidate, signal);
           return { success: true, result: 'bounded primitive finished' };
         };
-      } else throw Error('BODY_COMMAND_UNSUPPORTED');
+      } else throw new NotRunError('BODY_COMMAND_UNSUPPORTED');
       // A command is what idle work (a pickup walk) yields to, at once; then the ledger's position is taken, so only what the
       // reflexes do from here on is told with this command's result.
       // A read-only query (get-position and the like) does not need the body: it never cancels idle work.
