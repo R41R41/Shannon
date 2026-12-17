@@ -115,7 +115,7 @@ export function netherRegionWords(x: number, z: number): string {
  */
 export const BASTION_SURE = 32;
 const RUIN_BLOCKS = new Set(['obsidian', 'crying_obsidian', 'nether_portal']);
-const RUIN_REACH = 8;
+const RUIN_REACH = 4;
 export function isRuinedPortalMark(read: BlockReader, hit: { x: number; y: number; z: number }): boolean {
   for (let dx = -RUIN_REACH; dx <= RUIN_REACH; dx++) for (let dy = -RUIN_REACH; dy <= RUIN_REACH; dy++) for (let dz = -RUIN_REACH; dz <= RUIN_REACH; dz++) {
     const block = read(hit.x + dx, hit.y + dy, hit.z + dz);
@@ -277,21 +277,27 @@ export function summarizeScan(bot: ScanBody, scan: SlicedScanResult & { coverage
       if (!m) return null;
       if (m.fortress) return '要塞';
       if (m.inner) return short ? '砦' : '砦（この区画に要塞は無い）';
-      return short ? '未確認（砦の印が境に近い）' : '未確認（砦の印が境に近い。隣の区画の砦の端かもしれない）';
+      return short ? '境に砦印' : '未確認（砦の印が境に近い。隣の区画の砦の端かもしれない）';
     };
-    const others = [...marks.keys()].filter(key => key !== here).map(key => { const [rx, rz] = key.split(',').map(Number); return `${netherRegionWords(rx * NETHER_REGION_BLOCKS, rz * NETHER_REGION_BLOCKS)} は${answerOf(key, false)}`; });
-    if (marks.get(here) && !marks.get(here)!.fortress && !marks.get(here)!.inner) facts.push('砦の印が区画の境に近い。隣の区画の砦の端かもしれないので、この区画はまだ分からない');
-    rows.push({ order: 4, line: `ネザーの区画（432m 四方に要塞か砦のどちらか 1 つ）: 今の区画 ${netherRegionWords(centre.x, centre.z)} は${answerOf(here, false) ?? '未確認'}${others.length ? `。${others.join('。')}` : ''}` });
-    // The eight regions round this one, the nearest first, each with its answer and the way and distance to its nearest edge (the head need not work them out from ranges).
+    const current = marks.get(here);
+    // The sentence that says why the answer is open goes first among the facts (the text is cut at 300 characters).
+    if (current && !current.fortress && !current.inner) facts.unshift('砦の印が区画の境に近い。隣の区画の砦の端かもしれないので、この区画はまだ分からない');
+    // The head takes 9 rows of 120 characters (8 right after a portal): the region rows go first in the order and each is kept within 120 characters, the answers that are
+    // known (a fortress, a bastion) before the open ones, the nearest first.
+    const LINE_MAX = 120;
     const neighbours = Object.entries(REGION_NAMES).map(([offset, name]) => {
       const [ox, oz] = offset.split(',').map(Number); const rx = hx + ox, rz = hz + oz;
       const px = Math.min(Math.max(centre.x, rx * NETHER_REGION_BLOCKS), rx * NETHER_REGION_BLOCKS + NETHER_REGION_BLOCKS - 1);
       const pz = Math.min(Math.max(centre.z, rz * NETHER_REGION_BLOCKS), rz * NETHER_REGION_BLOCKS + NETHER_REGION_BLOCKS - 1);
       const across = Math.hypot(px - centre.x, pz - centre.z);
-      return { across, text: `${name}の区画：${answerOf(`${rx},${rz}`, true) ?? '未確認'}・${across < 0.75 ? 'すぐ隣' : `${compassDirection(centre, { x: px, z: pz })} ${Math.round(across)}m`}` };
-    }).sort((a, b) => a.across - b.across);
-    rows.push({ order: 4, line: `ネザーの隣の区画（近い順 1〜4）: ${neighbours.slice(0, 4).map(n => n.text).join('、')}` });
-    rows.push({ order: 4, line: `ネザーの隣の区画（近い順 5〜8）: ${neighbours.slice(4).map(n => n.text).join('、')}` });
+      const known = marks.get(`${rx},${rz}`)?.fortress || marks.get(`${rx},${rz}`)?.inner ? 0 : 1;
+      return { across, known, text: `${name} ${answerOf(`${rx},${rz}`, true) ?? '未確認'} ${Math.round(across)}m` };
+    }).sort((x, y) => x.known - y.known || x.across - y.across);
+    const fit = (head: string, parts: string[], glue: string, lead = '') => { let line = head; for (const part of parts) { const next = `${line}${line === head ? lead : glue}${part}`; if (next.length > LINE_MAX) break; line = next; } return line; };
+    const farKnown = [...marks.keys()].filter(key => { if (key === here) return false; const [rx, rz] = key.split(',').map(Number); return Math.abs(rx - hx) > 1 || Math.abs(rz - hz) > 1; })
+      .map(key => { const [rx, rz] = key.split(',').map(Number); return `${netherRegionWords(rx * NETHER_REGION_BLOCKS, rz * NETHER_REGION_BLOCKS)} は${answerOf(key, true)}`; });
+    rows.push({ order: -2, line: fit(`ネザーの区画（432m 四方に要塞か砦のどちらか 1 つ）: 今の区画 ${netherRegionWords(centre.x, centre.z)} は${answerOf(here, false) ?? '未確認'}`, farKnown, '。ほか ', '。ほか ') });
+    rows.push({ order: -1, line: fit('ネザーの隣の区画（近い順）: ', neighbours.map(n => n.text), '、') });
   }
   const lines = rows.sort((a, b) => a.order - b.order).slice(0, MAX_ROWS).map(entry => entry.line);
   // S8 (2026-11-05): a scan of a view not yet loaded (the login's scan read 25-39% of it) says how much it read, and never that a thing is not in the area.

@@ -57,7 +57,7 @@ describe('the pickaxes and the spare (the 18:00 iron pickaxe: no table, two plan
     expect(fine.spareNow).toBe('yes');
     expect(fine.words).toContain('ツルハシ：石 2 本（あと 262 回）、鉄 1 本（あと 17 回）');
     expect(fine.words).toContain('予備は今作れる（作業台を 1 つ持っている');
-    expect(fine.words.length).toBeLessThanOrEqual(240);
+    expect(fine.words.length).toBeLessThanOrEqual(300);
     expect(fine.tables).toBe(1);
     const low = stockFacts([{ ...item('iron_pickaxe', 233), count: 1 }, ...kit]);
     expect(low.usesLeftTotal).toBe(17);

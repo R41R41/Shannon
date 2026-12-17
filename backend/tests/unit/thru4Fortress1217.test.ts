@@ -46,6 +46,7 @@ describe('a bastion mark near the region edge is not a firm answer', () => {
     // Region 0,0 spans 0..431; a mark 30 m from the west edge could be the end of the next region\'s bastion.
     const summary = summarizeScan(nether, scanOf({ bastion: { count: 40, hits: [hit(30, 200, BRICK), hit(35, 210, BRICK)] } }), centre, open as any, reads as any);
     expect(regionRow(summary)).toMatch(/今の区画 .* は未確認（砦の印が境に近い/u);
+    expect(regionRow(summary).length).toBeLessThanOrEqual(120);
     expect(regionRow(summary)).not.toMatch(/この区画に要塞は無い/u);
     expect(summary.text).toContain('隣の区画の砦の端かもしれないので、この区画はまだ分からない');
   });
@@ -58,26 +59,47 @@ describe('a bastion mark near the region edge is not a firm answer', () => {
 
 describe('the eight regions round the body', () => {
   const open = () => null;
-  it('lists them nearest first, with the answer and the way and distance to the nearest edge', () => {
-    // Body near the north-west corner of region 0,0: the nearest neighbours are north, west and north-west.
+  it('lists them in one short row: the known ones first, then the nearest, each with its answer and the distance to its nearest edge', () => {
+    // Body near the north-west corner of region 0,0: the nearest neighbours are west, north and north-west.
     const here = { x: 40, y: 70, z: 50 };
     const summary = summarizeScan(nether, scanOf({ fortress: { count: 20, hits: [hit(-200, 200, 'nether_bricks', here)] } }), here, open as any, reads as any);
-    const first = summary.rows.find((line: string) => line.startsWith('ネザーの隣の区画（近い順 1〜4）'))!;
-    const second = summary.rows.find((line: string) => line.startsWith('ネザーの隣の区画（近い順 5〜8）'))!;
-    expect(first.split('、')).toHaveLength(4);
-    expect(second.split('、')).toHaveLength(4);
-    expect(first).toContain('北の区画：未確認・北 51m');
-    expect(first).toContain('西の区画：要塞・西 41m');
-    expect(first).toMatch(/北西の区画：未確認・北西 6\dm/u);
-    expect(first.indexOf('西の区画')).toBeLessThan(first.indexOf('北の区画'));
-    expect(first.length).toBeLessThanOrEqual(120);
-    expect(second.length).toBeLessThanOrEqual(120);
-    const rest = `${first}${second}`;
-    for (const name of ['北東', '東', '南東', '南', '南西']) expect(rest).toContain(`${name}の区画`);
+    const row = summary.rows.find((line: string) => line.startsWith('ネザーの隣の区画'))!;
+    expect(row.length).toBeLessThanOrEqual(120);
+    const items = row.replace('ネザーの隣の区画（近い順）: ', '').split('、');
+    expect(items).toHaveLength(8);
+    expect(items[0]).toBe('西 要塞 41m'); // known first, though the north is as near
+    expect(items[1]).toBe('北 未確認 51m');
+    expect(items[2]).toMatch(/^北西 未確認 6\dm$/u);
+    for (const name of ['北東', '東', '南東', '南', '南西']) expect(row).toContain(`${name} 未確認`);
   });
   it('the Overworld has none', () => {
     const summary = summarizeScan({ game: { dimension: 'overworld' } } as any, scanOf({}), centre, open as any, reads as any);
     expect(summary.rows.some((line: string) => line.includes('隣の区画'))).toBe(false);
+  });
+});
+
+describe('what the head takes of a Nether scan (9 rows of 120 characters, 8 after a portal)', () => {
+  const open = () => null;
+  it('the region rows are among the first 8 rows even with the most rows a Nether scan makes, and no row is over 120 characters', () => {
+    const here = { x: 40, y: 70, z: 50 };
+    const pool = (n: number) => ({ x: 60 + n, y: 40, z: 60 + n, name: 'lava', distance: 30 + n });
+    const found = {
+      'log:crimson': { count: 5, hits: [hit(50, 55, 'crimson_stem', here)] }, 'log:warped': { count: 5, hits: [hit(55, 55, 'warped_stem', here)] },
+      lava: { count: 40, hits: [pool(0), pool(40), pool(80), pool(120)] },
+      fortress: { count: 30, hits: [hit(300, 300, 'nether_bricks', here)] },
+      bastion: { count: 90, hits: [hit(250, 20, BRICK, here), hit(30, 200, BRICK, here)] },
+      spawner: { count: 2, hits: [hit(70, 70, 'spawner', here)] }, nether_portal: { count: 6, hits: [hit(45, 45, 'nether_portal', here)] },
+    } as any;
+    const summary = summarizeScan(nether, scanOf(found), here, open as any, reads as any);
+    const first8 = summary.rows.slice(0, 8);
+    expect(first8.some((line: string) => line.startsWith('ネザーの区画'))).toBe(true);
+    expect(first8.some((line: string) => line.startsWith('ネザーの隣の区画'))).toBe(true);
+    expect(summary.rows[0].startsWith('ネザーの区画')).toBe(true);
+    for (const line of summary.rows.filter((l: string) => l.startsWith('ネザーの'))) expect(line.length).toBeLessThanOrEqual(120);
+    // The sentence that says the answer is open is among the first facts of the text.
+    const edge = summarizeScan(nether, scanOf({ bastion: { count: 90, hits: [hit(30, 200, BRICK, here), hit(35, 210, BRICK, here)] } }), here, open as any, reads as any);
+    expect(edge.text.indexOf('まだ分からない')).toBeGreaterThan(-1);
+    expect(edge.text.indexOf('まだ分からない')).toBeLessThan(100);
   });
 });
 

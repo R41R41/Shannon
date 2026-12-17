@@ -44,7 +44,8 @@ describe('the Nether regions', () => {
     }, { coverage: 1 }), { x: 15, y: 110, z: 12 }, () => null, reads);
     const row = seen.rows.find(line => line.startsWith('ネザーの区画'))!;
     expect(row).toMatch(/今の区画 x 0〜431・z 0〜431 は要塞/u);
-    expect(row).toMatch(/x -432〜-1・z 0〜431 は砦（この区画に要塞は無い）/u);
+    // The regions round the body are in a row of their own (nearest first, the known ones before the open ones).
+    expect(seen.rows.find(line => line.startsWith('ネザーの隣の区画'))).toMatch(/西 砦 /u);
     const none = summarizeScan(nether, scanOf({}, { coverage: 1 }), { x: 15, y: 110, z: 12 }, () => null, reads);
     expect(none.rows.find(line => line.startsWith('ネザーの区画'))).toMatch(/は未確認$/u);
     const overworld = summarizeScan({ game: { dimension: 'overworld' } } as any, scanOf({}, { coverage: 1 }), { x: 0, y: 64, z: 0 }, () => null, reads);

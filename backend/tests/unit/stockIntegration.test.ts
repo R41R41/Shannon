@@ -90,7 +90,7 @@ describe('a make sent before the furnace is done waits for it (16 of the 20 fail
     const out = await make(stepContext(g.bot, undefined, 40), { item: 'iron_pickaxe' });
     expect(out.ok, out.text).toBe(true);
     expect(g.countOf('iron_pickaxe')).toBe(1);
-    // 12/16: the line was cut short to stay inside 240 characters (e093b9ed); it says what it took and how long it waited.
+    // 12/16: the line was cut short to stay inside 240 characters (e093b9ed; the stock words may now be 300); it says what it took and how long it waited.
     expect(out.text).toContain('iron_ingot×3 を取った');
     expect(out.text).toMatch(/（[\d.]+ 秒待った）/);
     expect(Date.now() - t0).toBeGreaterThan(1500);
