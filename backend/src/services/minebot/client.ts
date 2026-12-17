@@ -505,7 +505,14 @@ export class MinebotClient extends BaseClient {
         this.reconnectStarting = true;
         // A start-up that came back is not a login: only a body that has joined (spawned) and is still connected is a success.
         const started = await this.startBot(this.lastBotData!);
-        const ok = started && await this.joinedOrEnded(this.bot);
+        const joined = started ? await this.joinedOrEnded(this.bot) : 'ended';
+        const ok = joined === 'joined';
+        if (joined === 'timeout') {
+          // Neither a spawn nor an end in the time: the connection is left half open, and a login could not start on it (LIFECYCLE_BODY_BUSY for ever).
+          // It is closed (the end that follows is the client's own quit, which re-logs nobody), and one more try is booked here.
+          this.pendingReconnect ??= { kind: 'connection_lost', why: 'join_timeout' };
+          try { this.bot?.quit(); } catch { /* the connection may be gone already */ }
+        }
         if (ok) {
           log.info('✅ 自動再接続に成功しました');
           void logToWeb('minecraft', 'green', `Auto-reconnected after ${kind}`);
@@ -524,15 +531,15 @@ export class MinebotClient extends BaseClient {
     }, plan.delayMs);
   }
 
-  /** True when the bot has joined (it spawned) and its connection is still up; false when it ended first or did not join within the time. */
-  private joinedOrEnded(bot: CustomBot | null, timeoutMs = 45_000): Promise<boolean> {
-    if (!bot || (bot as any).minebotEnded === true || this.connectionEnded) return Promise.resolve(false);
-    if (bot.entity && (bot as any).player?.uuid) return Promise.resolve(true);
-    return new Promise<boolean>(resolve => {
-      const done = (value: boolean) => { clearTimeout(timer); bot.removeListener('spawn', onSpawn); bot.removeListener('end', onEnd); resolve(value); };
-      const onSpawn = () => done(true);
-      const onEnd = () => done(false);
-      const timer = setTimeout(() => done(false), timeoutMs);
+  /** 'joined' when the bot has joined (it spawned) and its connection is still up; 'ended' when it ended first; 'timeout' when neither came in the time. */
+  private joinedOrEnded(bot: CustomBot | null, timeoutMs = 45_000): Promise<'joined' | 'ended' | 'timeout'> {
+    if (!bot || (bot as any).minebotEnded === true || this.connectionEnded) return Promise.resolve('ended');
+    if (bot.entity && (bot as any).player?.uuid) return Promise.resolve('joined');
+    return new Promise<'joined' | 'ended' | 'timeout'>(resolve => {
+      const done = (value: 'joined' | 'ended' | 'timeout') => { clearTimeout(timer); bot.removeListener('spawn', onSpawn); bot.removeListener('end', onEnd); resolve(value); };
+      const onSpawn = () => done('joined');
+      const onEnd = () => done('ended');
+      const timer = setTimeout(() => done('timeout'), timeoutMs);
       bot.once('spawn', onSpawn); bot.once('end', onEnd);
     });
   }
