@@ -9,6 +9,7 @@ import { noteSelfDropped } from '../selfDropped.js';
 import { chooseCap, closeDropPit, openDropPit, pitLookPoint, PIT_DEPTH, settleNewItems, walkClear, watchNewItems, type OpenedPit } from './dropPit.js';
 import { lavaToThrowInto } from '../dumpPit.js';
 import { isThrowable } from '../inventoryTidy.js';
+import { getItemCustomName, itemMatchesCustomName, needsSlotPrecision, queryPredicate, tossFromSlot } from '../itemDisplayName.js';
 
 /** The small parts of act (design mb-llm-centric 2.3): look, jump, sneak, equip, eat, drop. Each does what it says and reads back what came of it. */
 
@@ -81,10 +82,12 @@ function wearOf(item: any): { left: number; max: number } | null {
 const wearText = (item: any): string => { const wear = wearOf(item); return wear ? `耐久 ${wear.left}/${wear.max}` : ''; };
 const wearWords = (item: any): string => { const text = wearText(item); return text ? `（${text}）` : ''; };
 /** The pack's copy of `name` with the most durability left (the first on a tie), leaving out the stack in `exceptSlot` (the held one, which the pack also lists). */
-function mostLeftOf(bot: any, name: string, exceptSlot?: number): any {
+function mostLeftOf(bot: any, name: string, exceptSlot?: number, sameNameAs?: unknown): any {
   let best: any = null;
   for (const item of bot.inventory?.items?.() ?? []) {
     if (item.name !== name || (exceptSlot !== undefined && item.slot === exceptSlot)) continue;
+    // A swap is for a piece of the same making: a named one is not put in the place of a plain one (or the other way round).
+    if (sameNameAs !== undefined && getItemCustomName(item) !== getItemCustomName(sameNameAs)) continue;
     if (!best || (wearOf(item)?.left ?? 0) > (wearOf(best)?.left ?? 0)) best = item;
   }
   return best;
@@ -101,7 +104,12 @@ export function worthSwapping(now: any, spare: any): boolean {
 }
 export async function equip(ctx: StepContext, args: { item: string; slot?: string }): Promise<StepOutcome> {
   const bot = ctx.bot;
-  const slot = SLOTS[args.slot ?? armourSlotOf(args.item) ?? 'hand'];
+  // `args.item` is an id or a custom name. Asked by a custom name, the thing is that very stack (and its id is what decides the slot); asked by an id, a plain one comes first.
+  const chosen = findItem(bot, args.item);
+  const byName = !!chosen && getItemCustomName(chosen) != null && itemMatchesCustomName(chosen, args.item);
+  const id: string = chosen?.name ?? args.item;
+  const sameThing = (there: any): boolean => !!there && (byName ? there.name === id && itemMatchesCustomName(there, args.item) : there.name === args.item);
+  const slot = SLOTS[args.slot ?? armourSlotOf(id) ?? 'hand'];
   if (!slot) return stopped(bot, 'invalid_input', `slot は ${Object.keys(SLOTS).join('・')} のどれか`);
   // Continue contracts (1): the item is already where it was to be put (in the hand, or in the armour or off-hand slot asked): the aim held when the hand began.
   // This is asked before the pack is searched: a piece that is worn is not in the pack (the auto-wear habit puts a piece on within a second of its being picked up,
@@ -109,14 +117,16 @@ export async function equip(ctx: StepContext, args: { item: string; slot?: strin
   // w1109r: unless the pack holds one of the same name with clearly more durability left; then that one is put in its place.
   const nowThere = slot === 'hand' ? bot.heldItem : bot.inventory?.slots?.[EQUIP_SLOT_INDEX[slot] ?? -1];
   const placed = slot === 'hand' ? '手に持っている' : ` ${slot} に着けている`;
-  const spare = nowThere?.name === args.item ? mostLeftOf(bot, args.item, slot === 'hand' ? nowThere?.slot : undefined) : null;
-  if (nowThere?.name === args.item && !(spare && worthSwapping(nowThere, spare))) return { ok: true, goal: 'already', code: 'already_equipped', text: `${args.item} は既に${placed}${wearWords(nowThere)}（既に済）` };
+  const spare = !byName && nowThere?.name === args.item ? mostLeftOf(bot, args.item, slot === 'hand' ? nowThere?.slot : undefined, nowThere) : null;
+  // Asked by its id while a named one of that id is in hand and a plain one lies in the pack: the plain one is wanted, so the named one in hand is not "already".
+  const oddOneIn = !byName && !!nowThere && nowThere.name === args.item && getItemCustomName(nowThere) != null && !!chosen && getItemCustomName(chosen) == null;
+  if (sameThing(nowThere) && !oddOneIn && !(spare && worthSwapping(nowThere, spare))) return { ok: true, goal: 'already', code: 'already_equipped', text: `${args.item} は既に${placed}${wearWords(nowThere)}（既に済）` };
   // The result says the wear after the words it always had ("X を手に持った" stays whole for whoever reads it).
   const after = (now: any): string => { const parts = [wearText(now), spare ? `${wearText(nowThere)} から持ち替え` : ''].filter(Boolean); return parts.length ? `（${parts.join('、')}）` : ''; };
-  const item = spare ?? findItem(bot, args.item);
+  const item = spare ?? chosen;
   if (!item) return stopped(bot, 'missing_item', `${args.item} を持っていない`);
   // A swap for a piece of the same name reads back by its wear (the name was there before).
-  const isIt = (there: any): boolean => there?.name === args.item && (!spare || Number(there.durabilityUsed ?? 0) === Number(item.durabilityUsed ?? 0));
+  const isIt = (there: any): boolean => (oddOneIn ? there?.name === args.item && getItemCustomName(there) == null : sameThing(there)) && (!spare || Number(there.durabilityUsed ?? 0) === Number(item.durabilityUsed ?? 0));
   if (slot === 'hand') {
     const held = await guard(ctx, equipToHandVerified(bot, item), 5000);
     if (held?.value.held && spare && !(await waitUntil(ctx, () => isIt(bot.heldItem), 1500, 50))) {
@@ -256,9 +266,16 @@ async function clearCursor(ctx: StepContext, bot: any): Promise<void> {
  * the click outside the window threw wherever, and 53-106 of the thrown items lay outside the hole). A part of a stack is thrown with bot.toss, as before. A body with no
  * clickWindow (a stand-in) throws with toss and tossStack.
  */
-async function tossWorstFirst(ctx: StepContext, bot: any, name: string, count: number): Promise<void> {
+async function tossWorstFirst(ctx: StepContext, bot: any, asked: (item: any) => boolean, count: number): Promise<void> {
   if (typeof bot.clickWindow === 'function') { await closeOpenWindow(ctx, bot); await clearCursor(ctx, bot); }
-  const entries = (bot.inventory?.items?.() ?? []).filter((item: any) => item.name === name);
+  const pack: any[] = bot.inventory?.items?.() ?? [];
+  const entries = pack.filter(asked);
+  // A kind that a named thing of the same id shares (or a thing asked for by its name): the part-stack throws go by slot, not by kind (bot.toss(type) takes whichever stack it finds first).
+  const bySlot = needsSlotPrecision(entries, pack);
+  const tossPart = async (remaining: number) => {
+    if (!bySlot) { await bot.toss(entries[0].type, null, remaining); return; }
+    for (const item of entries) { if (remaining <= 0) break; const n = Math.min(remaining, item.count); await tossFromSlot(bot, item, n); remaining -= n; }
+  };
   const left = (item: any) => item.maxDurability > 0 ? item.maxDurability - (item.durabilityUsed ?? 0) : Infinity;
   if (typeof bot.clickWindow === 'function' && entries.every((item: any) => typeof item.slot === 'number')) {
     await wait(ctx, 100);
@@ -270,14 +287,14 @@ async function tossWorstFirst(ctx: StepContext, bot: any, name: string, count: n
       remaining -= stack;
       if (remaining <= 0) return;
     }
-    if (remaining > 0) await bot.toss(entries[0].type, null, remaining);
+    if (remaining > 0) await tossPart(remaining);
     return;
   }
   if (typeof bot.tossStack === 'function' && entries.length > count && entries.every((item: any) => item.count === 1)) {
     for (const item of [...entries].sort((x: any, y: any) => (left(x) === left(y) ? 0 : left(x) < left(y) ? -1 : 1)).slice(0, count)) await bot.tossStack(item);
     return;
   }
-  await bot.toss(entries[0].type, null, count);
+  await tossPart(count);
 }
 
 /**
@@ -310,18 +327,25 @@ async function dropCore(ctx: StepContext, args: DropArgs, stray: StrayThrown): P
   // What is thrown, kind by kind: how many are held, how many are asked, how many go (the last pickaxe of a kind stays).
   const kept: string[] = [];
   const done: string[] = [];
-  const plan: Array<{ item: string; have: number; wanted: number; count: number; keepOne: boolean }> = [];
+  const plan: Array<{ item: string; id: string; asked: (item: any) => boolean; have: number; wanted: number; count: number; keepOne: boolean }> = [];
+  const packNow: any[] = bot.inventory?.items?.() ?? [];
+  /** How many of what an entry asks for the pack holds now (one rule for the whole throw, so a plain stack thrown away does not move the count over to a named one). */
+  const heldOf = (entry: { asked: (item: any) => boolean }) => ((bot.inventory?.items?.() ?? []) as any[]).filter(entry.asked).reduce((sum, item) => sum + Number(item.count), 0);
   const rawKept: string[] = [];
   for (const want of args.items) {
-    const have = inventoryCount(bot, want.item);
+    const asked = queryPredicate(packNow, want.item);
+    const picked = packNow.filter(asked);
+    const have = picked.reduce((sum, item) => sum + Number(item.count), 0);
+    // What the words ask for, as an id (a thing asked for by its custom name is still of its id: the raw-ore and last-pickaxe rules go by that).
+    const id = String(picked[0]?.name ?? want.item);
     if (!have) { done.push(`${want.item} を持っていない`); continue; }
-    if (RAW_ORE.test(want.item) && !args.allowRaw) { rawKept.push(`${want.item}×${have}`); continue; }
+    if (RAW_ORE.test(id) && !args.allowRaw) { rawKept.push(`${want.item}×${have}`); continue; }
     const wanted = Math.max(1, Math.round(want.count ?? have));
-    const keepOne = KEEP_LAST.test(want.item);
+    const keepOne = KEEP_LAST.test(id);
     const count = Math.min(have - (keepOne ? 1 : 0), wanted);
     if (keepOne && count < wanted) kept.push(`${want.item} の最後の 1 本は投げない（ツルハシは種類ごとに 1 本残す。今の 1 本が壊れた時の予備で、無いと素手で掘ることになる。空きが要るなら丸石・土・砂利など別の物を投げる）`);
     if (count <= 0) continue;
-    plan.push({ item: want.item, have, wanted, count, keepOne });
+    plan.push({ item: want.item, id, asked, have, wanted, count, keepOne });
   }
   if (rawKept.length) kept.push(`${rawKept.join('・')} は投げない（焼ける原石は tidy か smelt で焼く。鉄は防具・盾・バケツに要る）`);
   // With no creature or cell asked for, the things go into a hole beside the body, two cells deep, covered after (a throw level cannot promise a distance: run 7's 33 of 36 landed within 3 m).
@@ -374,22 +398,22 @@ async function dropCore(ctx: StepContext, args: DropArgs, stray: StrayThrown): P
   const wentBy = new Map<string, number>();
   const packAtStart = new Map<string, number>();
   for (const held of (bot.inventory?.items?.() ?? []) as any[]) packAtStart.set(String(held.name), (packAtStart.get(String(held.name)) ?? 0) + Number(held.count));
-  const planned = new Set(plan.map(entry => entry.item));
+  const planned = new Set(plan.flatMap(entry => [entry.item, entry.id]));
   /** What left the pack beyond the plan (a kind not asked for whose count went down). */
-  const unaskedLost = () => [...packAtStart].filter(([name]) => !planned.has(name)).map(([name, n]) => ({ item: name, n: n - inventoryCount(bot, name) })).filter(entry => entry.n > 0);
+  const unaskedLost = () => [...packAtStart].filter(([name]) => !planned.has(name)).map(([name, n]) => ({ item: name, n: n - ((bot.inventory?.items?.() ?? []) as any[]).filter(held => held.name === name).reduce((sum, held) => sum + Number(held.count), 0) })).filter(entry => entry.n > 0);
   for (const entry of plan) {
     asked += entry.keepOne ? entry.count : entry.wanted;
     if (entry.count > 0) {
-      try { await guard(ctx, Promise.resolve(tossWorstFirst(ctx, bot, entry.item, entry.count)), 4000); }
+      try { await guard(ctx, Promise.resolve(tossWorstFirst(ctx, bot, entry.asked, entry.count)), 4000); }
       catch (error) { if (error instanceof StepStopped || /Action interrupted/u.test(String((error as Error)?.message))) throw error; }
       await wait(ctx, 80);
       watch.read();
     }
-    const went = Math.max(0, entry.have - inventoryCount(bot, entry.item));
+    const went = Math.max(0, entry.have - heldOf(entry));
     thrown += went;
     wentBy.set(entry.item, went);
     if (went > 0) thrownKinds.push(entry.item);
-    done.push(`${entry.item}×${went} を投げた（残り${inventoryCount(bot, entry.item)}）`);
+    done.push(`${entry.item}×${went} を投げた（残り${heldOf(entry)}）`);
     // A kind that was not asked for left the pack: the click hit another slot. No more is thrown; the stray stacks are taken up before the hole is closed.
     if (unaskedLost().length) break;
   }
@@ -404,7 +428,7 @@ async function dropCore(ctx: StepContext, args: DropArgs, stray: StrayThrown): P
   if (kept.length && !done.length) return stopped(bot, rawKept.length && !plan.length ? 'raw_kept' : 'last_pickaxe_kept', kept.join('。'));
   const progress = () => ({ unit: 'item' as const, done: thrown, left: Math.max(0, asked - thrown) });
   /** What the body took up again of what it threw (a stack read at its own feet is picked up by standing there): the items now held beyond what was left after the throw. */
-  const returned = () => plan.map(entry => ({ item: entry.item, n: Math.max(0, inventoryCount(bot, entry.item) - (entry.have - (wentBy.get(entry.item) ?? 0))) })).filter(entry => entry.n > 0);
+  const returned = () => plan.map(entry => ({ item: entry.item, n: Math.max(0, heldOf(entry) - (entry.have - (wentBy.get(entry.item) ?? 0))) })).filter(entry => entry.n > 0);
   const takeBack = (back: Array<{ item: string; n: number }>) => { for (const entry of back) { wentBy.set(entry.item, Math.max(0, (wentBy.get(entry.item) ?? 0) - entry.n)); thrown = Math.max(0, thrown - entry.n); } };
   const backWords = (back: Array<{ item: string; n: number }>) => `${back.reduce((sum, entry) => sum + entry.n, 0)} 個を拾い直した（${back.map(entry => `${entry.item}×${entry.n}`).join('・')}）`;
   const keptWords = () => kept.length ? `。${kept.join('。')}` : '';
@@ -473,7 +497,7 @@ async function dropCore(ctx: StepContext, args: DropArgs, stray: StrayThrown): P
         const again = tossWay(bot, here);
         try { await guard(ctx, Promise.resolve(bot.lookAt(new Vec3(here.x + 0.5 + again.dx * 8, bot.entity.position.y + 1.62, here.z + 0.5 + again.dz * 8), true)), 1000); } catch (error) { if (error instanceof StepStopped) throw error; }
         for (const entry of back) {
-          try { await guard(ctx, Promise.resolve(tossWorstFirst(ctx, bot, entry.item, Math.min(entry.n, inventoryCount(bot, entry.item)))), 4000); }
+          try { await guard(ctx, Promise.resolve(tossWorstFirst(ctx, bot, plan.find(candidate => candidate.item === entry.item)!.asked, Math.min(entry.n, heldOf(plan.find(candidate => candidate.item === entry.item)!)))), 4000); }
           catch (error) { if (error instanceof StepStopped || /Action interrupted/u.test(String((error as Error)?.message))) throw error; }
         }
         await wait(ctx, 800);
@@ -483,7 +507,7 @@ async function dropCore(ctx: StepContext, args: DropArgs, stray: StrayThrown): P
         stayedNear = !away.clear;
         if (away.words) where += `。再び投げて${away.words}`;
         for (const entry of plan) {
-          const now = Math.max(0, entry.have - inventoryCount(bot, entry.item));
+          const now = Math.max(0, entry.have - heldOf(entry));
           thrown += Math.max(0, now - (wentBy.get(entry.item) ?? 0));
           wentBy.set(entry.item, now);
         }

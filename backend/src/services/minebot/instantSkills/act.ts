@@ -81,7 +81,8 @@ export { stepLabel };
  */
 const Pos = z.object({ x: z.number().optional(), y: z.number().optional(), z: z.number().optional(),
   front: z.number().optional(), right: z.number().optional(), up: z.number().optional() }).strict();
-const ItemCount = z.object({ item: z.string(), count: z.number().optional() }).strict();
+const ITEM_NAME_NOTE = '物は ID 名か、カスタム名（観測の「」の中の名前）で指定できる（見た目が同じ別の物と区別するため）。完全一致で、ID 名で頼むと名前の無い普通の物を先に選ぶ';
+const ItemCount = z.object({ item: z.string().describe(ITEM_NAME_NOTE), count: z.number().optional() }).strict();
 export const HAND_KINDS = ['walk', 'go', 'dig', 'place', 'pillarUp', 'use', 'look', 'jump', 'sneak', 'equip', 'craft', 'furnace', 'chest',
   'attack', 'shoot', 'eat', 'drop', 'pickup', 'wait', 'obsidian', 'portal', 'fight', 'mine', 'make', 'smelt', 'vertical', 'fill', 'bed_burst', 'bed_reserve', 'break_spawner', 'sleep', 'hunt', 'tidy'] as const;
 const Face = z.enum(['up', 'down', 'north', 'south', 'east', 'west']);
@@ -97,7 +98,7 @@ const Hand = z.object({
     stand: z.object({ x: z.number().finite(), y: z.number().finite(), z: z.number().finite() }).strict(),
     at: z.array(z.object({ x: z.number().finite(), y: z.number().finite(), z: z.number().finite() }).strict()).min(1).max(8),
   }).strict()).min(1).max(12).optional().describe('fill: 各組の立つ足のマス stand と、そこから順に置く at（絶対座標）'),
-  item: z.string().optional(),
+  item: z.string().optional().describe(ITEM_NAME_NOTE),
   count: z.number().optional(),
   items: z.array(ItemCount).max(16).optional(),
   keep: z.array(z.object({ item: z.string(), count: z.number() }).strict()).max(16).optional().describe('tidy: 残す量（物と数）。既定の一覧を上書き'),

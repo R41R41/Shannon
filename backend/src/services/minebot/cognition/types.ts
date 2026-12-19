@@ -90,6 +90,10 @@ export interface WorldInventoryStack {
   durability?: { left: number; max: number };
   /** For a potion (or an arrow tipped with one): what it is a potion of, by the game's name (`fire_resistance`, `water`). */
   contents?: string;
+  /** The custom name the stack carries (`custom_name`, else `item_name`, a book's title), beside `name`, which stays the id. Absent when it has none. */
+  customName?: string;
+  /** The first line of its lore. Absent when it has none. */
+  lore?: string;
 }
 
 /**
@@ -145,6 +149,9 @@ export interface NearbyEntityObservation {
   /** A live body, item entities: the kind and the stack's count (absent while the entity's data has not arrived). */
   itemName?: string;
   itemCount?: number;
+  /** A live body, item entities: the stack's custom name and the first line of its lore (`itemName` stays the id). Absent when it has none. */
+  customName?: string;
+  lore?: string;
   /** A live body, item entities: true when drop-item threw it itself (recorded for 290 s; only the kinds the tidy may throw). Absent = not known to be ours. */
   droppedByMe?: true;
   /** Creepers only: true while its fuse is lit or swelling (entity metadata). */

@@ -4,6 +4,7 @@ import { feetCell, isOpenBlock, relativeCell, relativeWords, type Cell, type Fac
 import { BLOCK_REACH } from '../blockReach.js';
 import type { GoalOutcome, InventoryEvent, Progress } from '../../integration/commonFca/continueContract.js';
 import type { EyeReport } from '../huntEyeFlight.js';
+import { queryPredicate } from '../itemDisplayName.js';
 
 /**
  * What every part of `act` shares (design mb-llm-centric 2.3, 4: utils/primitives). A part does what its arguments say and nothing
@@ -190,11 +191,20 @@ export async function waitUntil(ctx: Pick<StepContext, 'stop' | 'bot'>, predicat
 
 /** Netherrack held at most this many before more of it is dug only where the way needs it, and is not walked to for (round 9: it filled the pack). */
 export const NETHERRACK_PACK_CAP = 64;
+/**
+ * The pack's items that `name` asks for: an id, or a custom name (exact, case ignored). A custom name picks only the things so named; an id picks the
+ * plain ones first (a thing of the same id that a pack has a name for is not handed over for it), else every one of that id.
+ */
+export function itemsAsked(bot: any, name: string): any[] {
+  const all: any[] = bot.inventory?.items?.() ?? [];
+  const asked = queryPredicate(all, name);
+  return all.filter(asked);
+}
 export function inventoryCount(bot: any, name: string): number {
-  return (bot.inventory?.items?.() ?? []).filter((item: any) => item.name === name).reduce((sum: number, item: any) => sum + item.count, 0);
+  return itemsAsked(bot, name).reduce((sum: number, item: any) => sum + item.count, 0);
 }
 export function findItem(bot: any, name: string): any {
-  return (bot.inventory?.items?.() ?? []).find((item: any) => item.name === name) ?? null;
+  return itemsAsked(bot, name)[0] ?? null;
 }
 /** "bread×3 cobblestone×20": what the pack holds of these names (all, when none are given), for a result line. */
 export function packLine(bot: any, names?: string[]): string {

@@ -201,6 +201,20 @@ export function selectItemsByQuery<T extends SelectableItem>(items: T[], query: 
 }
 
 /**
+ * selectItemsByQuery と同じ段の選び方を「述語」にして返す。選んだ後に中身が減っても、同じ基準で数え直すため。
+ * （普通の物を先に選んだあと、それが無くなった途端に名前付きの物へ基準が移って数が狂うのを防ぐ。）
+ */
+export function queryPredicate(items: SelectableItem[], query: string): (item: unknown) => boolean {
+  const q = query.trim().toLowerCase();
+  if (!q) return () => false;
+  if (items.some((i) => itemMatchesCustomName(i, q))) return (i) => itemMatchesCustomName(i, q);
+  const byId = items.filter((i) => itemMatchesQuery(i, q));
+  const idHit = (i: unknown) => itemMatchesQuery(i as { name: string }, q);
+  if (byId.some((i) => getItemCustomName(i) == null)) return (i) => idHit(i) && getItemCustomName(i) == null;
+  return idHit;
+}
+
+/**
  * 種類（type）だけで操作すると、同じ ID の別の物（カスタム名付き）を巻き込む時 true。
  * その時は bot.toss(type…) や container.withdraw(type…) でなくスロット指定で操作する。
  */

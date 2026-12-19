@@ -12,6 +12,7 @@ import { closingSpeed, secondsToContact } from '../utils/threatTracker.js';
 import { seesBodyAt, threatExposure } from '../utils/threatExposure.js';
 import { REACH_MAX_MOBS, REACH_RANGE, reachBudgets, threatReachOf } from '../utils/threatReach.js';
 import { isSelfDropped } from '../utils/selfDropped.js';
+import { getItemCustomName, getItemLoreFirstLine } from '../utils/itemDisplayName.js';
 import { isThreatEntity, NEUTRAL_UNTIL_STRUCK } from '../utils/hostileMobHints.js';
 import { isSealedIn } from '../utils/shelter.js';
 import { builtAroundStatus } from '../utils/builtAround.js';
@@ -209,15 +210,17 @@ function wornLine(bot: unknown): Pick<WorldObservation, 'worn'> {
 /**
  * The stacks of one kind added up: the slots' count of a name, in the order of the first slot (the list is sorted by name). What sets a
  * stack apart is said by the stack itself, and such a stack is not added: a tool with its wear (`durability`), a potion with what it
- * is a potion of (`contents`) are kept as they are, one line a stack.
+ * is a potion of (`contents`) are kept as they are, one line a stack. A custom name or a lore line (`customName`, `lore`) sets a stack apart as well: the same id with another name is another line.
  */
-export function mergeStacks<T extends { name: string; count: number; durability?: unknown; contents?: unknown }>(stacks: T[]): T[] {
+export function mergeStacks<T extends { name: string; count: number; durability?: unknown; contents?: unknown; customName?: string; lore?: string }>(stacks: T[]): T[] {
   const merged: T[] = [];
   const at = new Map<string, number>();
   for (const stack of stacks) {
     if (stack.durability !== undefined || stack.contents !== undefined) { merged.push(stack); continue; }
-    const seen = at.get(stack.name);
-    if (seen === undefined) { at.set(stack.name, merged.length); merged.push({ ...stack }); } else merged[seen] = { ...merged[seen], count: merged[seen].count + stack.count };
+    // Things of one id that have a different custom name or lore line are different things: not added.
+    const key = `${stack.name}\u0000${stack.customName ?? ''}\u0000${stack.lore ?? ''}`;
+    const seen = at.get(key);
+    if (seen === undefined) { at.set(key, merged.length); merged.push({ ...stack }); } else merged[seen] = { ...merged[seen], count: merged[seen].count + stack.count };
   }
   return merged;
 }
@@ -343,13 +346,15 @@ function entitiesById(bot: WorldFrameBotLike | undefined): Map<number, WorldFram
  * What an item entity says of itself (mb-llmc-cand 5, run 37: "#6545 item 0.7m" gave no name): its kind and count, and whether the body
  * threw it itself (drop-item's record; only the kinds that the tidy may throw are recorded, so absence is "not known to be ours").
  */
-function droppedItemFacts(bot: unknown, entity: WorldFrameEntityLike): { itemName?: string; itemCount?: number; droppedByMe?: true } {
+function droppedItemFacts(bot: unknown, entity: WorldFrameEntityLike): { itemName?: string; itemCount?: number; customName?: string; lore?: string; droppedByMe?: true } {
   if (entity.name !== 'item' && String(entity.displayName ?? '') !== 'Item') return {};
   let stack: { name?: string; count?: number } | null | undefined;
   try { stack = (entity as { getDroppedItem?(): { name?: string; count?: number } | null }).getDroppedItem?.(); } catch { stack = null; }
   const name = typeof stack?.name === 'string' && stack.name ? stack.name : undefined;
   const count = typeof stack?.count === 'number' && Number.isFinite(stack.count) && stack.count > 0 ? stack.count : undefined;
+  const customName = getItemCustomName(stack) ?? undefined, lore = getItemLoreFirstLine(stack) ?? undefined;
   return { ...(name ? { itemName: name } : {}), ...(count ? { itemCount: count } : {}),
+    ...(customName ? { customName } : {}), ...(lore ? { lore } : {}),
     ...(isSelfDropped(bot as object, entity as never) ? { droppedByMe: true as const } : {}) };
 }
 
@@ -410,9 +415,12 @@ export function captureWorldObservation(bot?: unknown, options: { threatReach?: 
       const { maxDurability: max, durabilityUsed: used } = item as { maxDurability?: unknown; durabilityUsed?: unknown };
       // Every potion is the one item: what it is a potion of is said beside it (see potionContents).
       const contents = potionIn(item as { name?: string; components?: unknown });
+      // A custom name and the lore's first line are said beside the id (never in its place: `name` stays the id the counts are read by); absent when there is none.
+      const custom = getItemCustomName(item), lore = getItemLoreFirstLine(item);
+      const said = { ...(custom ? { customName: custom } : {}), ...(lore ? { lore } : {}) };
       return typeof max === 'number' && max > 0 && typeof used === 'number' && Number.isFinite(used)
-        ? { name: item.name, count: item.count, durability: { left: Math.max(0, max - used), max } }
-        : contents ? { name: item.name, count: item.count, contents } : { name: item.name, count: item.count };
+        ? { name: item.name, count: item.count, durability: { left: Math.max(0, max - used), max }, ...said }
+        : contents ? { name: item.name, count: item.count, contents, ...said } : { name: item.name, count: item.count, ...said };
     })
     .filter(item => item.name && Number.isFinite(item.count) && item.count > 0)
     .sort((a, b) => a.name.localeCompare(b.name));
@@ -665,7 +673,8 @@ export function captureWorldObservation(bot?: unknown, options: { threatReach?: 
       effects: fact(activeEffects, nativeEffects ? 'native' : 'cache', Boolean(nativeEffects || Array.isArray(activeEffectsValue))),
     },
     container: windowKnown ? { type: window.type ?? 'unknown', items: window.slots.slice(0, window.inventoryStart)
-      .filter(item => item !== null).map(item => ({ name: item.name, count: item.count })),
+      .filter(item => item !== null).map(item => ({ name: item.name, count: item.count,
+        ...(getItemCustomName(item) ? { customName: getItemCustomName(item)! } : {}), ...(getItemLoreFirstLine(item) ? { lore: getItemLoreFirstLine(item)! } : {}) })),
       fuel: finiteNumber((window as unknown as { fuel?: unknown }).fuel),
       progress: finiteNumber((window as unknown as { progress?: unknown }).progress) } : null,
   };

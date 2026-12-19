@@ -1,5 +1,6 @@
 import { Vec3 } from 'vec3';
 import { assertActionActive } from '../../execution/ActionExecution.js';
+import { getItemCustomName } from '../../utils/itemDisplayName.js';
 import type { BodyCandidateDraft, BodyFact, BodyObservation, BodyPrecondition } from './bodyControlContract.js';
 const pause = (milliseconds: number) => new Promise(resolve => setTimeout(resolve, milliseconds));
 const faces = [[0, -1, 0], [0, 1, 0], [0, 0, -1], [0, 0, 1], [-1, 0, 0], [1, 0, 0]];
@@ -7,7 +8,7 @@ const position = (v: any) => ({ x: v.x as number, y: v.y as number, z: v.z as nu
 const vector = (v: any) => new Vec3(v.x, v.y, v.z);
 const blockKey = (v: any) => `block:${v.x}:${v.y}:${v.z}`;
 interface PrimitiveState {
-  inventory: { slot: number; name: string }[];
+  inventory: { slot: number; name: string; customName?: string }[];
   targets: { id: number; name: string }[];
   ray: null | { position: { x: number; y: number; z: number }; name: string; diggable: boolean;
     face: number[] | null; placeable: boolean; space?: { x: number; y: number; z: number } };
@@ -16,7 +17,7 @@ interface PrimitiveState {
 export function primitiveState(bot: any): { state: PrimitiveState; facts: Record<string, BodyFact> } {
   const facts: Record<string, BodyFact> = {};
   const inventory = (bot.inventory?.items?.() ?? []).filter((item: any) => Number.isInteger(item.slot))
-    .slice(0, 9).map((item: any) => ({ slot: item.slot, name: String(item.name) }));
+    .slice(0, 9).map((item: any) => ({ slot: item.slot, name: String(item.name), ...(getItemCustomName(item) ? { customName: getItemCustomName(item)! } : {}) }));
   for (const item of inventory) facts[`slot:${item.slot}`] = item.name;
   const targets = (Object.values(bot.entities ?? {}) as any[]).filter(entity => entity !== bot.entity && entity?.position
     && entity.type !== 'player' && entity.type !== 'object' && entity.type !== 'orb'
@@ -60,7 +61,7 @@ export function primitiveCandidates(observation: BodyObservation, now: number): 
     { yaw: facts.yaw, pitch: Math.max(-Math.PI / 2, Math.min(Math.PI / 2, Number(facts.pitch) + change)) });
   const state = observation.state.primitives as unknown as PrimitiveState;
   if (!state) return candidates;
-  for (const item of state.inventory) if (facts.equipped !== item.name) add('equip', `${item.name}を主手に持つ`, { slot: item.slot }, [{ key: `slot:${item.slot}`, value: item.name }]);
+  for (const item of state.inventory) if (facts.equipped !== item.name) add('equip', `${item.name}${item.customName ? `「${item.customName}」` : ''}を主手に持つ`, { slot: item.slot }, [{ key: `slot:${item.slot}`, value: item.name }]);
   if (facts.equipped) add('use-item', `${facts.equipped}の右入力を250ms保持`, { milliseconds: 250 }, [{ key: 'equipped', value: facts.equipped }]);
   for (const entity of state.targets) add('attack', `近距離の${entity.name} (${entity.id})を一回攻撃`, { entityId: entity.id }, [{ key: `target:${entity.id}:near`, value: entity.name }]);
   const ray = state.ray;

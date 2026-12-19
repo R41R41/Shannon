@@ -1,5 +1,6 @@
 import { waitForObservation, type ObservationSource } from '../execution/observedWait.js';
 import { isThrowable } from './inventoryTidy.js';
+import { getItemCustomName } from './itemDisplayName.js';
 
 /**
  * bot.equip() resolving is not the tool being in the hand: production run 14 logged "stone_pickaxe を装備しました"
@@ -33,6 +34,8 @@ export function holdsTool(bot: any, tool: ToolLike): boolean {
   const held = bot?.heldItem;
   if (!held || !tool) return false;
   if (held.type !== tool.type) return false;
+  // A named thing and a plain one of the same kind are not each other (the hand holding the other one is not the tool in the hand).
+  if (getItemCustomName(held) !== getItemCustomName(tool)) return false;
   return held.name === undefined || tool.name === undefined || held.name === tool.name;
 }
 

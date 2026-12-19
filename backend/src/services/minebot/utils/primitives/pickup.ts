@@ -2,6 +2,7 @@ import pathfinder from 'mineflayer-pathfinder';
 import { Vec3 } from 'vec3';
 import { bodyReader, feetCell, relativeWords, type Cell } from '../localMap.js';
 import { isSelfDropped } from '../selfDropped.js';
+import { getItemCustomName, itemMatchesCustomName } from '../itemDisplayName.js';
 import { solidBetween } from '../probeTools.js';
 import { cellText, freeSlots, letGo, packLine, stopped, StepStopped, wait, type StepContext, type StepOutcome } from './common.js';
 import { goWith, walkMovements, wayWords, whyBlocked, type WayNotes } from './walk.js';
@@ -67,6 +68,22 @@ function droppedName(bot: any, entity: any): string {
   const meta = Array.isArray(entity.metadata) ? entity.metadata.find((value: any) => value && typeof value === 'object' && ('itemId' in value || 'blockId' in value)) : null;
   const id = meta?.itemId ?? meta?.blockId;
   return typeof id === 'number' ? String(bot.registry?.items?.[id]?.name ?? 'item') : 'item';
+}
+
+function droppedStack(entity: any): unknown {
+  try { return entity.getDroppedItem?.() ?? null; } catch { return null; }
+}
+
+/**
+ * Of these drops, the ones `query` asks for: an id, or a custom name (exact, case ignored). A custom name picks only the drops so named; an id picks the
+ * plain ones first (a named thing of the same id is not taken for it), else every one of that id.
+ */
+function dropsAsked(bot: any, entities: any[], query: string): any[] {
+  const byCustom = entities.filter(entity => itemMatchesCustomName(droppedStack(entity), query));
+  if (byCustom.length) return byCustom;
+  const byId = entities.filter(entity => droppedName(bot, entity) === query);
+  const plain = byId.filter(entity => getItemCustomName(droppedStack(entity)) == null);
+  return plain.length ? plain : byId;
 }
 
 export function itemEntitiesNear(bot: any, radius: number): any[] {
@@ -240,7 +257,7 @@ export async function pickup(ctx: StepContext, args: PickupArgs): Promise<StepOu
   const wanted = args.ids?.length ? new Set(args.ids) : null;
   // What the body threw away itself is not picked up again by a radius (by id it is: the planner asked for that one).
   const targets = (wanted ? Object.values(bot.entities ?? {}).filter((entity: any) => entity && wanted.has(entity.id))
-    : itemEntitiesNear(bot, radius).filter(entity => !isSelfDropped(bot, entity) && (!named || droppedName(bot, entity) === named))) as any[];
+    : (() => { const near = itemEntitiesNear(bot, radius).filter(entity => !isSelfDropped(bot, entity)); return named ? dropsAsked(bot, near, named) : near; })()) as any[];
   if (!targets.length) {
     // An arrow shot is not a drop: one that met a creature is gone, one stuck in a block is not taken by this hand (end1108h7b: four hands asked for arrows).
     if (named) return { ok: true, text: `拾う対象がない: ${radius}m 内に落ちている ${named} は無い（地面の落とし物のみ対象。射った矢は落とし物ではない）` };
