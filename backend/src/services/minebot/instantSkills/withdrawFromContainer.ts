@@ -2,6 +2,7 @@ import minecraftData from 'minecraft-data';
 import { Vec3 } from 'vec3';
 import { CustomBot, InstantSkill } from '../types.js';
 import { ensureLineOfSight } from '../utils/blockLineOfSight.js';
+import { needsSlotPrecision, selectItemsByQuery, transferFromSlot } from '../utils/itemDisplayName.js';
 import {
   countItemInInventory,
   hasNearbyDroppedItemNamed,
@@ -19,7 +20,7 @@ class WithdrawFromContainer extends InstantSkill {
   constructor(bot: CustomBot) {
     super(bot);
     this.skillName = 'withdraw-from-container';
-    this.description = 'コンテナからアイテムを取り出します。先にコンテナの中身を確認してください（check-container）。';
+    this.description = 'コンテナからアイテムを取り出します。カスタム名（例: 銀の鍵）でも指定できます。先にコンテナの中身を確認してください（check-container）。';
     this.mcData = minecraftData(this.bot.version);
     this.params = [
       {
@@ -43,7 +44,7 @@ class WithdrawFromContainer extends InstantSkill {
       {
         name: 'itemName',
         type: 'string',
-        description: '取り出すアイテム名',
+        description: '取り出すアイテム名（ID名。カスタム名（例: 銀の鍵）でも指定できます。見た目が同じ別のアイテムと区別するためです）',
         required: true,
       },
       {
@@ -124,9 +125,10 @@ class WithdrawFromContainer extends InstantSkill {
       try {
         // コンテナ内のアイテムを探す
         const containerItems = container.containerItems();
-        const targetItems = containerItems.filter(
-          (item) => item.name === itemName
-        );
+        const targetItems = selectItemsByQuery(containerItems, itemName);
+        // カスタム名で選んだ時などは、同じ ID の別の物を巻き込まないようスロット指定で取り出す
+        const bySlot = needsSlotPrecision(targetItems, containerItems);
+        const idName = targetItems[0]?.name ?? itemName;
 
         if (targetItems.length === 0) {
           container.close();
@@ -143,14 +145,18 @@ class WithdrawFromContainer extends InstantSkill {
         const withdrawCount =
           count !== null ? Math.min(count, totalCount) : totalCount;
 
-        const beforeInv = countItemInInventory(this.bot, itemName);
+        const beforeInv = countItemInInventory(this.bot, idName);
 
         // アイテムを取り出す
         let remaining = withdrawCount;
         for (const item of targetItems) {
           if (remaining <= 0) break;
           const withdrawAmount = Math.min(item.count, remaining);
-          await container.withdraw(item.type, null, withdrawAmount);
+          if (bySlot) {
+            await transferFromSlot(this.bot, container, item, withdrawAmount, 'withdraw');
+          } else {
+            await container.withdraw(item.type, null, withdrawAmount);
+          }
           remaining -= withdrawAmount;
         }
 
@@ -158,10 +164,10 @@ class WithdrawFromContainer extends InstantSkill {
         containerClosed = true;
 
         await actionDelay(this.bot, 450);
-        let gained = countItemInInventory(this.bot, itemName) - beforeInv;
+        let gained = countItemInInventory(this.bot, idName) - beforeInv;
         if (gained < withdrawCount) {
           await actionDelay(this.bot, 350);
-          gained = countItemInInventory(this.bot, itemName) - beforeInv;
+          gained = countItemInInventory(this.bot, idName) - beforeInv;
         }
 
         if (gained >= withdrawCount) {
@@ -172,7 +178,7 @@ class WithdrawFromContainer extends InstantSkill {
         }
 
         if (
-          hasNearbyDroppedItemNamed(this.bot, this.mcData, itemName, 10) &&
+          hasNearbyDroppedItemNamed(this.bot, this.mcData, idName, 10) &&
           inventoryNoEmptySlots(this.bot)
         ) {
           return {

@@ -15,7 +15,10 @@ export interface RequestAttachment {
 
 /** インベントリ1スロット相当（LLM / エンベロープ用） */
 export interface MinecraftInventoryEntry {
+  /** アイテム ID 名（例: carrot_on_a_stick） */
   name: string;
+  /** カスタム名（例: 銀の鍵）。データパックの専用アイテムの見分け用。無ければ未設定 */
+  customName?: string;
   count: number;
   /** 残り耐久（使用回数ベース）。ダメージ可能アイテムのみ */
   durabilityRemaining?: number;

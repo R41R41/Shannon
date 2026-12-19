@@ -6,6 +6,7 @@ import { setMovements } from '../utils/setMovements.js';
 import { gotoSafe } from '../utils/gotoSafe.js';
 import { actionDelay } from '../execution/observedWait.js';
 import { isSelfDropped } from '../utils/selfDropped.js';
+import { formatItemLabel, getItemCustomName, itemMatchesCustomName } from '../utils/itemDisplayName.js';
 
 const { goals } = pathfinder;
 /**
@@ -23,7 +24,8 @@ class PickupNearestItem extends InstantSkill {
       {
         name: 'itemName',
         type: 'string',
-        description: '拾いたいアイテム名（例: oak_log, cobblestone）。省略時は最も近いアイテム',
+        description:
+          '拾いたいアイテム名（例: oak_log, cobblestone）。カスタム名（例: 銀の鍵）でも指定できます（見た目が同じ別のアイテムと区別するため）。省略時は最も近いアイテム',
         default: null,
       },
       {
@@ -66,9 +68,12 @@ class PickupNearestItem extends InstantSkill {
   async runImpl(itemName: string | null = null, maxDistance: number = 16) {
     try {
       // 拾う前のインベントリを記録
+      // カスタム名が違う物は別々に数える（専用アイテムを拾ったことが分かるように）
+      const labelOf = (item: any) => formatItemLabel(item.name, getItemCustomName(item));
       const beforeInventory = new Map<string, number>();
       for (const item of this.bot.inventory.items()) {
-        beforeInventory.set(item.name, (beforeInventory.get(item.name) || 0) + item.count);
+        const key = labelOf(item);
+        beforeInventory.set(key, (beforeInventory.get(key) || 0) + item.count);
       }
 
       // 地面のアイテムエンティティを探す
@@ -84,8 +89,20 @@ class PickupNearestItem extends InstantSkill {
         const distance = entity.position.distanceTo(this.bot.entity.position);
         if (distance > maxDistance) return false;
 
-        // アイテム名を取得
-        const entityItemName = this.getItemNameFromEntity(entity);
+        // アイテム名を取得（落ちている物の実体が取れれば、カスタム名も使う）
+        let dropped: any = null;
+        try {
+          dropped = (entity as any).getDroppedItem?.() ?? null;
+        } catch {
+          dropped = null;
+        }
+        const entityItemName = dropped?.name ?? this.getItemNameFromEntity(entity);
+
+        // カスタム名での指定（例: 銀の鍵）
+        if (itemName && dropped && itemMatchesCustomName(dropped, itemName)) {
+          foundItemName = labelOf(dropped);
+          return true;
+        }
 
         // 特定アイテムを指定している場合
         if (itemName) {
@@ -164,7 +181,8 @@ class PickupNearestItem extends InstantSkill {
       // 拾った後のインベントリを確認
       const afterInventory = new Map<string, number>();
       for (const item of this.bot.inventory.items()) {
-        afterInventory.set(item.name, (afterInventory.get(item.name) || 0) + item.count);
+        const key = labelOf(item);
+        afterInventory.set(key, (afterInventory.get(key) || 0) + item.count);
       }
 
       // 増えたアイテムを検出

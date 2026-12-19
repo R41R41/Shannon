@@ -1,4 +1,5 @@
 import { CustomBot, InstantSkill } from '../types.js';
+import { formatItemLabel, getItemCustomName } from '../utils/itemDisplayName.js';
 
 /**
  * エンティティのカスタム名を取得するヘルパー
@@ -30,13 +31,28 @@ function getCustomName(entity: any): string | null {
 }
 
 /**
+ * 落ちているアイテムの中身を「名前（中身: ID名） x個数」で返す。取れなければ null。
+ */
+function describeDroppedItem(entity: any): string | null {
+  try {
+    const dropped = entity.getDroppedItem?.();
+    if (!dropped || !dropped.name) return null;
+    return `${formatItemLabel(dropped.name, getItemCustomName(dropped))} x${dropped.count ?? 1}`;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * 原子的スキル: 周囲のエンティティをリスト表示
  */
 class ListNearbyEntities extends InstantSkill {
   constructor(bot: CustomBot) {
     super(bot);
     this.skillName = 'list-nearby-entities';
-    this.description = '周囲のエンティティをリスト表示します。カスタム名付きエンティティ（Mysterious Traderなど）も表示されます。';
+    this.description =
+      '周囲のエンティティをリスト表示します。カスタム名付きエンティティ（Mysterious Traderなど）も表示されます。' +
+      '落ちているアイテムは中身を「名前（中身: ID名） x個数」で表示します（専用アイテムはカスタム名で見分けられます）。';
     this.params = [
       {
         name: 'maxDistance',
@@ -79,9 +95,12 @@ class ListNearbyEntities extends InstantSkill {
         })
         .map((e) => {
           const customName = getCustomName(e);
-          const displayName = customName
-            ? `${customName}(${e.name || e.type})`
-            : (e.name || e.type);
+          const droppedDesc = describeDroppedItem(e);
+          const displayName = droppedDesc
+            ? `${e.name || e.type}[${droppedDesc}]`
+            : customName
+              ? `${customName}(${e.name || e.type})`
+              : (e.name || e.type);
           return {
             id: e.id,
             name: displayName,

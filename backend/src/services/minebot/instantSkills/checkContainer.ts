@@ -1,6 +1,7 @@
 import { Vec3 } from 'vec3';
 import { CustomBot, InstantSkill } from '../types.js';
 import { ensureLineOfSight } from '../utils/blockLineOfSight.js';
+import { formatItemLabel, getItemCustomName } from '../utils/itemDisplayName.js';
 
 /**
  * 原子的スキル: コンテナの中身を確認
@@ -9,7 +10,7 @@ class CheckContainer extends InstantSkill {
     constructor(bot: CustomBot) {
         super(bot);
         this.skillName = 'check-container';
-        this.description = 'チェストなどのコンテナの中身を確認します。';
+        this.description = 'チェストなどのコンテナの中身を確認します。カスタム名付きの専用アイテムは「名前（中身: ID名）」で表示され、同じIDでも名前が違えば別の行になります。';
         this.params = [
             {
                 name: 'x',
@@ -124,7 +125,7 @@ class CheckContainer extends InstantSkill {
                 const itemCounts: { [key: string]: number } = {};
                 for (const item of containerSlots) {
                     if (item) {
-                        const name = item.name;
+                        const name = formatItemLabel(item.name, getItemCustomName(item));
                         itemCounts[name] = (itemCounts[name] || 0) + item.count;
                     }
                 }

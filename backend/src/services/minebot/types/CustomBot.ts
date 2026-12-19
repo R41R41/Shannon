@@ -122,6 +122,8 @@ export interface CustomBot extends Omit<Bot, 'on' | 'once' | 'emit'> {
     lookingAt: Block | Entity | DroppedItem | null;
     inventory: Array<{
       name: string;
+      /** カスタム名（custom_name / item_name）。専用アイテムの見分け用 */
+      customName?: string;
       count: number;
       durabilityRemaining?: number;
       durabilityMax?: number;

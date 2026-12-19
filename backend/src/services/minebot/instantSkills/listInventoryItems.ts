@@ -1,6 +1,7 @@
 import { CustomBot, InstantSkill } from '../types.js';
 import { createLogger } from '../../../utils/logger.js';
 import { prismarineItemToInventoryEntry } from '../utils/inventorySnapshot.js';
+import { formatItemLabel } from '../utils/itemDisplayName.js';
 const log = createLogger('Minebot:Skill:listInventoryItems');
 
 /**
@@ -10,7 +11,7 @@ class ListInventoryItems extends InstantSkill {
   constructor(bot: CustomBot) {
     super(bot);
     this.skillName = 'list-inventory-items';
-    this.description = 'インベントリ内の全アイテムをリスト表示します。';
+    this.description = 'インベントリ内の全アイテムをリスト表示します。カスタム名付きの専用アイテムは「名前（中身: ID名）」で表示されます。';
     this.params = [];
   }
 
@@ -27,7 +28,7 @@ class ListInventoryItems extends InstantSkill {
 
       const lines = items.map((raw) => {
         const e = prismarineItemToInventoryEntry(raw as any);
-        let s = `${e.name} x${e.count}`;
+        let s = `${formatItemLabel(e.name, e.customName)} x${e.count}`;
         if (e.durabilityRemaining != null && e.durabilityMax != null) {
           s += ` 耐久${e.durabilityRemaining}/${e.durabilityMax}`;
         }

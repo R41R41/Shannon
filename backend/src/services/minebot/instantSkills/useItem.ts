@@ -2,6 +2,7 @@ import { actionDelay } from '../execution/observedWait.js';
 import { potionIn } from '../utils/potionContents.js';
 import minecraftData from 'minecraft-data';
 import { CustomBot, InstantSkill } from '../types.js';
+import { formatItemLabel, getItemCustomName, selectItemsByQuery } from '../utils/itemDisplayName.js';
 
 /** What is drunk rather than eaten: used the same way (held until it is gone), whatever the hunger bar says. */
 const DRINKS = new Set(['potion', 'milk_bucket', 'ominous_bottle']);
@@ -36,7 +37,7 @@ class UseItem extends InstantSkill {
       {
         name: 'itemName',
         type: 'string',
-        description: 'アイテム名（例: bread, apple, potion）。空の場合は手に持っているアイテムを使用',
+        description: 'アイテム名（例: bread, apple, potion）。カスタム名（例: 銀の鍵）でも指定できます。見た目が同じ別のアイテムと区別するためです。空の場合は手に持っているアイテムを使用',
         default: null,
       },
       {
@@ -53,9 +54,10 @@ class UseItem extends InstantSkill {
       // アイテム名が指定されている場合、装備する
       if (itemName) {
         const wanted = contents ? String(contents).replace(/^minecraft:/, '').trim() : '';
-        const inventoryItem = this.bot.inventory.items().find(
-          (item) => item.name === itemName && (!wanted || potionIn(item as any) === wanted)
-        );
+        const inventoryItem = selectItemsByQuery(
+          this.bot.inventory.items(),
+          itemName,
+        ).find((item) => !wanted || potionIn(item as any) === wanted);
 
         if (!inventoryItem) {
           const kinds = [...new Set(this.bot.inventory.items().filter((item) => item.name === itemName).map((item) => potionIn(item as any) ?? '中身なし'))];
@@ -129,7 +131,7 @@ class UseItem extends InstantSkill {
 
       return {
         success: true,
-        result: `${heldItem.name}を使用しました`,
+        result: `${formatItemLabel(heldItem.name, getItemCustomName(heldItem))}を使用しました`,
       };
     } catch (error: any) {
       return {
