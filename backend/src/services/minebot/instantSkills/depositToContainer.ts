@@ -2,6 +2,12 @@ import minecraftData from 'minecraft-data';
 import { Vec3 } from 'vec3';
 import { CustomBot, InstantSkill } from '../types.js';
 import { ensureLineOfSight } from '../utils/blockLineOfSight.js';
+import {
+  containerInventoryItems,
+  needsSlotPrecision,
+  selectItemsByQuery,
+  transferFromSlot,
+} from '../utils/itemDisplayName.js';
 
 /** スポナー・トライアルスポナー探索（水平は部屋の対角＋ラージチェストの片側ずれ、垂直は床の段差用に広め） */
 const SPAWNER_SCAN_HR = 14;
@@ -91,7 +97,7 @@ class DepositToContainer extends InstantSkill {
     super(bot);
     this.skillName = 'deposit-to-container';
     this.description =
-      'コンテナにアイテムを入れます。オーバーワールドでは天光の弱い洞窟を避けるほか、**スポナー・トライアルスポナー広範囲＋苔石ダンジョン壁**も拒否する（洞窟が地表に繋がって明るくてもスポナー部屋を弾く）。満杯時は地上の安全な収納か chest を新設。ネザー・エンドでは天光・ダンジョン殻判定をスキップしスポナー系のみ有効。';
+      'コンテナにアイテムを入れます。カスタム名（例: 銀の鍵）でも指定できます。オーバーワールドでは天光の弱い洞窟を避けるほか、**スポナー・トライアルスポナー広範囲＋苔石ダンジョン壁**も拒否する（洞窟が地表に繋がって明るくてもスポナー部屋を弾く）。満杯時は地上の安全な収納か chest を新設。ネザー・エンドでは天光・ダンジョン殻判定をスキップしスポナー系のみ有効。';
     this.mcData = minecraftData(this.bot.version);
     this.params = [
       {
@@ -115,7 +121,7 @@ class DepositToContainer extends InstantSkill {
       {
         name: 'itemName',
         type: 'string',
-        description: '入れるアイテム名',
+        description: '入れるアイテム名（ID名。カスタム名（例: 銀の鍵）でも指定できます。見た目が同じ別のアイテムと区別するためです）',
         required: true,
       },
       {
@@ -195,9 +201,10 @@ class DepositToContainer extends InstantSkill {
       }
 
       // アイテムを持っているかチェック
-      const items = this.bot.inventory
-        .items()
-        .filter((item) => item.name === itemName);
+      const allInventoryItems = this.bot.inventory.items();
+      const items = selectItemsByQuery(allInventoryItems, itemName);
+      // カスタム名で選んだ時などは、同じ ID の別の物を巻き込まないようスロット指定で入れる
+      const bySlot = needsSlotPrecision(items, allInventoryItems);
       if (items.length === 0) {
         return {
           success: false,
@@ -230,10 +237,18 @@ class DepositToContainer extends InstantSkill {
       try {
         // アイテムを入れる
         let remaining = depositCount;
-        for (const item of items) {
+        // スロット指定の時は、コンテナのウィンドウ上の番号で取り直す
+        const targets = bySlot
+          ? selectItemsByQuery(containerInventoryItems(container), itemName)
+          : items;
+        for (const item of targets) {
           if (remaining <= 0) break;
           const depositAmount = Math.min(item.count, remaining);
-          await container.deposit(item.type, null, depositAmount);
+          if (bySlot) {
+            await transferFromSlot(this.bot, container, item, depositAmount, 'deposit');
+          } else {
+            await container.deposit(item.type, null, depositAmount);
+          }
           remaining -= depositAmount;
         }
 

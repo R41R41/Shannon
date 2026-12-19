@@ -298,7 +298,12 @@ ${context?.platform === 'discord' ? '10. 店・施設・観光地を探す依頼
                             typeof dRem === 'number' && typeof dMax === 'number'
                                 ? ` 耐久${dRem}/${dMax}`
                                 : '';
-                        return `${item.name ?? 'unknown'}x${item.count ?? '?'}${dur}`;
+                        // カスタム名があれば「名前（中身: ID名）」で出す（名前が違う物は別の項目のまま）
+                        const idName = String(item.name ?? 'unknown');
+                        const label = typeof item.customName === 'string' && item.customName
+                            ? `${item.customName}（中身: ${idName}）`
+                            : idName;
+                        return `${label}x${item.count ?? '?'}${dur}`;
                     })
                     .filter(Boolean)
                     .join(', ');

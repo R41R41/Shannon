@@ -2,6 +2,7 @@ import { createLogger } from '../../../utils/logger.js';
 import { CustomBot, InstantSkill } from '../types.js';
 import { actionDelay } from '../execution/observedWait.js';
 import { equipToHandVerified } from '../utils/equipVerified.js';
+import { formatItemLabel, getItemCustomName, itemMatchesQuery, selectItemsByQuery } from '../utils/itemDisplayName.js';
 
 const log = createLogger('Minebot:EquipItem');
 
@@ -29,7 +30,7 @@ class EquipItem extends InstantSkill {
       {
         name: 'itemName',
         type: 'string',
-        description: '装備するアイテム名（例: shield, diamond_helmet, iron_chestplate, golden_boots）',
+        description: '装備するアイテム名（例: shield, diamond_helmet, iron_chestplate, golden_boots）。カスタム名（例: 銀の鍵）でも指定できます。見た目が同じ別のアイテムと区別するためです',
         required: true,
       },
       {
@@ -85,7 +86,7 @@ class EquipItem extends InstantSkill {
       // An exact item ID never falls back to a similar name: water_bucket must
       // not equip an empty bucket and report success.
       const exactId = !!(this.bot.registry as any)?.itemsByName?.[itemName];
-      const item = inventoryItems.find((i) => i.name === itemName)
+      const item = selectItemsByQuery(inventoryItems, itemName)[0]
         ?? (exactId ? undefined : inventoryItems.find((i) => i.name.includes(itemName) || itemName.includes(i.name)));
 
       if (item) {
@@ -102,7 +103,7 @@ class EquipItem extends InstantSkill {
         };
       }
 
-      const equippedMatch = equippedItems.find((e) => e.item.name === itemName);
+      const equippedMatch = equippedItems.find((e) => itemMatchesQuery(e.item, itemName));
       if (equippedMatch) {
         if (equippedMatch.slot === mapping.dest) {
           return {
@@ -113,7 +114,7 @@ class EquipItem extends InstantSkill {
         await this.bot.unequip(equippedMatch.slot as any);
         await actionDelay(this.bot, 100);
 
-        const movedItem = this.bot.inventory.items().find((i) => i.name === itemName);
+        const movedItem = selectItemsByQuery(this.bot.inventory.items(), itemName)[0];
         if (movedItem) {
           if (mapping.dest === 'hand') {
             const outcome = await equipToHandVerified(this.bot, movedItem);
@@ -133,8 +134,12 @@ class EquipItem extends InstantSkill {
         };
       }
 
-      const invNames = inventoryItems.map((i) => `${i.name}(x${i.count})`).join(', ');
-      const equipNames = equippedItems.map((e) => `${e.item.name}[${e.slot}]`).join(', ');
+      const invNames = inventoryItems
+        .map((i) => `${formatItemLabel(i.name, getItemCustomName(i))}(x${i.count})`)
+        .join(', ');
+      const equipNames = equippedItems
+        .map((e) => `${formatItemLabel(e.item.name, getItemCustomName(e.item))}[${e.slot}]`)
+        .join(', ');
       log.warn(`equip-item失敗: "${itemName}"が見つからない。インベントリ: [${invNames}], 装備中: [${equipNames}]`);
       return {
         success: false,

@@ -7,6 +7,7 @@ import { isThrowable } from '../utils/inventoryTidy.js';
 import { nativeActionHost } from '../execution/ActionExecution.js';
 import { realTurn } from '../utils/realTurn.js';
 import { newItemEntities, noteSelfDropped, type DroppedLike } from '../utils/selfDropped.js';
+import { needsSlotPrecision, selectItemsByQuery, tossFromSlot } from '../utils/itemDisplayName.js';
 
 const log = createLogger('Minebot:Skill:dropItem');
 
@@ -189,13 +190,13 @@ class DropItem extends InstantSkill {
     super(bot);
     this.skillName = 'drop-item';
     this.description =
-      'インベントリから指定アイテムを指定数捨てます（複数スタックにまたがってもよい）。近くに穴があればそこへ、無ければ開けた向きへ投げてから反対側へ離れ、拾い直していないことを確かめて結果を返します。捨てた物は数分で消えます。残したい物は deposit-to-container でチェストに預けてください。'
+      'インベントリから指定アイテムを指定数捨てます（複数スタックにまたがってもよい）。カスタム名（例: 銀の鍵）でも指定できます（見た目が同じ別のアイテムと区別するため）。近くに穴があればそこへ、無ければ開けた向きへ投げてから反対側へ離れ、拾い直していないことを確かめて結果を返します。捨てた物は数分で消えます。残したい物は deposit-to-container でチェストに預けてください。'
       + '何種類も捨てる時は1回にまとめます（itemName に "dirt:35,granite:27,diorite" のように「名前:数」をコンマでつなぐ。数を省いた物は全部。穴を掘る・歩いて離れるのは1回だけ）。';
     this.params = [
       {
         name: 'itemName',
         type: 'string',
-        description: 'ドロップするアイテム名。複数をまとめて捨てる時は "dirt:35,granite:27,diorite"（数を省くと全部。このとき count は使わない）',
+        description: 'ドロップするアイテム名（ID名。カスタム名（例: 銀の鍵）でも指定できます。見た目が同じ別のアイテムと区別するためです）。複数をまとめて捨てる時は "dirt:35,granite:27,diorite"（数を省くと全部。このとき count は使わない）',
         required: true,
       },
       {
@@ -323,8 +324,23 @@ class DropItem extends InstantSkill {
    * Throws `count` of the kind. Tools do not stack, and bot.toss takes them in slot order: asked to throw three of five stone pickaxes it
    * threw the first three, the good ones included. The most worn go first, the best are kept (run 21 carried five stone pickaxes).
    */
-  private async tossItems(itemName: string, type: number, count: number): Promise<void> {
+  private async tossItems(itemName: string, type: number, count: number, query?: string): Promise<void> {
     const bot = this.bot as any;
+    // カスタム名付きの物が関わる時は、種類（bot.toss）だと同じ ID の別の物を巻き込むので、選んだスタックをスロット指定で投げる。
+    if (query) {
+      const all = this.bot.inventory.items();
+      const chosen = selectItemsByQuery(all, query);
+      if (needsSlotPrecision(chosen, all)) {
+        let remaining = count;
+        for (const entry of chosen) {
+          if (remaining <= 0) break;
+          const n = Math.min(remaining, entry.count);
+          await tossFromSlot(bot, entry, n);
+          remaining -= n;
+        }
+        return;
+      }
+    }
     const stacks = this.bot.inventory.items().filter(entry => entry.name === itemName);
     const single = Number(bot.registry?.itemsByName?.[itemName]?.stackSize) === 1 || /_(pickaxe|axe|shovel|hoe|sword)$/.test(itemName);
     if (single && typeof bot.tossStack === 'function' && stacks.length > count) {
@@ -431,22 +447,26 @@ class DropItem extends InstantSkill {
       await realTurn();
       // Several kinds in one call ("dirt:35,granite:27"): the first is thrown as the ordinary call would, the others from the same place at
       // once -- one pit, one walk away, one wait for the pickup delay.
+      // カスタム名（例: 銀の鍵）で頼まれた時のために、頼まれた名前を覚えておく。以降 itemName は ID 名で扱う。
+      let asked = String(itemName);
       const list = parseDropList(String(itemName));
-      let extras: Array<{ name: string; type: number; count: number }> = [];
+      let extras: Array<{ name: string; type: number; count: number; query?: string }> = [];
       if (list) {
-        const kinds: Array<{ name: string; type: number; count: number }> = [];
+        const kinds: Array<{ name: string; type: number; count: number; query?: string }> = [];
         for (const entry of list) {
-          const have = this.bot.inventory.items().filter((i) => i.name === entry.name);
+          const have = selectItemsByQuery(this.bot.inventory.items(), entry.name);
           const total = have.reduce((sum, i) => sum + i.count, 0);
           const wanted = entry.count === null ? total : Math.min(entry.count, total);
-          if (have.length && wanted > 0) kinds.push({ name: entry.name, type: have[0].type, count: wanted });
+          if (have.length && wanted > 0) kinds.push({ name: have[0].name, type: have[0].type, count: wanted, query: entry.name });
         }
         if (!kinds.length) return { success: false, result: `インベントリに${list.map(entry => entry.name).join('・')}がありません` };
-        itemName = kinds[0].name; count = kinds[0].count; extras = kinds.slice(1);
+        asked = kinds[0].query ?? kinds[0].name; itemName = kinds[0].name; count = kinds[0].count; extras = kinds.slice(1);
       }
       const allNames = [itemName, ...extras.map(extra => extra.name)];
-      const stacks = this.bot.inventory.items().filter((i) => i.name === itemName);
+      const allItems = this.bot.inventory.items();
+      const stacks = selectItemsByQuery(allItems, asked);
       const item = stacks[0];
+      if (item) itemName = item.name;
 
       if (!item) {
         return {
@@ -478,7 +498,7 @@ class DropItem extends InstantSkill {
       }
 
       // The stack in hand is looked up again: digging the pit may have moved things about in the pack.
-      const inHand = this.bot.inventory.items().find((entry) => entry.name === itemName) ?? item;
+      const inHand = selectItemsByQuery(this.bot.inventory.items(), asked)[0] ?? item;
       await this.bot.equip(inHand, 'hand').catch(() => {});
 
       let mode: 'pit' | 'retreat' | 'lava' = intoLava ? 'lava' : 'retreat';
@@ -544,8 +564,8 @@ class DropItem extends InstantSkill {
       // Where the throw is made from (the rim of a pit, not the place the order began): the body must end this far from here.
       const tossX = this.bot.entity.position.x;
       const tossZ = this.bot.entity.position.z;
-      await this.tossItems(itemName, item.type, dropCount);
-      for (const extra of extras) { if (this.shouldInterrupt()) break; await this.tossItems(extra.name, extra.type, extra.count); }
+      await this.tossItems(itemName, item.type, dropCount, asked);
+      for (const extra of extras) { if (this.shouldInterrupt()) break; await this.tossItems(extra.name, extra.type, extra.count, extra.query ?? extra.name); }
       await actionDelay(this.bot, 80);
       let fresh = noteAll();
       log.info(`投げました: ${[`${itemName}×${dropCount}`, ...extras.map(extra => `${extra.name}×${extra.count}`)].join('・')}（モード ${mode}${dugPit ? '・掘った穴' : ''}、いま所持 ${held()}、位置 ${this.bot.entity.position.toString()}）`);

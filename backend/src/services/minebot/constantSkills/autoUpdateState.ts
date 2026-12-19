@@ -5,6 +5,7 @@ import { Vec3 } from 'vec3';
 import { createLogger } from '../../../utils/logger.js';
 import { ConstantSkill, CustomBot } from '../types.js';
 import { mapBotInventoryItems, prismarineItemToInventoryEntry } from '../utils/inventorySnapshot.js';
+import { formatItemLabel } from '../utils/itemDisplayName.js';
 
 const log = createLogger('Minebot:Skill:autoUpdateState');
 
@@ -65,7 +66,7 @@ class AutoUpdateState extends ConstantSkill {
   private formatHeldItemSummary(held: CustomBot['heldItem']): string {
     if (!held) return 'なし';
     const base = prismarineItemToInventoryEntry(held as any);
-    let s = `${base.name} x${base.count}`;
+    let s = `${formatItemLabel(base.name, base.customName)} x${base.count}`;
     if (base.durabilityRemaining != null && base.durabilityMax != null) {
       s += ` 耐久${base.durabilityRemaining}/${base.durabilityMax}`;
     }
