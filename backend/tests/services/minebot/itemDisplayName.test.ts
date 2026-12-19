@@ -16,7 +16,7 @@ describe('textComponentToString', () => {
   it('{text}', () => expect(textComponentToString({ text: '銀の鍵' })).toBe('銀の鍵'));
   it('extra 付き', () =>
     expect(
-      textComponentToString({ text: '', extra: [{ text: 'タイ' }, 'マー'] }),
+      textComponentToString({ text: '', extra: [{ text: '銀の' }, '鍵'] }),
     ).toBe('銀の鍵'));
   it('NBT 文字列', () => expect(textComponentToString(nbtStr('銀の鍵'))).toBe('銀の鍵'));
   it('NBT 複合（text + extra の list）', () =>
@@ -30,7 +30,7 @@ describe('textComponentToString', () => {
             type: 'list',
             value: {
               type: 'compound',
-              value: [{ text: nbtStr('タイ') }, { text: nbtStr('マー') }],
+              value: [{ text: nbtStr('銀の') }, { text: nbtStr('鍵') }],
             },
           },
         },
