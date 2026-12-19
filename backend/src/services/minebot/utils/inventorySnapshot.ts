@@ -1,5 +1,5 @@
 import type { MinecraftInventoryEntry } from '@shannon/common';
-import { getItemCustomName } from './itemDisplayName.js';
+import { getItemCustomName, getItemLoreFirstLine } from './itemDisplayName.js';
 
 type PrismarineItem = {
   name: string;
@@ -18,6 +18,8 @@ export function prismarineItemToInventoryEntry(item: PrismarineItem): MinecraftI
   };
   const customName = getItemCustomName(item);
   if (customName) entry.customName = customName;
+  const lore = getItemLoreFirstLine(item);
+  if (lore) entry.lore = lore;
   const max = item.maxDurability;
   const used = item.durabilityUsed;
   if (max != null && max > 0 && used != null && used >= 0) {

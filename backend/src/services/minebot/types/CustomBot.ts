@@ -126,6 +126,8 @@ export interface CustomBot extends Omit<Bot, 'on' | 'once' | 'emit'> {
       name: string;
       /** カスタム名（custom_name / item_name）。専用アイテムの見分け用 */
       customName?: string;
+      /** 説明文（lore）の 1 行目 */
+      lore?: string;
       count: number;
       durabilityRemaining?: number;
       durabilityMax?: number;

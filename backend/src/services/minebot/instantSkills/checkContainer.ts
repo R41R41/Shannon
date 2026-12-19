@@ -1,7 +1,7 @@
 import { Vec3 } from 'vec3';
 import { CustomBot, InstantSkill } from '../types.js';
 import { ensureLineOfSight } from '../utils/blockLineOfSight.js';
-import { formatItemLabel, getItemCustomName } from '../utils/itemDisplayName.js';
+import { describeItem } from '../utils/itemDisplayName.js';
 
 /**
  * 原子的スキル: コンテナの中身を確認
@@ -125,7 +125,7 @@ class CheckContainer extends InstantSkill {
                 const itemCounts: { [key: string]: number } = {};
                 for (const item of containerSlots) {
                     if (item) {
-                        const name = formatItemLabel(item.name, getItemCustomName(item));
+                        const name = describeItem(item);
                         itemCounts[name] = (itemCounts[name] || 0) + item.count;
                     }
                 }

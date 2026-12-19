@@ -2,7 +2,7 @@ import { actionDelay } from '../execution/observedWait.js';
 import { potionIn } from '../utils/potionContents.js';
 import minecraftData from 'minecraft-data';
 import { CustomBot, InstantSkill } from '../types.js';
-import { formatItemLabel, getItemCustomName, selectItemsByQuery } from '../utils/itemDisplayName.js';
+import { describeItem, selectItemsByQuery } from '../utils/itemDisplayName.js';
 
 /** What is drunk rather than eaten: used the same way (held until it is gone), whatever the hunger bar says. */
 const DRINKS = new Set(['potion', 'milk_bucket', 'ominous_bottle']);
@@ -131,7 +131,7 @@ class UseItem extends InstantSkill {
 
       return {
         success: true,
-        result: `${formatItemLabel(heldItem.name, getItemCustomName(heldItem))}を使用しました`,
+        result: `${describeItem(heldItem)}を使用しました`,
       };
     } catch (error: any) {
       return {

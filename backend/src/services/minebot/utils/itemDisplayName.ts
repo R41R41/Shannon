@@ -93,9 +93,21 @@ function readComponent(item: ItemLike, type: string): unknown {
   return fromList?.data;
 }
 
+/** 本（written_book）の題名。written_book_content は {rawTitle, filteredTitle?, author, pages…} の形で、題名は素の文字列。 */
+function readBookTitle(item: ItemLike): string | null {
+  const data = readComponent(item, 'written_book_content') as
+    | { rawTitle?: unknown; filteredTitle?: unknown }
+    | undefined;
+  if (!data || typeof data !== 'object') return null;
+  for (const t of [data.rawTitle, data.filteredTitle]) {
+    if (typeof t === 'string' && t.trim()) return t.trim();
+  }
+  return null;
+}
+
 /**
- * アイテムの表示名を取る。custom_name を優先し、無ければ item_name、
- * それも無ければ旧形式の customName（nbt.display.Name）。取れなければ null。
+ * アイテムの表示名を取る。custom_name、item_name、本の題名（written_book_content）、
+ * 旧形式の customName（nbt.display.Name）の順。取れなければ null。
  */
 export function getItemCustomName(item: unknown): string | null {
   if (!item || typeof item !== 'object') return null;
@@ -105,15 +117,49 @@ export function getItemCustomName(item: unknown): string | null {
       const name = textComponentToString(readComponent(it, type));
       if (name) return name;
     }
+    const title = readBookTitle(it);
+    if (title) return title;
     return textComponentToString(it.customName);
   } catch {
     return null;
   }
 }
 
-/** LLM 向けの表示。名前があれば「銀の鍵（中身: carrot_on_a_stick）」、無ければ ID 名。 */
-export function formatItemLabel(idName: string, customName?: string | null): string {
-  return customName ? `${customName}（中身: ${idName}）` : idName;
+/**
+ * 説明文（lore）の 1 行目を素の文字列で取る。無ければ null。
+ * lore の data は text component（型付き NBT など）の配列。
+ */
+export function getItemLoreFirstLine(item: unknown): string | null {
+  if (!item || typeof item !== 'object') return null;
+  try {
+    const lore = readComponent(item as ItemLike, 'lore');
+    if (!Array.isArray(lore)) return null;
+    for (const line of lore) {
+      const text = textComponentToString(line);
+      if (text) return text;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/** LLM 向けの表示（名前・ID・説明 1 行目）をアイテムから作る。 */
+export function describeItem(item: { name: string }): string {
+  return formatItemLabel(item.name, getItemCustomName(item), getItemLoreFirstLine(item));
+}
+
+/**
+ * LLM 向けの表示。名前があれば「名前（中身: ID名）」、説明があれば「、説明: 1行目」を添える。
+ * どちらも無ければ ID 名のみ。
+ */
+export function formatItemLabel(
+  idName: string,
+  customName?: string | null,
+  lore?: string | null,
+): string {
+  if (customName) return `${customName}（中身: ${idName}${lore ? `、説明: ${lore}` : ''}）`;
+  return lore ? `${idName}（説明: ${lore}）` : idName;
 }
 
 /** 引数が ID 名（minecraft: 付き可）またはカスタム名に一致するか。大文字小文字は無視。 */

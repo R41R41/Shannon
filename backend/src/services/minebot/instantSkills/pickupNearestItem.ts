@@ -6,7 +6,7 @@ import { setMovements } from '../utils/setMovements.js';
 import { gotoSafe } from '../utils/gotoSafe.js';
 import { actionDelay } from '../execution/observedWait.js';
 import { isSelfDropped } from '../utils/selfDropped.js';
-import { formatItemLabel, getItemCustomName, itemMatchesCustomName } from '../utils/itemDisplayName.js';
+import { describeItem, itemMatchesCustomName } from '../utils/itemDisplayName.js';
 
 const { goals } = pathfinder;
 /**
@@ -69,7 +69,7 @@ class PickupNearestItem extends InstantSkill {
     try {
       // 拾う前のインベントリを記録
       // カスタム名が違う物は別々に数える（専用アイテムを拾ったことが分かるように）
-      const labelOf = (item: any) => formatItemLabel(item.name, getItemCustomName(item));
+      const labelOf = (item: any) => describeItem(item);
       const beforeInventory = new Map<string, number>();
       for (const item of this.bot.inventory.items()) {
         const key = labelOf(item);
