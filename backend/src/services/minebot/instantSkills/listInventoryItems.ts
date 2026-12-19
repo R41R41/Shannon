@@ -28,7 +28,7 @@ class ListInventoryItems extends InstantSkill {
 
       const lines = items.map((raw) => {
         const e = prismarineItemToInventoryEntry(raw as any);
-        let s = `${formatItemLabel(e.name, e.customName)} x${e.count}`;
+        let s = `${formatItemLabel(e.name, e.customName, e.lore)} x${e.count}`;
         if (e.durabilityRemaining != null && e.durabilityMax != null) {
           s += ` 耐久${e.durabilityRemaining}/${e.durabilityMax}`;
         }

@@ -66,7 +66,7 @@ class AutoUpdateState extends ConstantSkill {
   private formatHeldItemSummary(held: CustomBot['heldItem']): string {
     if (!held) return 'なし';
     const base = prismarineItemToInventoryEntry(held as any);
-    let s = `${formatItemLabel(base.name, base.customName)} x${base.count}`;
+    let s = `${formatItemLabel(base.name, base.customName, base.lore)} x${base.count}`;
     if (base.durabilityRemaining != null && base.durabilityMax != null) {
       s += ` 耐久${base.durabilityRemaining}/${base.durabilityMax}`;
     }

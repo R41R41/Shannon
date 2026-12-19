@@ -114,3 +114,60 @@ describe('selectItemsByQuery / needsSlotPrecision', () => {
     expect(needsSlotPrecision([plainStick], all)).toBe(true));
   it('専用の物が無ければ従来の種類指定でよい', () => expect(needsSlotPrecision([stone], all)).toBe(false));
 });
+
+import { getItemLoreFirstLine, describeItem } from '../../../src/services/minebot/utils/itemDisplayName.js';
+
+describe('本の題名（written_book_content）', () => {
+  const book = (data: unknown) => ({
+    name: 'written_book',
+    componentMap: new Map([['written_book_content', { type: 'written_book_content', data }]]),
+  });
+  it('rawTitle を名前として読む', () =>
+    expect(getItemCustomName(book({ rawTitle: 'テスト用の本', author: 'a', pages: [] }))).toBe('テスト用の本'));
+  it('rawTitle が空なら filteredTitle', () =>
+    expect(getItemCustomName(book({ rawTitle: '', filteredTitle: '別の題名' }))).toBe('別の題名'));
+  it('題名が無ければ null', () => expect(getItemCustomName(book({ rawTitle: '' }))).toBeNull());
+  it('custom_name・item_name が題名より優先', () => {
+    const item = {
+      componentMap: new Map<string, { data: unknown }>([
+        ['written_book_content', { data: { rawTitle: '題名' } }],
+        ['item_name', { data: nbtStr('項目名') }],
+      ]),
+    };
+    expect(getItemCustomName(item)).toBe('項目名');
+  });
+});
+
+describe('lore の 1 行目', () => {
+  const withLore = (lore: unknown[], extra: Array<[string, unknown]> = []) => ({
+    name: 'paper',
+    componentMap: new Map<string, { data: unknown }>([
+      ['lore', { data: lore }],
+      ...extra.map(([k, v]) => [k, { data: v }] as [string, { data: unknown }]),
+    ]),
+  });
+  it('NBT 文字列の 1 行目', () =>
+    expect(getItemLoreFirstLine(withLore([nbtStr('説明1行目'), nbtStr('2行目')]))).toBe('説明1行目'));
+  it('{text} や JSON 文字列でも読む', () => {
+    expect(getItemLoreFirstLine(withLore([{ text: '説明1行目' }]))).toBe('説明1行目');
+    expect(getItemLoreFirstLine(withLore(['{"text":"説明1行目"}']))).toBe('説明1行目');
+  });
+  it('空行は飛ばして最初の文字がある行', () =>
+    expect(getItemLoreFirstLine(withLore([nbtStr(''), nbtStr('説明1行目')]))).toBe('説明1行目'));
+  it('lore が無い・空配列は null', () => {
+    expect(getItemLoreFirstLine({ componentMap: new Map() })).toBeNull();
+    expect(getItemLoreFirstLine(withLore([]))).toBeNull();
+    expect(getItemLoreFirstLine(null)).toBeNull();
+  });
+  it('表示：名前＋説明、説明のみ、どちらも無し', () => {
+    expect(formatItemLabel('written_book', '名前', '説明1行目')).toBe('名前（中身: written_book、説明: 説明1行目）');
+    expect(formatItemLabel('paper', null, '説明1行目')).toBe('paper（説明: 説明1行目）');
+    expect(formatItemLabel('paper')).toBe('paper');
+    expect(describeItem(withLore([nbtStr('説明1行目')]))).toBe('paper（説明: 説明1行目）');
+  });
+  it('名前で選ぶ時は説明文では一致しない', () => {
+    const item = withLore([nbtStr('説明1行目')], [['item_name', nbtStr('名前')]]);
+    expect(itemMatchesQuery(item, '説明1行目')).toBe(false);
+    expect(itemMatchesQuery(item, '名前')).toBe(true);
+  });
+});

@@ -19,6 +19,8 @@ export interface MinecraftInventoryEntry {
   name: string;
   /** カスタム名（例: 銀の鍵）。データパックの専用アイテムの見分け用。無ければ未設定 */
   customName?: string;
+  /** 説明文（lore）の 1 行目。同じ ID・名前でも説明が違う物の見分け用。無ければ未設定 */
+  lore?: string;
   count: number;
   /** 残り耐久（使用回数ベース）。ダメージ可能アイテムのみ */
   durabilityRemaining?: number;

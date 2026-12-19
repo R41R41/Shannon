@@ -300,9 +300,11 @@ ${context?.platform === 'discord' ? '10. 店・施設・観光地を探す依頼
                                 : '';
                         // カスタム名があれば「名前（中身: ID名）」で出す（名前が違う物は別の項目のまま）
                         const idName = String(item.name ?? 'unknown');
-                        const label = typeof item.customName === 'string' && item.customName
-                            ? `${item.customName}（中身: ${idName}）`
-                            : idName;
+                        const cn = typeof item.customName === 'string' && item.customName ? item.customName : null;
+                        const lore = typeof item.lore === 'string' && item.lore ? item.lore : null;
+                        const label = cn
+                            ? `${cn}（中身: ${idName}${lore ? `、説明: ${lore}` : ''}）`
+                            : lore ? `${idName}（説明: ${lore}）` : idName;
                         return `${label}x${item.count ?? '?'}${dur}`;
                     })
                     .filter(Boolean)

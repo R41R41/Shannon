@@ -2,7 +2,7 @@ import { createLogger } from '../../../utils/logger.js';
 import { CustomBot, InstantSkill } from '../types.js';
 import { actionDelay } from '../execution/observedWait.js';
 import { equipToHandVerified } from '../utils/equipVerified.js';
-import { formatItemLabel, getItemCustomName, itemMatchesQuery, selectItemsByQuery } from '../utils/itemDisplayName.js';
+import { describeItem, itemMatchesQuery, selectItemsByQuery } from '../utils/itemDisplayName.js';
 
 const log = createLogger('Minebot:EquipItem');
 
@@ -135,10 +135,10 @@ class EquipItem extends InstantSkill {
       }
 
       const invNames = inventoryItems
-        .map((i) => `${formatItemLabel(i.name, getItemCustomName(i))}(x${i.count})`)
+        .map((i) => `${describeItem(i)}(x${i.count})`)
         .join(', ');
       const equipNames = equippedItems
-        .map((e) => `${formatItemLabel(e.item.name, getItemCustomName(e.item))}[${e.slot}]`)
+        .map((e) => `${describeItem(e.item)}[${e.slot}]`)
         .join(', ');
       log.warn(`equip-item失敗: "${itemName}"が見つからない。インベントリ: [${invNames}], 装備中: [${equipNames}]`);
       return {

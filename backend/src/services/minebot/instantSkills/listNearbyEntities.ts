@@ -1,5 +1,5 @@
 import { CustomBot, InstantSkill } from '../types.js';
-import { formatItemLabel, getItemCustomName } from '../utils/itemDisplayName.js';
+import { describeItem } from '../utils/itemDisplayName.js';
 
 /**
  * エンティティのカスタム名を取得するヘルパー
@@ -37,7 +37,7 @@ function describeDroppedItem(entity: any): string | null {
   try {
     const dropped = entity.getDroppedItem?.();
     if (!dropped || !dropped.name) return null;
-    return `${formatItemLabel(dropped.name, getItemCustomName(dropped))} x${dropped.count ?? 1}`;
+    return `${describeItem(dropped)} x${dropped.count ?? 1}`;
   } catch {
     return null;
   }
