@@ -197,6 +197,8 @@ export const config = {
     proxy2: optional('TWITTER_PROXY2', ''),
     proxy3: optional('TWITTER_PROXY3', ''),
     twitterApiIoKey: optional('TWITTERAPI_IO_API_KEY', ''),
+    /** 公開投稿の URL からの読み取り専用 */
+    sorsaApiKey: optional('SORSA_API_KEY', ''),
     loginCookies: optional('TWITTER_LOGIN_COOKIES', ''),
     /** 返信確率 (0.0〜1.0) */
     replyProbability: parseFloat(optional('TWITTER_REPLY_PROBABILITY', '0.3')),
