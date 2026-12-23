@@ -43,33 +43,37 @@ export class TwitterApiClient {
 
   public async fetchTweetContent(tweetId: string) {
     assertTwitterEnabled();
-    const endpoint = 'https://api.twitterapi.io/twitter/tweets';
+    const apiKey = config.twitter.sorsaApiKey.trim();
+    if (!apiKey || !/^\d+$/.test(tweetId)) return null;
 
     try {
-      const options = {
-        method: 'GET' as const,
-        headers: { 'X-API-Key': this.auth.getApiKey() },
-        params: { tweet_ids: tweetId },
-      };
+      const { data: tweet } = await axios.post(
+        'https://api.sorsa.io/v3/tweet-info',
+        { tweet_link: tweetId },
+        { headers: { ApiKey: apiKey }, timeout: 15000, maxRedirects: 0 }
+      );
+      if (tweet?.id !== tweetId || typeof tweet.full_text !== 'string') return null;
 
-      const response = await axios.get(endpoint, options);
-      const tweet = response.data.tweets?.[0];
+      const media = tweet.entities?.find(
+        (entity: { type: string }) =>
+          entity.type === 'photo' || entity.type === 'video' || entity.type === 'animated_gif'
+      );
+      const image = media?.preview || (media?.type === 'photo' ? media.link : undefined);
       return {
-        text: tweet?.text,
-        createdAt: tweet?.createdAt,
-        retweetCount: tweet?.retweetCount,
-        replyCount: tweet?.replyCount,
-        likeCount: tweet?.likeCount,
-        authorId: tweet?.author?.id,
-        authorName: tweet?.author?.name,
-        mediaUrl: tweet?.extendedEntities?.media?.[0]?.media_url_https,
+        text: tweet.full_text,
+        createdAt: tweet.created_at,
+        retweetCount: tweet.retweet_count,
+        replyCount: tweet.reply_count,
+        likeCount: tweet.likes_count,
+        authorId: tweet.user?.id,
+        authorName: tweet.user?.display_name,
+        mediaUrl: typeof image === 'string' && image.startsWith('https://pbs.twimg.com/') ? image : undefined,
       };
     } catch (error: unknown) {
-      const errMsg = isAxiosError(error)
-        ? (error.response?.data ?? error.message)
-        : error instanceof Error ? error.message : String(error);
-      logger.error('API呼び出しエラー:', errMsg);
-      throw error;
+      // Axios のエラー全体には認証ヘッダーが含まれるため、ステータスのみ記録する。
+      const status = isAxiosError(error) ? error.response?.status : undefined;
+      logger.warn(`X の投稿取得に失敗しました: ${status ?? 'unknown'}`);
+      return null;
     }
   }
 
